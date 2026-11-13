@@ -1,0 +1,430 @@
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use crate::bangumi::api::{ApiError, BangumiClient};
+use crate::bangumi::auth::{SessionManager, SessionView};
+use crate::bangumi::cache::Cache;
+use crate::bangumi::model::{
+    CollectionCard, Episode, EpisodeItem, Page, SubjectDetail, SubjectSummary, SubjectView,
+    UserCollection,
+};
+
+const SEARCH_LIMIT: i32 = 24;
+const COLLECTION_LIMIT: i32 = 24;
+const EPISODE_LIMIT: i32 = 100;
+const SUBJECT_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const EPISODE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+pub enum Command {
+    RestoreSession,
+    LoginToken(String),
+    StartOAuth,
+    Logout,
+    Search {
+        keyword: String,
+        offset: i32,
+        generation: u64,
+    },
+    Collections {
+        collection_type: i32,
+        offset: i32,
+        generation: u64,
+    },
+    Subject {
+        id: i32,
+        generation: u64,
+    },
+    Episodes {
+        id: i32,
+        offset: i32,
+        generation: u64,
+    },
+    Shutdown,
+}
+
+pub enum Event {
+    Session {
+        view: Option<SessionView>,
+        error: Option<String>,
+        expired: bool,
+        final_event: bool,
+    },
+    AuthWaiting,
+    AuthError {
+        message: String,
+        url: Option<String>,
+    },
+    Search {
+        generation: u64,
+        offset: i32,
+        data: Option<Vec<crate::bangumi::model::SubjectCard>>,
+        total: i32,
+        error: Option<String>,
+        final_event: bool,
+    },
+    Collections {
+        generation: u64,
+        collection_type: i32,
+        offset: i32,
+        data: Option<Vec<CollectionCard>>,
+        total: i32,
+        error: Option<String>,
+        final_event: bool,
+    },
+    Subject {
+        generation: u64,
+        id: i32,
+        view: Option<SubjectView>,
+        cached: bool,
+        error: Option<String>,
+        final_event: bool,
+    },
+    Episodes {
+        generation: u64,
+        id: i32,
+        offset: i32,
+        data: Option<Vec<EpisodeItem>>,
+        total: i32,
+        cached: bool,
+        error: Option<String>,
+        final_event: bool,
+    },
+}
+
+pub fn spawn(events: Arc<Mutex<Vec<Event>>>) -> Sender<Command> {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || run(receiver, events));
+    sender
+}
+
+struct Worker {
+    api: BangumiClient,
+    sessions: SessionManager,
+    cache: Cache,
+    events: Arc<Mutex<Vec<Event>>>,
+}
+
+impl Worker {
+    fn new(events: Arc<Mutex<Vec<Event>>>) -> Self {
+        Self {
+            api: BangumiClient::new(),
+            sessions: SessionManager::with_keyring(),
+            cache: Cache::new(),
+            events,
+        }
+    }
+
+    fn emit(&self, event: Event) {
+        if let Ok(mut events) = self.events.lock() {
+            events.push(event);
+        }
+    }
+
+    fn emit_session(&self, view: Option<SessionView>, error: Option<String>, expired: bool) {
+        self.emit(Event::Session {
+            view,
+            error,
+            expired,
+            final_event: true,
+        });
+    }
+
+    fn restore_session(&mut self) {
+        thread::sleep(Duration::from_millis(250));
+        match self.sessions.restore(&self.api) {
+            Ok(view) => {
+                self.emit_session(view, None, false);
+            }
+            Err(error) => {
+                let expired = !matches!(error.message.as_str(), "请先登录 Bangumi")
+                    && self.sessions.view().is_none();
+                self.emit_session(None, Some(error.message), expired);
+            }
+        }
+    }
+
+    fn login_token(&mut self, token: String) {
+        match self.sessions.login_token(&self.api, &token) {
+            Ok(view) => self.emit_session(Some(view), None, false),
+            Err(error) => self.emit_session(None, Some(error.message), false),
+        }
+    }
+
+    fn start_oauth(&mut self) {
+        self.emit(Event::AuthWaiting);
+        match self.sessions.login_oauth(&self.api) {
+            Ok(view) => self.emit_session(Some(view), None, false),
+            Err(error) => self.emit(Event::AuthError {
+                message: error.message,
+                url: error.oauth_url,
+            }),
+        }
+    }
+
+    fn logout(&mut self) {
+        let error = self.sessions.logout().err().map(|error| error.message);
+        self.emit_session(None, error, false);
+    }
+
+    fn search(&mut self, keyword: String, offset: i32, generation: u64) {
+        let keyword = keyword.trim().to_owned();
+        if keyword.is_empty() {
+            self.emit(Event::Search {
+                generation,
+                offset,
+                data: Some(Vec::new()),
+                total: 0,
+                error: None,
+                final_event: true,
+            });
+            return;
+        }
+        let result = self
+            .api
+            .search_subjects(&keyword, SEARCH_LIMIT, offset, None);
+        self.emit_search(generation, offset, result);
+    }
+
+    fn emit_search(
+        &self,
+        generation: u64,
+        offset: i32,
+        result: Result<Page<SubjectSummary>, ApiError>,
+    ) {
+        match result {
+            Ok(page) => {
+                let data = page
+                    .data
+                    .iter()
+                    .map(crate::bangumi::model::SubjectCard::from)
+                    .collect();
+                self.emit(Event::Search {
+                    generation,
+                    offset,
+                    data: Some(data),
+                    total: page.total,
+                    error: None,
+                    final_event: true,
+                });
+            }
+            Err(error) => {
+                self.emit(Event::Search {
+                    generation,
+                    offset,
+                    data: None,
+                    total: 0,
+                    error: Some(error.message),
+                    final_event: true,
+                });
+            }
+        }
+    }
+
+    fn collections(&mut self, collection_type: i32, offset: i32, generation: u64) {
+        let username = self
+            .sessions
+            .view()
+            .map(|view| view.username)
+            .unwrap_or_default();
+        if username.is_empty() {
+            self.emit(Event::Collections {
+                generation,
+                collection_type,
+                offset,
+                data: None,
+                total: 0,
+                error: Some("请先登录 Bangumi".to_owned()),
+                final_event: true,
+            });
+            return;
+        }
+
+        let result = self.with_auth(|api, token| {
+            api.collections(&username, collection_type, COLLECTION_LIMIT, offset, token)
+        });
+        match result {
+            Ok(page) => self.emit_collections(generation, collection_type, offset, page, None),
+            Err(error) => self.emit(Event::Collections {
+                generation,
+                collection_type,
+                offset,
+                data: None,
+                total: 0,
+                error: Some(error),
+                final_event: true,
+            }),
+        }
+    }
+
+    fn emit_collections(
+        &self,
+        generation: u64,
+        collection_type: i32,
+        offset: i32,
+        page: Page<UserCollection>,
+        error: Option<String>,
+    ) {
+        let data = page
+            .data
+            .iter()
+            .filter_map(|item| CollectionCard::try_from(item).ok())
+            .collect();
+        self.emit(Event::Collections {
+            generation,
+            collection_type,
+            offset,
+            data: Some(data),
+            total: page.total,
+            error,
+            final_event: true,
+        });
+    }
+
+    fn subject(&mut self, id: i32, generation: u64) {
+        let key = format!("subject-{id}");
+        let cached = self.cache.load::<SubjectDetail>(&key, SUBJECT_TTL);
+        if let Some(cached) = cached {
+            let view = SubjectView::from(&cached.data);
+            self.emit(Event::Subject {
+                generation,
+                id,
+                view: Some(view),
+                cached: true,
+                error: None,
+                final_event: cached.fresh,
+            });
+            if cached.fresh {
+                return;
+            }
+        }
+
+        match self.api.subject(id, None) {
+            Ok(detail) => {
+                let _ = self.cache.store(&key, &detail);
+                self.emit(Event::Subject {
+                    generation,
+                    id,
+                    view: Some(SubjectView::from(&detail)),
+                    cached: false,
+                    error: None,
+                    final_event: true,
+                });
+            }
+            Err(error) => {
+                self.emit(Event::Subject {
+                    generation,
+                    id,
+                    view: None,
+                    cached: false,
+                    error: Some(error.message),
+                    final_event: true,
+                });
+            }
+        }
+    }
+
+    fn episodes(&mut self, id: i32, offset: i32, generation: u64) {
+        let key = format!("episodes-{id}-{offset}");
+        let cached = self.cache.load::<Page<Episode>>(&key, EPISODE_TTL);
+        if let Some(cached) = cached {
+            self.emit(Event::Episodes {
+                generation,
+                id,
+                offset,
+                data: Some(cached.data.data.iter().map(EpisodeItem::from).collect()),
+                total: cached.data.total,
+                cached: true,
+                error: None,
+                final_event: cached.fresh,
+            });
+            if cached.fresh {
+                return;
+            }
+        }
+
+        match self.api.episodes(id, EPISODE_LIMIT, offset, None) {
+            Ok(page) => {
+                let _ = self.cache.store(&key, &page);
+                self.emit(Event::Episodes {
+                    generation,
+                    id,
+                    offset,
+                    data: Some(page.data.iter().map(EpisodeItem::from).collect()),
+                    total: page.total,
+                    cached: false,
+                    error: None,
+                    final_event: true,
+                });
+            }
+            Err(error) => {
+                self.emit(Event::Episodes {
+                    generation,
+                    id,
+                    offset,
+                    data: None,
+                    total: 0,
+                    cached: false,
+                    error: Some(error.message),
+                    final_event: true,
+                });
+            }
+        }
+    }
+
+    fn with_auth<T>(
+        &mut self,
+        call: impl Fn(&BangumiClient, Option<&str>) -> Result<T, ApiError>,
+    ) -> Result<T, String> {
+        let token = self
+            .sessions
+            .access_token(&self.api)
+            .map_err(|error| error.message)?
+            .ok_or_else(|| "请先登录 Bangumi".to_owned())?;
+        match call(&self.api, Some(&token)) {
+            Ok(value) => Ok(value),
+            Err(error) if error.is_unauthorized() => {
+                self.sessions
+                    .refresh_now(&self.api)
+                    .map_err(|refresh| refresh.message)?;
+                let token = self
+                    .sessions
+                    .access_token(&self.api)
+                    .map_err(|error| error.message)?
+                    .ok_or_else(|| "登录已失效，请重新登录".to_owned())?;
+                call(&self.api, Some(&token)).map_err(|retry| retry.message)
+            }
+            Err(error) => Err(error.message),
+        }
+    }
+}
+
+fn run(receiver: Receiver<Command>, events: Arc<Mutex<Vec<Event>>>) {
+    let mut worker = Worker::new(events);
+    for command in receiver {
+        match command {
+            Command::RestoreSession => worker.restore_session(),
+            Command::LoginToken(token) => worker.login_token(token),
+            Command::StartOAuth => worker.start_oauth(),
+            Command::Logout => worker.logout(),
+            Command::Search {
+                keyword,
+                offset,
+                generation,
+            } => worker.search(keyword, offset, generation),
+            Command::Collections {
+                collection_type,
+                offset,
+                generation,
+            } => worker.collections(collection_type, offset, generation),
+            Command::Subject { id, generation } => worker.subject(id, generation),
+            Command::Episodes {
+                id,
+                offset,
+                generation,
+            } => worker.episodes(id, offset, generation),
+            Command::Shutdown => break,
+        }
+    }
+}

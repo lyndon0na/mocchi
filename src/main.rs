@@ -1,3 +1,5 @@
+mod bangumi;
+mod bangumi_bridge;
 mod cxxqt_object;
 mod player;
 mod session;

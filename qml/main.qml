@@ -1,18 +1,24 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Dialogs
 import QtQuick.Layouts
 import io.ani 1.0
 
 ApplicationWindow {
     id: root
 
-    width: 1100
-    height: 700
+    width: 1180
+    height: 760
+    minimumWidth: 900
+    minimumHeight: 620
     visible: true
-    title: backend.title.length > 0 ? backend.title + " · ani-qt" : "ani-qt"
-    // 视频是 Qt 窗口下面的原生 wl_subsurface；父窗口必须透明才能看到画面。
-    color: "transparent"
+    readonly property string sectionTitle: root.route === 0
+        ? "番剧库"
+        : (root.route === 1 ? "搜索" : (root.route === 2 ? "番剧详情" : "播放器"))
+    title: root.playerMode && backend.title.length > 0
+        ? backend.title + " · ani-qt"
+        : "ani-qt · " + root.sectionTitle
+    // 视频是 Qt 窗口下面的原生 wl_subsurface；播放页必须透明。
+    color: root.playerMode ? "transparent" : theme.surface
 
     palette.window: theme.surface
     palette.windowText: theme.textPrimary
@@ -33,44 +39,27 @@ ApplicationWindow {
         id: backend
     }
 
-    FileDialog {
-        id: videoDialog
-        title: "选择视频"
-        nameFilters: [
-            "视频文件 (*.mkv *.mp4 *.webm *.avi *.mov *.ts *.m2ts)",
-            "所有文件 (*)"
-        ]
-        onAccepted: {
-            root.currentVideo = String(selectedFile)
-            backend.openFile(root.currentVideo, "")
-        }
+    Bangumi {
+        id: bangumi
     }
 
-    FileDialog {
-        id: subtitleDialog
-        title: "选择外挂字幕"
-        nameFilters: ["字幕文件 (*.ass *.srt *.ssa *.vtt)", "所有文件 (*)"]
-        onAccepted: {
-            if (root.currentVideo.length > 0)
-                backend.openFile(root.currentVideo, String(selectedFile))
-        }
+    // 0 番剧库 / 1 搜索 / 2 详情 / 3 播放器
+    property int route: 0
+    property int previousRoute: 0
+    readonly property bool playerMode: route === 3
+
+    function navigate(index) {
+        route = index
     }
 
-    property string currentVideo: ""
+    function openSubject(id) {
+        previousRoute = route
+        subjectPage.subjectId = id
+        route = 2
+    }
 
-    // —— chrome 自动隐藏 ——
-    property bool chromeVisible: true
-    // 暂停、拖动进度、指针停在控制条上时不隐藏。
-    readonly property bool chromePinned: !backend.hasVideo
-        || backend.paused
-        || backend.ended
-        || seekSlider.pressed
-        || topBar.hovered
-        || controls.hovered
-
-    function showChrome() {
-        chromeVisible = true
-        hideTimer.restart()
+    function goBack() {
+        route = previousRoute
     }
 
     function toggleFullscreen() {
@@ -80,297 +69,95 @@ ApplicationWindow {
             root.visibility = Window.FullScreen
     }
 
-    function clockText(seconds) {
-        if (!isFinite(seconds) || seconds < 0)
-            seconds = 0
-        var total = Math.floor(seconds)
-        var h = Math.floor(total / 3600)
-        var m = Math.floor((total % 3600) / 60)
-        var s = total % 60
-        var mm = (m < 10 ? "0" : "") + m
-        var ss = (s < 10 ? "0" : "") + s
-        return h > 0 ? h + ":" + mm + ":" + ss : mm + ":" + ss
-    }
-
-    Shortcut {
-        sequence: "Space"
-        context: Qt.WindowShortcut
-        onActivated: backend.ended ? backend.replay() : backend.togglePause()
-    }
-    Shortcut {
-        sequence: "Left"
-        context: Qt.WindowShortcut
-        onActivated: backend.seek(Math.max(0, backend.position - 10))
-    }
-    Shortcut {
-        sequence: "Right"
-        context: Qt.WindowShortcut
-        onActivated: backend.seek(backend.position + 10)
-    }
-    Shortcut {
-        sequence: "M"
-        context: Qt.WindowShortcut
-        onActivated: backend.toggleMute()
-    }
-    Shortcut {
-        sequence: "F"
-        context: Qt.WindowShortcut
-        onActivated: root.toggleFullscreen()
-    }
-    Shortcut {
-        sequence: "Escape"
-        context: Qt.WindowShortcut
-        onActivated: {
-            if (root.visibility === Window.FullScreen)
-                root.visibility = Window.Windowed
+    onRouteChanged: {
+        if (route !== 3 && backend.hasVideo) {
+            backend.stop()
+            root.visibility = Window.Windowed
         }
     }
 
     Item {
-        id: videoArea
-        // 视频铺满整个窗口，chrome 叠在视频上；这样原生 surface 的宽高比
-        // 和窗口一致，mpv 自己出黑边，不会在 QML 里留下透明缝。
         anchors.fill: parent
-
-        MpvVideo {
-            id: video
-            anchors.fill: parent
-            active: backend.hasVideo
-        }
-
-        // 第一帧出来前先盖黑幕，避免透明窗口露出桌面。
-        Rectangle {
-            anchors.fill: parent
-            color: "black"
-            visible: !video.hasFrame
-        }
-
-        Text {
-            anchors.centerIn: parent
-            visible: !backend.hasVideo
-            text: "打开一个本地视频\n\n空格 播放 / 暂停　　← → 快退 / 快进 10 秒\nF 全屏　　M 静音"
-            color: theme.textMuted
-            font.pixelSize: theme.fontSection
-            horizontalAlignment: Text.AlignHCenter
-            lineHeight: 1.6
-        }
-
-        BusyIndicator {
-            anchors.centerIn: parent
-            running: backend.buffering && backend.hasVideo
-            visible: running
-        }
-
-        MouseArea {
-            id: hoverArea
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: root.chromeVisible ? Qt.ArrowCursor : Qt.BlankCursor
-            onClicked: backend.ended ? backend.replay() : backend.togglePause()
-            onPositionChanged: root.showChrome()
-            onEntered: root.showChrome()
-            onExited: hideTimer.restart()
-        }
-    }
-
-    Timer {
-        id: hideTimer
-        interval: 2600
-        onTriggered: {
-            if (!root.chromePinned)
-                root.chromeVisible = false
-        }
-    }
-
-    onChromePinnedChanged: {
-        if (chromePinned) {
-            chromeVisible = true
-            hideTimer.stop()
-        } else {
-            hideTimer.restart()
-        }
-    }
-
-    Rectangle {
-        id: topBar
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: parent.top
-        height: 52
-        color: theme.scrim
-        opacity: root.chromeVisible ? 1 : 0
-        visible: opacity > 0
-        Behavior on opacity {
-            NumberAnimation { duration: theme.motionNormal; easing.type: Easing.OutCubic }
-        }
-
-        property bool hovered: topBarHover.hovered
-
-        HoverHandler {
-            id: topBarHover
-        }
+        visible: !root.playerMode
 
         RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: theme.gapLg
-            anchors.rightMargin: theme.gapMd
-            spacing: theme.gapSm
+            spacing: 0
 
-            Label {
-                text: backend.title.length > 0 ? backend.title : "ani-qt"
-                elide: Text.ElideRight
-                font.pixelSize: theme.fontSection
-                font.bold: true
+            Sidebar {
+                Layout.preferredWidth: 208
+                Layout.fillHeight: true
+                bangumi: bangumi
+                theme: theme
+                currentRoute: root.route
+                onNavigate: function (index) { root.navigate(index) }
+                onLoginRequested: loginDialog.open()
+                onLogoutRequested: bangumi.logout()
+            }
+
+            StackLayout {
                 Layout.fillWidth: true
-            }
+                Layout.fillHeight: true
+                currentIndex: Math.min(root.route, 2)
 
-            Label {
-                text: backend.status
-                color: theme.textMuted
-                font.pixelSize: theme.fontMeta
-                visible: backend.error.length === 0
-            }
-
-            Label {
-                text: backend.error
-                color: theme.danger
-                font.pixelSize: theme.fontMeta
-                visible: backend.error.length > 0
-                elide: Text.ElideRight
-                Layout.maximumWidth: 420
-            }
-
-            Button {
-                text: "打开视频"
-                onClicked: videoDialog.open()
-            }
-
-            Button {
-                text: "外挂字幕"
-                enabled: backend.hasVideo
-                onClicked: subtitleDialog.open()
-            }
-        }
-    }
-
-    Rectangle {
-        id: controls
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        height: 108
-        color: theme.scrim
-        opacity: root.chromeVisible ? 1 : 0
-        visible: opacity > 0
-        Behavior on opacity {
-            NumberAnimation { duration: theme.motionNormal; easing.type: Easing.OutCubic }
-        }
-
-        property bool hovered: controlsHover.hovered
-
-        HoverHandler {
-            id: controlsHover
-        }
-
-        ColumnLayout {
-            anchors.fill: parent
-            anchors.leftMargin: theme.gapLg
-            anchors.rightMargin: theme.gapLg
-            anchors.topMargin: theme.gapXs
-            anchors.bottomMargin: theme.gapSm
-            spacing: theme.gapXs
-
-            Slider {
-                id: seekSlider
-                Layout.fillWidth: true
-                from: 0
-                to: Math.max(backend.duration, 1)
-                enabled: backend.duration > 0
-                onMoved: backend.seek(value)
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: theme.gapSm
-
-                Button {
-                    text: backend.ended ? "重播" : (backend.paused ? "继续" : "暂停")
-                    enabled: backend.hasVideo
-                    onClicked: backend.ended ? backend.replay() : backend.togglePause()
+                LibraryPage {
+                    id: libraryPage
+                    bangumi: bangumi
+                    theme: theme
+                    onOpenSubject: function (id) { root.openSubject(id) }
+                    onLoginRequested: loginDialog.open()
                 }
 
-                Label {
-                    text: root.clockText(backend.position) + " / " + root.clockText(backend.duration)
-                    font.family: "monospace"
-                    font.pixelSize: theme.fontBody
-                    color: theme.textSecondary
+                SearchPage {
+                    id: searchPage
+                    bangumi: bangumi
+                    theme: theme
+                    onOpenSubject: function (id) { root.openSubject(id) }
                 }
 
-                Item { Layout.fillWidth: true }
-
-                Button {
-                    text: backend.muted ? "取消静音" : "静音"
-                    enabled: backend.hasVideo
-                    onClicked: backend.toggleMute()
-                }
-
-                Slider {
-                    Layout.preferredWidth: 150
-                    from: 0
-                    to: 100
-                    value: backend.volume
-                    enabled: backend.hasVideo
-                    onMoved: backend.setVolume(value)
-                }
-
-                Button {
-                    text: backend.speed.toFixed(2) + "x"
-                    enabled: backend.hasVideo
-                    onClicked: {
-                        var speeds = [1.0, 1.25, 1.5, 2.0, 0.75]
-                        var index = 0
-                        for (var i = 0; i < speeds.length; i++) {
-                            if (Math.abs(speeds[i] - backend.speed) < 0.01)
-                                index = i
-                        }
-                        backend.setSpeed(speeds[(index + 1) % speeds.length])
-                    }
-                }
-
-                Button {
-                    text: root.visibility === Window.FullScreen ? "退出全屏" : "全屏"
-                    onClicked: root.toggleFullscreen()
-                }
-
-                Button {
-                    text: "停止"
-                    enabled: backend.hasVideo
-                    onClicked: backend.stop()
+                SubjectPage {
+                    id: subjectPage
+                    bangumi: bangumi
+                    theme: theme
+                    onBack: root.goBack()
                 }
             }
         }
     }
 
-    // tick() 每 100ms 拉一次 mpv 状态；拖动进度条时不要用 mpv 的位置
-    // 覆盖用户正在拖的值，所以进度条不做声明式绑定。
-    Connections {
-        target: backend
-        function onChanged() {
-            if (backend.hasVideo && !seekSlider.pressed)
-                seekSlider.value = backend.position
-        }
+    PlayerPage {
+        anchors.fill: parent
+        visible: root.playerMode
+        active: root.playerMode
+        backend: backend
+        theme: theme
+        isFullscreen: root.visibility === Window.FullScreen
+        onBack: root.navigate(0)
+        onToggleFullscreen: root.toggleFullscreen()
+    }
+
+    LoginDialog {
+        id: loginDialog
+        bangumi: bangumi
+        theme: theme
     }
 
     Timer {
-        interval: 100
+        interval: 80
         repeat: true
         running: true
-        onTriggered: backend.tick()
+        onTriggered: bangumi.tick()
     }
 
     onClosing: function (close) {
         backend.shutdown()
+        bangumi.shutdown()
     }
 
-    Component.onCompleted: backend.openInitial()
+    Component.onCompleted: {
+        bangumi.restoreSession()
+        backend.openInitial()
+        if (Qt.application.arguments.length > 1)
+            root.route = 3
+    }
 }

@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls
 
 // 播放器窗口的视觉令牌。
 //
@@ -34,6 +33,9 @@ Item {
     readonly property color surface: theme.darkMode
         ? system.window
         : Qt.darker(system.window, 5.5)
+    readonly property color surfaceRaised: theme.darkMode
+        ? Qt.lighter(system.window, 1.08)
+        : Qt.darker(system.window, 4.8)
     readonly property color base: theme.darkMode
         ? system.base
         : Qt.darker(system.base, 12)
@@ -51,8 +53,21 @@ Item {
                                               theme.darkMode ? 0.18 : 0.16)
     readonly property color accent: system.highlight
     readonly property color accentForeground: system.highlightedText
-    /// 错误 / 失败提示：palette 没有语义槽位，统一在这里取值。
-    readonly property color danger: theme.darkMode ? "#f08c84" : "#c0392b"
+    readonly property color hover: Qt.rgba(theme.textPrimary.r,
+                                           theme.textPrimary.g,
+                                           theme.textPrimary.b, 0.06)
+    readonly property color selected: Qt.rgba(theme.accent.r,
+                                             theme.accent.g,
+                                             theme.accent.b, 0.16)
+    /// 错误 / 失败提示：palette 没有语义槽位，用正文色叠一层红色 tint，
+    /// 明度仍然跟随系统主题，不在页面里写死颜色。
+    readonly property color danger: Qt.tint(theme.textPrimary,
+                                           Qt.rgba(0.76, 0.08, 0.06, 0.55))
+    readonly property color dangerSurface: Qt.rgba(theme.danger.r,
+                                                   theme.danger.g,
+                                                   theme.danger.b, 0.12)
+    /// 视频底幕跟随窗口色压暗，避免在 QML 里写死黑色。
+    readonly property color videoBackdrop: Qt.darker(theme.surface, 20)
 
     // —— 圆角与间距 ——
     readonly property int radiusControl: 5
@@ -64,6 +79,8 @@ Item {
 
     // —— 字号 ——
     readonly property int fontTitle: 18
+    readonly property int fontDisplay: 24
+    readonly property int fontHeading: 20
     readonly property int fontSection: 14
     readonly property int fontBody: 13
     readonly property int fontMeta: 12

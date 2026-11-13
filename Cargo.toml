@@ -10,10 +10,16 @@ ashpd = "0.11"
 cxx = "1"
 cxx-qt = "0.10"
 cxx-qt-lib = { version = "0.10", features = ["qt_gui", "qt_qml"] }
+getrandom = "0.4"
+keyring = "4"
 libc = "0.2"
 libmpv2 = { version = "7", default-features = false }
 libmpv2-sys = "4"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tiny_http = "0.12"
+ureq = { version = "3", features = ["json"] }
+url = "2"
 wl-proxy = { version = "0.1.5", default-features = false, features = [
     "protocol-color_management_v1",
     "protocol-color_representation_v1",
@@ -28,6 +34,10 @@ wl-proxy = { version = "0.1.5", default-features = false, features = [
     "protocol-xdg_shell",
     "protocol-xdg_session_management_v1",
 ] }
+
+[dev-dependencies]
+httpmock = "0.9"
+tempfile = "3"
 
 [build-dependencies]
 cxx-qt-build = "0.10"

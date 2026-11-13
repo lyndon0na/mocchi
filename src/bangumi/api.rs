@@ -1,0 +1,467 @@
+use std::fmt;
+use std::time::Duration;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use crate::bangumi::model::{Episode, Page, SubjectDetail, SubjectSummary, User, UserCollection};
+
+const DEFAULT_API_BASE: &str = "https://api.bgm.tv";
+const DEFAULT_OAUTH_BASE: &str = "https://bgm.tv";
+
+#[derive(Debug, Clone)]
+pub struct ApiError {
+    pub status: u16,
+    pub message: String,
+}
+
+impl ApiError {
+    pub fn new(status: u16, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            message: message.into(),
+        }
+    }
+
+    pub fn is_unauthorized(&self) -> bool {
+        self.status == 401
+    }
+}
+
+impl fmt::Display for ApiError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ApiError {}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TokenResponse {
+    #[serde(default)]
+    pub access_token: String,
+    #[serde(default)]
+    pub expires_in: i64,
+    #[serde(default)]
+    pub refresh_token: Option<String>,
+    #[serde(default)]
+    pub user_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct SearchBody<'a> {
+    keyword: &'a str,
+    sort: &'a str,
+    filter: SearchFilter,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct SearchFilter {
+    #[serde(rename = "type")]
+    subject_types: Vec<i32>,
+    nsfw: bool,
+}
+
+pub struct BangumiClient {
+    agent: ureq::Agent,
+    api_base: String,
+    pub oauth_base: String,
+    client_id: Option<String>,
+    client_secret: Option<String>,
+    user_agent: String,
+}
+
+impl BangumiClient {
+    pub fn new() -> Self {
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(20)))
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .http_status_as_error(false)
+            .build();
+
+        let api_base = std::env::var("ANI_BANGUMI_API")
+            .unwrap_or_else(|_| DEFAULT_API_BASE.to_owned())
+            .trim_end_matches('/')
+            .to_owned();
+        let oauth_base = std::env::var("ANI_BANGUMI_OAUTH")
+            .unwrap_or_else(|_| DEFAULT_OAUTH_BASE.to_owned())
+            .trim_end_matches('/')
+            .to_owned();
+        let client_id = non_empty_env("ANI_BANGUMI_CLIENT_ID");
+        let client_secret = non_empty_env("ANI_BANGUMI_CLIENT_SECRET");
+        let user_agent = std::env::var("ANI_BANGUMI_UA")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "ani-qt/0.1 (local build)".to_owned());
+
+        Self {
+            agent: ureq::Agent::new_with_config(config),
+            api_base,
+            oauth_base,
+            client_id,
+            client_secret,
+            user_agent,
+        }
+    }
+
+    pub fn oauth_available(&self) -> bool {
+        self.client_id.is_some() && self.client_secret.is_some()
+    }
+
+    pub fn search_subjects(
+        &self,
+        keyword: &str,
+        limit: i32,
+        offset: i32,
+        token: Option<&str>,
+    ) -> Result<Page<SubjectSummary>, ApiError> {
+        let body = SearchBody {
+            keyword,
+            sort: "match",
+            filter: SearchFilter {
+                subject_types: vec![2],
+                nsfw: false,
+            },
+        };
+        let url = format!(
+            "{}/v0/search/subjects?limit={}&offset={}",
+            self.api_base, limit, offset
+        );
+        let result = self.request(self.agent.post(&url), token).send_json(&body);
+        decode(result)
+    }
+
+    pub fn subject(&self, id: i32, token: Option<&str>) -> Result<SubjectDetail, ApiError> {
+        let url = format!("{}/v0/subjects/{id}", self.api_base);
+        decode(self.request(self.agent.get(&url), token).call())
+    }
+
+    pub fn episodes(
+        &self,
+        subject_id: i32,
+        limit: i32,
+        offset: i32,
+        token: Option<&str>,
+    ) -> Result<Page<Episode>, ApiError> {
+        let url = format!(
+            "{}/v0/episodes?subject_id={}&limit={}&offset={}",
+            self.api_base, subject_id, limit, offset
+        );
+        decode(self.request(self.agent.get(&url), token).call())
+    }
+
+    pub fn collections(
+        &self,
+        username: &str,
+        collection_type: i32,
+        limit: i32,
+        offset: i32,
+        token: Option<&str>,
+    ) -> Result<Page<UserCollection>, ApiError> {
+        let mut url = url::Url::parse(&format!(
+            "{}/v0/users/{}/collections",
+            self.api_base,
+            encode_path(username)
+        ))
+        .map_err(|error| ApiError::new(0, format!("收藏地址无效：{error}")))?;
+        {
+            let mut query = url.query_pairs_mut();
+            query.append_pair("subject_type", "2");
+            if collection_type > 0 {
+                query.append_pair("type", &collection_type.to_string());
+            }
+            query.append_pair("limit", &limit.to_string());
+            query.append_pair("offset", &offset.to_string());
+        }
+        decode(self.request(self.agent.get(url.as_str()), token).call())
+    }
+
+    pub fn me(&self, token: &str) -> Result<User, ApiError> {
+        let url = format!("{}/v0/me", self.api_base);
+        decode(self.request(self.agent.get(&url), Some(token)).call())
+    }
+
+    pub fn authorize_url(&self, redirect_uri: &str, state: &str) -> Result<String, ApiError> {
+        let client_id = self
+            .client_id
+            .as_deref()
+            .ok_or_else(|| ApiError::new(0, "未配置 Bangumi OAuth client_id"))?;
+        let mut url = url::Url::parse(&format!("{}/oauth/authorize", self.oauth_base))
+            .map_err(|error| ApiError::new(0, format!("授权地址无效：{error}")))?;
+        {
+            let mut query = url.query_pairs_mut();
+            query.append_pair("client_id", client_id);
+            query.append_pair("response_type", "code");
+            query.append_pair("redirect_uri", redirect_uri);
+            query.append_pair("state", state);
+        }
+        Ok(url.into())
+    }
+
+    pub fn exchange_code(&self, code: &str, redirect_uri: &str) -> Result<TokenResponse, ApiError> {
+        let client_id = self
+            .client_id
+            .as_deref()
+            .ok_or_else(|| ApiError::new(0, "未配置 Bangumi OAuth client_id"))?;
+        let client_secret = self
+            .client_secret
+            .as_deref()
+            .ok_or_else(|| ApiError::new(0, "未配置 Bangumi OAuth client_secret"))?;
+        let url = format!("{}/oauth/access_token", self.oauth_base);
+        let form = [
+            ("grant_type", "authorization_code"),
+            ("client_id", client_id),
+            ("client_secret", client_secret),
+            ("code", code),
+            ("redirect_uri", redirect_uri),
+        ];
+        decode(self.request(self.agent.post(&url), None).send_form(form))
+    }
+
+    pub fn refresh_token(&self, refresh_token: &str) -> Result<TokenResponse, ApiError> {
+        let client_id = self
+            .client_id
+            .as_deref()
+            .ok_or_else(|| ApiError::new(0, "未配置 Bangumi OAuth client_id"))?;
+        let client_secret = self
+            .client_secret
+            .as_deref()
+            .ok_or_else(|| ApiError::new(0, "未配置 Bangumi OAuth client_secret"))?;
+        let url = format!("{}/oauth/access_token", self.oauth_base);
+        let form = [
+            ("grant_type", "refresh_token"),
+            ("client_id", client_id),
+            ("client_secret", client_secret),
+            ("refresh_token", refresh_token),
+        ];
+        decode(self.request(self.agent.post(&url), None).send_form(form))
+    }
+
+    fn request<B>(
+        &self,
+        request: ureq::RequestBuilder<B>,
+        token: Option<&str>,
+    ) -> ureq::RequestBuilder<B> {
+        let mut request = request
+            .header("User-Agent", &self.user_agent)
+            .header("Accept", "application/json");
+        if let Some(token) = token.filter(|token| !token.trim().is_empty()) {
+            request = request.header("Authorization", format!("Bearer {token}"));
+        }
+        request
+    }
+}
+
+impl Default for BangumiClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+impl BangumiClient {
+    pub fn for_test(base: String) -> Self {
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(5)))
+            .http_status_as_error(false)
+            .build();
+        Self {
+            agent: ureq::Agent::new_with_config(config),
+            api_base: base.clone(),
+            oauth_base: base,
+            client_id: Some("client".to_owned()),
+            client_secret: Some("secret".to_owned()),
+            user_agent: "ani-qt-test".to_owned(),
+        }
+    }
+}
+
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+fn encode_path(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
+fn decode<T: DeserializeOwned>(
+    result: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+) -> Result<T, ApiError> {
+    let mut response = match result {
+        Ok(response) => response,
+        Err(error) => {
+            return Err(ApiError::new(
+                0,
+                format!("网络请求失败：{}", network_error_message(&error)),
+            ))
+        }
+    };
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        let body = response.body_mut().read_to_string().unwrap_or_default();
+        return Err(api_error_from_body(status, &body));
+    }
+    response
+        .body_mut()
+        .read_json::<T>()
+        .map_err(|error| ApiError::new(status, format!("响应解析失败：{error}")))
+}
+
+fn api_error_from_body(status: u16, body: &str) -> ApiError {
+    #[derive(Deserialize)]
+    struct ErrorBody {
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        description: String,
+    }
+
+    if let Ok(error) = serde_json::from_str::<ErrorBody>(body) {
+        let message = match (error.title.trim(), error.description.trim()) {
+            ("", "") => String::new(),
+            ("", description) => description.to_owned(),
+            (title, "") => title.to_owned(),
+            (title, description) => format!("{title}：{description}"),
+        };
+        if !message.is_empty() {
+            return ApiError::new(status, message);
+        }
+    }
+
+    let message = if status == 401 {
+        "登录已失效，请重新登录".to_owned()
+    } else if status == 404 {
+        "没有找到对应的条目".to_owned()
+    } else if status == 429 {
+        "请求太频繁，请稍后再试".to_owned()
+    } else {
+        format!("Bangumi 返回 HTTP {status}")
+    };
+    ApiError::new(status, message)
+}
+
+fn network_error_message(error: &ureq::Error) -> String {
+    match error {
+        ureq::Error::Timeout(_) => "请求超时".to_owned(),
+        ureq::Error::HostNotFound => "无法解析服务器地址".to_owned(),
+        ureq::Error::ConnectionFailed => "无法连接到 Bangumi".to_owned(),
+        ureq::Error::StatusCode(status) => format!("HTTP {status}"),
+        _ => "网络连接失败".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use httpmock::prelude::*;
+
+    fn client(server: &MockServer) -> BangumiClient {
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(5)))
+            .http_status_as_error(false)
+            .build();
+        BangumiClient {
+            agent: ureq::Agent::new_with_config(config),
+            api_base: server.base_url(),
+            oauth_base: server.base_url(),
+            client_id: Some("client".to_owned()),
+            client_secret: Some("secret".to_owned()),
+            user_agent: "ani-qt-test".to_owned(),
+        }
+    }
+
+    #[test]
+    fn search_sends_anime_filter_and_decodes_page() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(POST)
+                .path("/v0/search/subjects")
+                .query_param("limit", "24")
+                .query_param("offset", "0")
+                .header("user-agent", "ani-qt-test")
+                .json_body(serde_json::json!({
+                    "keyword": "孤独摇滚",
+                    "sort": "match",
+                    "filter": {"type": [2], "nsfw": false}
+                }));
+            then.status(200).json_body(serde_json::json!({
+                "total": 1,
+                "limit": 24,
+                "offset": 0,
+                "data": [{
+                    "id": 328609,
+                    "type": 2,
+                    "name": "ぼっち・ざ・ろっく！",
+                    "name_cn": "孤独摇滚！",
+                    "images": {"common": "https://example.invalid/cover.jpg"},
+                    "eps": 12,
+                    "score": 8.6
+                }]
+            }));
+        });
+
+        let page = client(&server)
+            .search_subjects("孤独摇滚", 24, 0, None)
+            .expect("search");
+        mock.assert();
+        assert_eq!(page.total, 1);
+        assert_eq!(page.data[0].id, 328609);
+    }
+
+    #[test]
+    fn maps_401_to_relogin_message_without_leaking_token() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(GET).path("/v0/me");
+            then.status(401).json_body(serde_json::json!({
+                "title": "Unauthorized",
+                "description": "need Login"
+            }));
+        });
+
+        let error = client(&server).me("secret-token").expect_err("401");
+        assert_eq!(error.status, 401);
+        assert!(error.is_unauthorized());
+        assert!(!error.message.contains("secret-token"));
+        assert!(error.message.contains("need Login"));
+    }
+
+    #[test]
+    fn build_authorize_url_encodes_redirect_and_state() {
+        let server = MockServer::start();
+        let client = client(&server);
+        let url = client
+            .authorize_url("http://127.0.0.1:4567/callback", "state value")
+            .expect("url");
+        assert!(url.starts_with(&format!("{}/oauth/authorize?", server.base_url())));
+        assert!(url.contains("client_id=client"));
+        assert!(url.contains("response_type=code"));
+        assert!(url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A4567%2Fcallback"));
+        assert!(url.contains("state=state+value"));
+    }
+
+    #[test]
+    fn collections_omit_type_for_all() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/v0/users/tester/collections")
+                .query_param("subject_type", "2")
+                .query_param("limit", "24")
+                .query_param("offset", "0")
+                .query_param_missing("type");
+            then.status(200).json_body(serde_json::json!({
+                "total": 0, "limit": 24, "offset": 0, "data": []
+            }));
+        });
+
+        let page = client(&server)
+            .collections("tester", 0, 24, 0, None)
+            .expect("collections");
+        mock.assert();
+        assert_eq!(page.total, 0);
+    }
+}

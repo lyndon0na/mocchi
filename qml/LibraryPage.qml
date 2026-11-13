@@ -1,0 +1,252 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+Item {
+    id: page
+
+    property var bangumi
+    property var theme
+    property var items: []
+    property int activeType: 3
+    property bool lastLoggedIn: false
+    property string lastCollectionsJson: ""
+    signal openSubject(int id)
+    signal loginRequested()
+
+    readonly property var tabs: [
+        { label: "在看", value: 3 },
+        { label: "想看", value: 1 },
+        { label: "看过", value: 2 },
+        { label: "搁置", value: 4 },
+        { label: "抛弃", value: 5 },
+        { label: "全部", value: 0 }
+    ]
+
+    function parseItems(text) {
+        try {
+            var value = JSON.parse(text || "[]")
+            return Array.isArray(value) ? value : []
+        } catch (error) {
+            return []
+        }
+    }
+
+    function reload() {
+        if (bangumi.loggedIn)
+            bangumi.loadCollections(activeType, 0)
+    }
+
+    function emptyTitle() {
+        return activeType === 3 ? "还没有在看的番剧" : "这个分类还没有番剧"
+    }
+
+    function syncFromBackend() {
+        if (bangumi.loggedIn !== lastLoggedIn) {
+            lastLoggedIn = bangumi.loggedIn
+            if (lastLoggedIn) {
+                reload()
+            } else {
+                items = []
+                lastCollectionsJson = ""
+            }
+        }
+        if (bangumi.collectionsJson !== lastCollectionsJson) {
+            lastCollectionsJson = bangumi.collectionsJson
+            items = parseItems(lastCollectionsJson)
+        }
+    }
+
+    Connections {
+        target: bangumi
+        function onChanged() {
+            page.syncFromBackend()
+        }
+    }
+
+    Component.onCompleted: {
+        lastLoggedIn = bangumi.loggedIn
+        lastCollectionsJson = bangumi.collectionsJson
+        items = parseItems(lastCollectionsJson)
+        if (bangumi.loggedIn)
+            reload()
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: theme.gapLg
+        spacing: theme.gapMd
+
+        RowLayout {
+            Layout.fillWidth: true
+
+            ColumnLayout {
+                spacing: 2
+
+                Label {
+                    text: "我的番剧"
+                    color: theme.textPrimary
+                    font.pixelSize: theme.fontDisplay
+                    font.bold: true
+                }
+
+                Label {
+                    text: "Bangumi 收藏与观看进度"
+                    color: theme.textMuted
+                    font.pixelSize: theme.fontMeta
+                }
+            }
+
+            Item { Layout.fillWidth: true }
+
+            Label {
+                text: bangumi.status
+                color: theme.textMuted
+                font.pixelSize: theme.fontMeta
+            }
+
+            Button {
+                text: "刷新"
+                enabled: bangumi.loggedIn && !bangumi.busy
+                onClicked: page.reload()
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 40
+            spacing: theme.gapXs
+
+            Button {
+                text: "在看"
+                checkable: true
+                checked: page.activeType === 3
+                focusPolicy: Qt.NoFocus
+                onClicked: { page.activeType = 3; page.reload() }
+            }
+            Button {
+                text: "想看"
+                checkable: true
+                checked: page.activeType === 1
+                focusPolicy: Qt.NoFocus
+                onClicked: { page.activeType = 1; page.reload() }
+            }
+            Button {
+                text: "看过"
+                checkable: true
+                checked: page.activeType === 2
+                focusPolicy: Qt.NoFocus
+                onClicked: { page.activeType = 2; page.reload() }
+            }
+            Button {
+                text: "搁置"
+                checkable: true
+                checked: page.activeType === 4
+                focusPolicy: Qt.NoFocus
+                onClicked: { page.activeType = 4; page.reload() }
+            }
+            Button {
+                text: "抛弃"
+                checkable: true
+                checked: page.activeType === 5
+                focusPolicy: Qt.NoFocus
+                onClicked: { page.activeType = 5; page.reload() }
+            }
+            Button {
+                text: "全部"
+                checkable: true
+                checked: page.activeType === 0
+                focusPolicy: Qt.NoFocus
+                onClicked: { page.activeType = 0; page.reload() }
+            }
+
+            Item { Layout.fillWidth: true }
+
+            Label {
+                visible: bangumi.loggedIn && page.items.length > 0
+                text: page.items.length + " / " + bangumi.collectionsTotal + " 部"
+                color: theme.textMuted
+                font.pixelSize: theme.fontMeta
+            }
+        }
+
+        ErrorBanner {
+            Layout.fillWidth: true
+            theme: page.theme
+            text: bangumi.error
+            onDismissed: bangumi.clearError()
+        }
+
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+
+            StatusView {
+                anchors.fill: parent
+                theme: page.theme
+                visible: !bangumi.loggedIn
+                title: "登录 Bangumi 后查看收藏"
+                detail: "登录后可以按在看、想看、看过等状态浏览自己的番剧库。"
+                actionText: "登录 Bangumi"
+                onAction: page.loginRequested()
+            }
+
+            StatusView {
+                anchors.fill: parent
+                theme: page.theme
+                visible: bangumi.loggedIn && page.items.length === 0 && bangumi.busy
+                title: ""
+                detail: "正在读取收藏…"
+                busy: true
+            }
+
+            StatusView {
+                anchors.fill: parent
+                theme: page.theme
+                visible: bangumi.loggedIn && page.items.length === 0 && !bangumi.busy
+                title: page.emptyTitle()
+                detail: "可以在 Bangumi 网页端添加收藏，或在搜索页浏览番剧。"
+            }
+
+            Flickable {
+                anchors.fill: parent
+                visible: bangumi.loggedIn && page.items.length > 0
+                clip: true
+                contentWidth: width
+                contentHeight: grid.height
+                ScrollBar.vertical: ScrollBar { }
+
+                Flow {
+                    id: grid
+                    width: parent.width
+                    spacing: theme.gapLg
+
+                    Repeater {
+                        model: page.items
+
+                        delegate: SubjectCard {
+                            width: 210
+                            item: modelData
+                            theme: page.theme
+                            onClicked: page.openSubject(modelData.id)
+                        }
+                    }
+                }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            visible: bangumi.loggedIn && page.items.length > 0
+
+            Item { Layout.fillWidth: true }
+
+            Button {
+                text: "加载更多"
+                visible: bangumi.collectionsHasMore
+                enabled: !bangumi.busy
+                onClicked: bangumi.loadCollections(page.activeType, bangumi.collectionsOffset)
+            }
+        }
+    }
+}

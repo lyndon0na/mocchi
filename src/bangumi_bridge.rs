@@ -1,0 +1,607 @@
+//! Bangumi QML 桥接。网络与 keyring 都在后台线程，GUI 线程只排空事件。
+
+use std::pin::Pin;
+use std::sync::{mpsc::Sender, Arc, Mutex};
+
+use cxx_qt::CxxQtType;
+use cxx_qt_lib::QString;
+use serde::Serialize;
+
+use crate::bangumi::auth::SessionView;
+use crate::bangumi::model::{CollectionCard, EpisodeItem, SubjectCard, SubjectView};
+use crate::bangumi::worker::{self, Command, Event};
+
+#[cxx_qt::bridge]
+pub mod qobject {
+    unsafe extern "C++" {
+        include!("cxx-qt-lib/qstring.h");
+        type QString = cxx_qt_lib::QString;
+    }
+
+    extern "RustQt" {
+        #[qobject]
+        #[qml_element]
+        #[qproperty(QString, status, READ, NOTIFY = changed)]
+        #[qproperty(QString, error, READ, NOTIFY = changed)]
+        #[qproperty(bool, busy, READ, NOTIFY = changed)]
+        #[qproperty(bool, logged_in, cxx_name = "loggedIn", READ, NOTIFY = changed)]
+        #[qproperty(bool, session_expired, cxx_name = "sessionExpired", READ, NOTIFY = changed)]
+        #[qproperty(QString, username, READ, NOTIFY = changed)]
+        #[qproperty(QString, nickname, READ, NOTIFY = changed)]
+        #[qproperty(QString, avatar, READ, NOTIFY = changed)]
+        #[qproperty(bool, auth_available, cxx_name = "authAvailable", READ, NOTIFY = changed)]
+        #[qproperty(QString, oauth_url, cxx_name = "oauthUrl", READ, NOTIFY = changed)]
+        #[qproperty(QString, search_json, cxx_name = "searchJson", READ, NOTIFY = changed)]
+        #[qproperty(i32, search_total, cxx_name = "searchTotal", READ, NOTIFY = changed)]
+        #[qproperty(i32, search_offset, cxx_name = "searchOffset", READ, NOTIFY = changed)]
+        #[qproperty(bool, search_has_more, cxx_name = "searchHasMore", READ, NOTIFY = changed)]
+        #[qproperty(QString, collections_json, cxx_name = "collectionsJson", READ, NOTIFY = changed)]
+        #[qproperty(i32, collections_total, cxx_name = "collectionsTotal", READ, NOTIFY = changed)]
+        #[qproperty(i32, collections_offset, cxx_name = "collectionsOffset", READ, NOTIFY = changed)]
+        #[qproperty(bool, collections_has_more, cxx_name = "collectionsHasMore", READ, NOTIFY = changed)]
+        #[qproperty(i32, collection_type, cxx_name = "collectionType", READ, NOTIFY = changed)]
+        #[qproperty(QString, subject_json, cxx_name = "subjectJson", READ, NOTIFY = changed)]
+        #[qproperty(i32, subject_id, cxx_name = "subjectId", READ, NOTIFY = changed)]
+        #[qproperty(QString, episodes_json, cxx_name = "episodesJson", READ, NOTIFY = changed)]
+        #[qproperty(i32, episodes_total, cxx_name = "episodesTotal", READ, NOTIFY = changed)]
+        #[qproperty(i32, episodes_offset, cxx_name = "episodesOffset", READ, NOTIFY = changed)]
+        #[qproperty(bool, episodes_has_more, cxx_name = "episodesHasMore", READ, NOTIFY = changed)]
+        type Bangumi = super::BangumiRust;
+
+        #[qsignal]
+        fn changed(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "restoreSession"]
+        fn restore_session(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        fn search(self: Pin<&mut Self>, keyword: QString, offset: i32);
+
+        #[qinvokable]
+        #[cxx_name = "loadCollections"]
+        fn load_collections(self: Pin<&mut Self>, collection_type: i32, offset: i32);
+
+        #[qinvokable]
+        #[cxx_name = "loadSubject"]
+        fn load_subject(self: Pin<&mut Self>, id: i32);
+
+        #[qinvokable]
+        #[cxx_name = "loadEpisodes"]
+        fn load_episodes(self: Pin<&mut Self>, id: i32, offset: i32);
+
+        #[qinvokable]
+        #[cxx_name = "loginWithToken"]
+        fn login_with_token(self: Pin<&mut Self>, token: QString);
+
+        #[qinvokable]
+        #[cxx_name = "startOAuth"]
+        fn start_oauth(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        fn logout(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        fn tick(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "clearError"]
+        fn clear_error(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        fn shutdown(self: &Self);
+    }
+}
+
+pub struct BangumiRust {
+    status: QString,
+    error: QString,
+    busy: bool,
+    busy_count: i32,
+    logged_in: bool,
+    session_expired: bool,
+    username: QString,
+    nickname: QString,
+    avatar: QString,
+    auth_available: bool,
+    disable_auth: bool,
+    oauth_url: QString,
+    search_json: QString,
+    search_total: i32,
+    search_offset: i32,
+    search_has_more: bool,
+    collections_json: QString,
+    collections_total: i32,
+    collections_offset: i32,
+    collections_has_more: bool,
+    collection_type: i32,
+    subject_json: QString,
+    subject_id: i32,
+    episodes_json: QString,
+    episodes_total: i32,
+    episodes_offset: i32,
+    episodes_has_more: bool,
+    events: Arc<Mutex<Vec<Event>>>,
+    sender: Sender<Command>,
+    search_generation: u64,
+    collections_generation: u64,
+    subject_generation: u64,
+    episodes_generation: u64,
+    search_items: Vec<SubjectCard>,
+    collection_items: Vec<CollectionCard>,
+    subject_view: Option<SubjectView>,
+    episode_items: Vec<EpisodeItem>,
+}
+
+impl Default for BangumiRust {
+    fn default() -> Self {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sender = worker::spawn(Arc::clone(&events));
+        let auth_available = std::env::var("ANI_BANGUMI_CLIENT_ID")
+            .ok()
+            .is_some_and(|value| !value.trim().is_empty())
+            && std::env::var("ANI_BANGUMI_CLIENT_SECRET")
+                .ok()
+                .is_some_and(|value| !value.trim().is_empty());
+        let disable_auth = std::env::var_os("ANI_BANGUMI_DISABLE_AUTH").is_some();
+        Self {
+            status: QString::from("未登录"),
+            error: QString::default(),
+            busy: false,
+            busy_count: 0,
+            logged_in: false,
+            session_expired: false,
+            username: QString::default(),
+            nickname: QString::default(),
+            avatar: QString::default(),
+            auth_available: auth_available && !disable_auth,
+            disable_auth,
+            oauth_url: QString::default(),
+            search_json: QString::from("[]"),
+            search_total: 0,
+            search_offset: 0,
+            search_has_more: false,
+            collections_json: QString::from("[]"),
+            collections_total: 0,
+            collections_offset: 0,
+            collections_has_more: false,
+            collection_type: 3,
+            subject_json: QString::from("null"),
+            subject_id: 0,
+            episodes_json: QString::from("[]"),
+            episodes_total: 0,
+            episodes_offset: 0,
+            episodes_has_more: false,
+            events,
+            sender,
+            search_generation: 0,
+            collections_generation: 0,
+            subject_generation: 0,
+            episodes_generation: 0,
+            search_items: Vec::new(),
+            collection_items: Vec::new(),
+            subject_view: None,
+            episode_items: Vec::new(),
+        }
+    }
+}
+
+impl BangumiRust {
+    fn enqueue(&mut self, command: Command) {
+        self.busy_count = self.busy_count.saturating_add(1);
+        self.busy = true;
+        if self.sender.send(command).is_err() {
+            self.busy_count = self.busy_count.saturating_sub(1);
+            self.busy = self.busy_count > 0;
+            self.error = QString::from("Bangumi 后台服务已停止");
+        }
+    }
+
+    fn finish_one(&mut self) {
+        self.busy_count = self.busy_count.saturating_sub(1);
+        self.busy = self.busy_count > 0;
+    }
+
+    fn set_session(&mut self, view: Option<SessionView>, error: Option<String>, expired: bool) {
+        self.session_expired = expired;
+        if let Some(error) = error {
+            self.error = QString::from(error.as_str());
+        }
+        if let Some(view) = view {
+            self.logged_in = true;
+            self.username = QString::from(view.username.as_str());
+            self.nickname = QString::from(if view.nickname.trim().is_empty() {
+                view.username.as_str()
+            } else {
+                view.nickname.as_str()
+            });
+            self.avatar = QString::from(view.avatar.as_str());
+            self.status = QString::from("已登录");
+            self.session_expired = false;
+        } else {
+            self.logged_in = false;
+            self.username = QString::default();
+            self.nickname = QString::default();
+            self.avatar = QString::default();
+            self.collection_items.clear();
+            self.collections_json = QString::from("[]");
+            self.collections_total = 0;
+            self.collections_offset = 0;
+            self.collections_has_more = false;
+            if self.error.is_empty() {
+                self.status = QString::from("未登录");
+            }
+        }
+    }
+}
+
+fn json_qstring<T: Serialize>(value: &T) -> QString {
+    let text = serde_json::to_string(value).unwrap_or_else(|_| "[]".to_owned());
+    QString::from(text.as_str())
+}
+
+impl qobject::Bangumi {
+    fn notify(mut self: Pin<&mut Self>) {
+        self.as_mut().changed();
+    }
+
+    pub fn restore_session(mut self: Pin<&mut Self>) {
+        let mut rust = self.as_mut().rust_mut();
+        if rust.disable_auth {
+            rust.status = QString::from("未登录");
+            drop(rust);
+            self.as_mut().notify();
+            return;
+        }
+        rust.status = QString::from("正在恢复登录…");
+        rust.enqueue(Command::RestoreSession);
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    pub fn search(mut self: Pin<&mut Self>, keyword: QString, offset: i32) {
+        let keyword = keyword.to_string();
+        let mut rust = self.as_mut().rust_mut();
+        rust.search_generation = rust.search_generation.wrapping_add(1);
+        let generation = rust.search_generation;
+        let offset = offset.max(0);
+        if offset == 0 {
+            rust.search_items.clear();
+            rust.search_json = QString::from("[]");
+        }
+        rust.search_offset = offset;
+        rust.search_has_more = false;
+        rust.error = QString::default();
+        rust.status = QString::from("正在搜索…");
+        rust.enqueue(Command::Search {
+            keyword,
+            offset,
+            generation,
+        });
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    pub fn load_collections(mut self: Pin<&mut Self>, collection_type: i32, offset: i32) {
+        let mut rust = self.as_mut().rust_mut();
+        if !rust.logged_in {
+            rust.error = QString::from("请先登录 Bangumi");
+            drop(rust);
+            self.as_mut().notify();
+            return;
+        }
+        rust.collections_generation = rust.collections_generation.wrapping_add(1);
+        let generation = rust.collections_generation;
+        let offset = offset.max(0);
+        rust.collection_type = collection_type;
+        if offset == 0 {
+            rust.collection_items.clear();
+            rust.collections_json = QString::from("[]");
+        }
+        rust.collections_offset = offset;
+        rust.collections_has_more = false;
+        rust.error = QString::default();
+        rust.status = QString::from("正在读取收藏…");
+        rust.enqueue(Command::Collections {
+            collection_type,
+            offset,
+            generation,
+        });
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    pub fn load_subject(mut self: Pin<&mut Self>, id: i32) {
+        let mut rust = self.as_mut().rust_mut();
+        rust.subject_generation = rust.subject_generation.wrapping_add(1);
+        let generation = rust.subject_generation;
+        rust.subject_id = id;
+        rust.subject_view = None;
+        rust.subject_json = QString::from("null");
+        rust.error = QString::default();
+        rust.status = QString::from("正在读取详情…");
+        rust.enqueue(Command::Subject { id, generation });
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    pub fn load_episodes(mut self: Pin<&mut Self>, id: i32, offset: i32) {
+        let mut rust = self.as_mut().rust_mut();
+        rust.episodes_generation = rust.episodes_generation.wrapping_add(1);
+        let generation = rust.episodes_generation;
+        let offset = offset.max(0);
+        if offset == 0 {
+            rust.episode_items.clear();
+            rust.episodes_json = QString::from("[]");
+        }
+        rust.episodes_offset = offset;
+        rust.episodes_has_more = false;
+        rust.error = QString::default();
+        rust.status = QString::from("正在读取剧集…");
+        rust.enqueue(Command::Episodes {
+            id,
+            offset,
+            generation,
+        });
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    pub fn login_with_token(mut self: Pin<&mut Self>, token: QString) {
+        let token = token.to_string();
+        let mut rust = self.as_mut().rust_mut();
+        if token.trim().is_empty() {
+            rust.error = QString::from("请填写 Access Token");
+            drop(rust);
+            self.as_mut().notify();
+            return;
+        }
+        rust.error = QString::default();
+        rust.status = QString::from("正在验证 Access Token…");
+        rust.oauth_url = QString::default();
+        rust.enqueue(Command::LoginToken(token));
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    pub fn start_oauth(mut self: Pin<&mut Self>) {
+        let mut rust = self.as_mut().rust_mut();
+        if !rust.auth_available {
+            rust.error = QString::from("未配置 OAuth 凭据；请设置环境变量或使用 Access Token 登录");
+            drop(rust);
+            self.as_mut().notify();
+            return;
+        }
+        rust.error = QString::default();
+        rust.oauth_url = QString::default();
+        rust.status = QString::from("正在打开浏览器…");
+        rust.enqueue(Command::StartOAuth);
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    pub fn logout(mut self: Pin<&mut Self>) {
+        let mut rust = self.as_mut().rust_mut();
+        rust.status = QString::from("正在退出…");
+        rust.enqueue(Command::Logout);
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    pub fn clear_error(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().error = QString::default();
+        self.as_mut().notify();
+    }
+
+    pub fn tick(mut self: Pin<&mut Self>) {
+        let events = {
+            let mut queue = self
+                .events
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::take(&mut *queue)
+        };
+        if events.is_empty() {
+            return;
+        }
+
+        let mut rust = self.as_mut().rust_mut();
+        for event in events {
+            match event {
+                Event::Session {
+                    view,
+                    error,
+                    expired,
+                    final_event,
+                } => {
+                    rust.set_session(view, error, expired);
+                    if final_event {
+                        rust.finish_one();
+                    }
+                }
+                Event::AuthWaiting => {
+                    rust.status = QString::from("等待浏览器授权…");
+                }
+                Event::AuthError { message, url } => {
+                    rust.error = QString::from(message.as_str());
+                    rust.status = QString::from("授权失败");
+                    rust.oauth_url = url
+                        .map(|value| QString::from(value.as_str()))
+                        .unwrap_or_default();
+                    rust.finish_one();
+                }
+                Event::Search {
+                    generation,
+                    offset,
+                    data,
+                    total,
+                    error,
+                    final_event,
+                } => {
+                    if generation == rust.search_generation {
+                        if let Some(items) = data {
+                            if offset == 0 {
+                                rust.search_items.clear();
+                            }
+                            for item in items {
+                                if !rust
+                                    .search_items
+                                    .iter()
+                                    .any(|existing| existing.id == item.id)
+                                {
+                                    rust.search_items.push(item);
+                                }
+                            }
+                            rust.search_json = json_qstring(&rust.search_items);
+                            rust.search_total = total;
+                            rust.search_offset = offset + rust.search_items.len() as i32;
+                            rust.search_has_more = rust.search_offset < rust.search_total;
+                        }
+                        if let Some(error) = error {
+                            rust.error = QString::from(error.as_str());
+                            rust.status = QString::from("搜索失败");
+                        } else {
+                            rust.status = QString::from("搜索完成");
+                        }
+                    }
+                    if final_event {
+                        rust.finish_one();
+                    }
+                }
+                Event::Collections {
+                    generation,
+                    collection_type,
+                    offset,
+                    data,
+                    total,
+                    error,
+                    final_event,
+                } => {
+                    if generation == rust.collections_generation {
+                        if let Some(items) = data {
+                            if offset == 0 || collection_type != rust.collection_type {
+                                rust.collection_items.clear();
+                            }
+                            for item in items {
+                                if !rust
+                                    .collection_items
+                                    .iter()
+                                    .any(|existing| existing.subject.id == item.subject.id)
+                                {
+                                    rust.collection_items.push(item);
+                                }
+                            }
+                            rust.collections_json = json_qstring(&rust.collection_items);
+                            rust.collections_total = total;
+                            rust.collections_offset = offset + rust.collection_items.len() as i32;
+                            rust.collections_has_more =
+                                rust.collections_offset < rust.collections_total;
+                        }
+                        if let Some(error) = error {
+                            rust.error = QString::from(error.as_str());
+                            rust.status = QString::from("读取收藏失败");
+                        } else {
+                            rust.status = QString::from("收藏已更新");
+                        }
+                    }
+                    if final_event {
+                        rust.finish_one();
+                    }
+                }
+                Event::Subject {
+                    generation,
+                    id,
+                    view,
+                    cached,
+                    error,
+                    final_event,
+                } => {
+                    if generation == rust.subject_generation && id == rust.subject_id {
+                        if let Some(view) = view {
+                            rust.subject_view = Some(view);
+                            rust.subject_json =
+                                json_qstring(rust.subject_view.as_ref().expect("subject view"));
+                            rust.status = if cached {
+                                if final_event {
+                                    QString::from("显示缓存")
+                                } else {
+                                    QString::from("显示缓存，正在更新…")
+                                }
+                            } else {
+                                QString::from("详情已更新")
+                            };
+                        }
+                        if let Some(error) = error {
+                            rust.error = QString::from(error.as_str());
+                            rust.status = if rust.subject_view.is_some() {
+                                QString::from("离线，显示缓存")
+                            } else {
+                                QString::from("读取详情失败")
+                            };
+                        }
+                    }
+                    if final_event {
+                        rust.finish_one();
+                    }
+                }
+                Event::Episodes {
+                    generation,
+                    id,
+                    offset,
+                    data,
+                    total,
+                    cached,
+                    error,
+                    final_event,
+                } => {
+                    if generation == rust.episodes_generation && id == rust.subject_id {
+                        if let Some(items) = data {
+                            if offset == 0 {
+                                rust.episode_items.clear();
+                            }
+                            for item in items {
+                                if !rust
+                                    .episode_items
+                                    .iter()
+                                    .any(|existing| existing.id == item.id)
+                                {
+                                    rust.episode_items.push(item);
+                                }
+                            }
+                            rust.episodes_json = json_qstring(&rust.episode_items);
+                            rust.episodes_total = total;
+                            rust.episodes_offset = offset + rust.episode_items.len() as i32;
+                            rust.episodes_has_more = rust.episodes_offset < rust.episodes_total;
+                            rust.status = if cached {
+                                if final_event {
+                                    QString::from("显示缓存")
+                                } else {
+                                    QString::from("显示缓存，正在更新…")
+                                }
+                            } else {
+                                QString::from("剧集已更新")
+                            };
+                        }
+                        if let Some(error) = error {
+                            rust.error = QString::from(error.as_str());
+                            rust.status = if rust.episode_items.is_empty() {
+                                QString::from("读取剧集失败")
+                            } else {
+                                QString::from("离线，显示缓存")
+                            };
+                        }
+                    }
+                    if final_event {
+                        rust.finish_one();
+                    }
+                }
+            }
+        }
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    pub fn shutdown(&self) {
+        let _ = self.sender.send(Command::Shutdown);
+    }
+}

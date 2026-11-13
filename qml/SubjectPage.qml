@@ -1,0 +1,423 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+Item {
+    id: page
+
+    property var bangumi
+    property var theme
+    property int subjectId: 0
+    property var subject: null
+    property var episodes: []
+    property var shownEpisodes: []
+    property var metaItems: []
+    property var tagItems: []
+    property int activeType: 0
+    property string lastSubjectJson: ""
+    property string lastEpisodesJson: ""
+    signal back()
+
+    readonly property var tabs: [
+        { label: "本篇", value: 0 },
+        { label: "SP", value: 1 },
+        { label: "OP", value: 2 },
+        { label: "ED", value: 3 },
+        { label: "其他", value: -1 }
+    ]
+
+    function parseObject(text) {
+        try {
+            var value = JSON.parse(text || "null")
+            return value && typeof value === "object" ? value : null
+        } catch (error) {
+            return null
+        }
+    }
+
+    function parseItems(text) {
+        try {
+            var value = JSON.parse(text || "[]")
+            return Array.isArray(value) ? value : []
+        } catch (error) {
+            return []
+        }
+    }
+
+    function refreshSubject() {
+        subject = parseObject(bangumi.subjectJson)
+        if (!subject) {
+            metaItems = []
+            tagItems = []
+            return
+        }
+        var meta = []
+        if (subject.date)
+            meta.push(subject.date)
+        if (subject.platform)
+            meta.push(subject.platform)
+        if (subject.score > 0)
+            meta.push(subject.score.toFixed(1) + " 分")
+        if (subject.rank > 0)
+            meta.push("排名 " + subject.rank)
+        if (subject.total_episodes > 0)
+            meta.push(subject.total_episodes + " 集")
+        metaItems = meta
+
+        var tags = []
+        if (Array.isArray(subject.tags))
+            tags = tags.concat(subject.tags)
+        if (Array.isArray(subject.meta_tags))
+            tags = tags.concat(subject.meta_tags)
+        tagItems = tags.slice(0, 24)
+    }
+
+    function refreshEpisodes() {
+        episodes = parseItems(bangumi.episodesJson)
+        refreshShown()
+    }
+
+    function refreshShown() {
+        if (activeType === -1) {
+            shownEpisodes = episodes.filter(function (item) {
+                return item.ep_type >= 4
+            })
+        } else {
+            shownEpisodes = episodes.filter(function (item) {
+                return item.ep_type === activeType
+            })
+        }
+    }
+
+    function load() {
+        if (subjectId <= 0)
+            return
+        bangumi.loadSubject(subjectId)
+        bangumi.loadEpisodes(subjectId, 0)
+    }
+
+    function syncFromBackend() {
+        if (bangumi.subjectJson !== lastSubjectJson) {
+            lastSubjectJson = bangumi.subjectJson
+            refreshSubject()
+        }
+        if (bangumi.episodesJson !== lastEpisodesJson) {
+            lastEpisodesJson = bangumi.episodesJson
+            refreshEpisodes()
+        }
+    }
+
+    onSubjectIdChanged: load()
+    onActiveTypeChanged: refreshShown()
+
+    Connections {
+        target: bangumi
+        function onChanged() {
+            page.syncFromBackend()
+        }
+    }
+
+    Component.onCompleted: {
+        lastSubjectJson = bangumi.subjectJson
+        lastEpisodesJson = bangumi.episodesJson
+        refreshSubject()
+        refreshEpisodes()
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: theme.gapLg
+        spacing: theme.gapMd
+
+        RowLayout {
+            Layout.fillWidth: true
+
+            Button {
+                text: "← 返回"
+                flat: true
+                onClicked: page.back()
+            }
+
+            Label {
+                Layout.fillWidth: true
+                text: page.subject ? page.subject.title : "番剧详情"
+                color: theme.textPrimary
+                font.pixelSize: theme.fontHeading
+                font.bold: true
+                elide: Text.ElideRight
+            }
+
+            Label {
+                text: bangumi.status
+                color: theme.textMuted
+                font.pixelSize: theme.fontMeta
+            }
+        }
+
+        ErrorBanner {
+            Layout.fillWidth: true
+            theme: page.theme
+            text: bangumi.error
+            onDismissed: bangumi.clearError()
+        }
+
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+
+            StatusView {
+                anchors.fill: parent
+                theme: page.theme
+                visible: !page.subject && bangumi.busy
+                detail: "正在读取番剧详情…"
+                busy: true
+            }
+
+            StatusView {
+                anchors.fill: parent
+                theme: page.theme
+                visible: !page.subject && !bangumi.busy
+                title: "没有找到这个条目"
+                detail: "可能是网络问题，或条目已不可见。"
+                actionText: "重试"
+                onAction: page.load()
+            }
+
+            Flickable {
+                id: flick
+                anchors.fill: parent
+                visible: page.subject !== null
+                clip: true
+                contentWidth: width
+                contentHeight: content.implicitHeight + 40
+                ScrollBar.vertical: ScrollBar { }
+
+                ColumnLayout {
+                    id: content
+                    x: 28
+                    y: 20
+                    width: flick.width - 56
+                    spacing: theme.gapLg
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: theme.gapLg
+
+                        Rectangle {
+                            Layout.preferredWidth: 180
+                            Layout.preferredHeight: 256
+                            radius: theme.radiusSurface
+                            color: theme.base
+                            clip: true
+
+                            Image {
+                                id: detailCover
+                                anchors.fill: parent
+                                source: page.subject ? page.subject.cover : ""
+                                asynchronous: true
+                                cache: true
+                                fillMode: Image.PreserveAspectCrop
+                                visible: status === Image.Ready
+                            }
+
+                            Text {
+                                anchors.centerIn: parent
+                                visible: !detailCover.visible
+                                text: page.subject ? page.subject.title.charAt(0) : "?"
+                                color: theme.textMuted
+                                font.pixelSize: 44
+                                font.bold: true
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: theme.gapSm
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: page.subject ? page.subject.name_cn || page.subject.name : ""
+                                color: theme.textPrimary
+                                font.pixelSize: theme.fontDisplay
+                                font.bold: true
+                                wrapMode: Text.Wrap
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                visible: text.length > 0
+                                text: page.subject ? page.subject.name : ""
+                                color: theme.textSecondary
+                                font.pixelSize: theme.fontSection
+                                wrapMode: Text.Wrap
+                            }
+
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: theme.gapSm
+
+                                Repeater {
+                                    model: page.metaItems
+
+                                    delegate: Rectangle {
+                                        height: 26
+                                        width: metaLabel.implicitWidth + theme.gapMd
+                                        radius: 13
+                                        color: theme.surfaceRaised
+
+                                        Label {
+                                            id: metaLabel
+                                            anchors.centerIn: parent
+                                            text: modelData
+                                            color: theme.textSecondary
+                                            font.pixelSize: theme.fontMeta
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: theme.gapSm
+
+                        Repeater {
+                            model: page.tagItems
+
+                            delegate: Rectangle {
+                                height: 24
+                                width: tagLabel.implicitWidth + theme.gapMd
+                                radius: theme.radiusControl
+                                color: theme.selected
+
+                                Label {
+                                    id: tagLabel
+                                    anchors.centerIn: parent
+                                    text: modelData
+                                    color: theme.accent
+                                    font.pixelSize: theme.fontMeta
+                                }
+                            }
+                        }
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: page.subject ? page.subject.summary || "暂无简介" : ""
+                        color: theme.textSecondary
+                        font.pixelSize: theme.fontBody
+                        wrapMode: Text.Wrap
+                        lineHeight: 1.5
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        color: theme.hairline
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+
+                        Label {
+                            text: "剧集"
+                            color: theme.textPrimary
+                            font.pixelSize: theme.fontHeading
+                            font.bold: true
+                        }
+
+                        Item { Layout.fillWidth: true }
+
+                        Label {
+                            visible: bangumi.episodesTotal > 0
+                            text: bangumi.episodesTotal + " 集"
+                            color: theme.textMuted
+                            font.pixelSize: theme.fontMeta
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 40
+                        spacing: theme.gapXs
+
+                        Button {
+                            text: "本篇"
+                            checkable: true
+                            checked: page.activeType === 0
+                            focusPolicy: Qt.NoFocus
+                            onClicked: page.activeType = 0
+                        }
+                        Button {
+                            text: "SP"
+                            checkable: true
+                            checked: page.activeType === 1
+                            focusPolicy: Qt.NoFocus
+                            onClicked: page.activeType = 1
+                        }
+                        Button {
+                            text: "OP"
+                            checkable: true
+                            checked: page.activeType === 2
+                            focusPolicy: Qt.NoFocus
+                            onClicked: page.activeType = 2
+                        }
+                        Button {
+                            text: "ED"
+                            checkable: true
+                            checked: page.activeType === 3
+                            focusPolicy: Qt.NoFocus
+                            onClicked: page.activeType = 3
+                        }
+                        Button {
+                            text: "其他"
+                            checkable: true
+                            checked: page.activeType === -1
+                            focusPolicy: Qt.NoFocus
+                            onClicked: page.activeType = -1
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+
+                    Column {
+                        Layout.fillWidth: true
+                        spacing: 2
+
+                        Repeater {
+                            model: page.shownEpisodes
+
+                            delegate: EpisodeRow {
+                                width: content.width
+                                item: modelData
+                                theme: page.theme
+                            }
+                        }
+                    }
+
+                    StatusView {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 150
+                        theme: page.theme
+                        visible: page.shownEpisodes.length === 0 && !bangumi.busy
+                        title: "这个分类还没有剧集"
+                        detail: "换一个剧集分类看看，或稍后刷新。"
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: bangumi.episodesHasMore
+
+                        Item { Layout.fillWidth: true }
+
+                        Button {
+                            text: "加载更多剧集"
+                            enabled: !bangumi.busy
+                            onClicked: bangumi.loadEpisodes(page.subjectId, bangumi.episodesOffset)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

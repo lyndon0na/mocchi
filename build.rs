@@ -1,6 +1,19 @@
 use cxx_qt_build::{CxxQtBuilder, QmlModule};
 
-const QML_FILES: &[&str] = &["qml/main.qml", "qml/KTheme.qml"];
+const QML_FILES: &[&str] = &[
+    "qml/main.qml",
+    "qml/KTheme.qml",
+    "qml/PlayerPage.qml",
+    "qml/Sidebar.qml",
+    "qml/LibraryPage.qml",
+    "qml/SearchPage.qml",
+    "qml/SubjectPage.qml",
+    "qml/LoginDialog.qml",
+    "qml/SubjectCard.qml",
+    "qml/EpisodeRow.qml",
+    "qml/StatusView.qml",
+    "qml/ErrorBanner.qml",
+];
 
 const CPP_FILES: &[&str] = &[
     "cpp/mpv_video_item.h",
@@ -54,7 +67,7 @@ fn main() {
     }
 
     let mut builder = CxxQtBuilder::new_qml_module(module)
-        .files(["src/cxxqt_object.rs"])
+        .files(["src/cxxqt_object.rs", "src/bangumi_bridge.rs"])
         .qt_module("Quick")
         .qt_module("Qml");
     for file in CPP_FILES {

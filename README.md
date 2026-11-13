@@ -5,7 +5,7 @@
 Linux 原生番剧客户端：Bangumi 管理番剧，BT 与 PikPak 秒传提供片源。
 技术栈与 kichi 一致：Rust + cxx-qt/QML + 进程内 libmpv + Wayland 原生 subsurface。
 
-当前处于播放器骨架阶段（M0/M2），还没有 Bangumi、BT 和 PikPak 接入。
+当前已完成播放器骨架（M0/M2）与 Bangumi 番剧管理（M1，只读），还没有 BT 和 PikPak 接入。
 
 ## 现在能做什么
 
@@ -13,6 +13,8 @@ Linux 原生番剧客户端：Bangumi 管理番剧，BT 与 PikPak 秒传提供�
 - 播放 / 暂停、拖动进度、音量 / 静音、倍速
 - 挂载外挂字幕（ASS / SRT / SSA / VTT）
 - 全屏、快捷键、控制条自动隐藏、播完停在最后一帧并可重播
+- Bangumi 番剧搜索、我的收藏 / 在看、详情与剧集列表
+- 公开搜索无需登录；登录后读取自己的收藏，token 只写入系统钥匙串
 - KDE Plasma Wayland 真机验证过；X11 未支持
 
 快捷键：`空格` 播放/暂停 · `←` `→` 快退/快进 10 秒 · `F` 全屏 · `Esc` 退出全屏 · `M` 静音
@@ -37,6 +39,24 @@ cargo build
 
 - `ANI_HWDEC`：覆盖 mpv 的 `hwdec`（默认 `auto-safe`；本机硬解不可用时用 `ANI_HWDEC=no`）
 - `ANI_EMBED_GPU`：`vulkan` 或 `opengl`，覆盖内嵌 mpv 的 `gpu-context` / `gpu-api`
+- `ANI_BANGUMI_API`：覆盖 Bangumi API 地址（测试时指向本地 mock）
+- `ANI_BANGUMI_OAUTH`：覆盖 OAuth 地址（测试时指向本地 mock）
+- `ANI_BANGUMI_UA`：覆盖请求 User-Agent
+- `ANI_BANGUMI_DISABLE_AUTH=1`：跳过 keyring 会话恢复，用于 offscreen / 截图检查
+
+### Bangumi 登录
+
+OAuth 使用 Authorization Code + 本地 `127.0.0.1` 回调。Bangumi 应用后台的回调地址需要留空；应用启动时会随机绑定本地端口。
+
+OAuth 凭据不写进仓库，通过环境变量注入：
+
+```sh
+ANI_BANGUMI_CLIENT_ID=... ANI_BANGUMI_CLIENT_SECRET=... ./target/debug/ani-qt
+```
+
+没有 OAuth 凭据时，可以在登录窗口粘贴个人 Access Token。两种登录方式的 token 都只保存在系统钥匙串（Secret Service / KWallet）；钥匙串不可用时登录会失败并提示原因，不会回退到明文文件。
+
+M1 只读：收藏状态修改、评分、看到第几集暂不回写。
 
 安装桌面文件（消除启动时 `App info not found for 'io.ani.AniQt'` 的 portal 警告）：
 
@@ -70,8 +90,15 @@ install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/io.ani
 
 ## 路线
 
-- M0 / M2：项目骨架与可运行播放器（已完成；先做 M2 是为了先验证播放风险）
-- M1：Bangumi 番剧库（API / 认证、搜索、收藏、详情与剧集、本地缓存）
+- M0：可运行播放器骨架（已完成）
+- M1：Bangumi 番剧库 / 搜索 / 收藏 / 详情与剧集（本阶段，只读）
+- M2：播放器体验完善（已完成，早期编号保留）
 - M3：`ani-pikpak` 独立 crate（auth / http / resource / media 秒传取链），单测不碰真实账号
 - M4：librqbit BT + 本地流 + 字幕匹配
 - M5：打包（.desktop、AppImage）、设置页
+
+## 验证边界
+
+- `cargo test` 中的 Bangumi 测试只使用 mock / 录制响应，不使用真实账号或 token。
+- QML 可以用 `QT_QPA_PLATFORM=offscreen` 加 `ANI_BANGUMI_DISABLE_AUTH=1` 做加载检查。
+- 真实 OAuth、我的收藏和 KDE Wayland 播放仍需本人账号与真机手动验证；mock 结果不算真机验收。
