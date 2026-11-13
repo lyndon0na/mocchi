@@ -1,0 +1,33 @@
+[package]
+name = "ani-qt"
+description = "Bangumi 番剧库与 BT/PikPak 秒传播放器"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+ashpd = "0.11"
+cxx = "1"
+cxx-qt = "0.10"
+cxx-qt-lib = { version = "0.10", features = ["qt_gui", "qt_qml"] }
+libc = "0.2"
+libmpv2 = { version = "7", default-features = false }
+libmpv2-sys = "4"
+serde_json = "1"
+wl-proxy = { version = "0.1.5", default-features = false, features = [
+    "protocol-color_management_v1",
+    "protocol-color_representation_v1",
+    "protocol-commit_timing_v1",
+    "protocol-content_type_v1",
+    "protocol-drm",
+    "protocol-fractional_scale_v1",
+    "protocol-linux_dmabuf_v1",
+    "protocol-presentation_time",
+    "protocol-tearing_control_v1",
+    "protocol-viewporter",
+    "protocol-xdg_shell",
+    "protocol-xdg_session_management_v1",
+] }
+
+[build-dependencies]
+cxx-qt-build = "0.10"

@@ -2,4 +2,76 @@
 
 # ani-qt
 
-Created in [T3 Code](https://t3.codes).
+Linux 原生番剧客户端：Bangumi 管理番剧，BT 与 PikPak 秒传提供片源。
+技术栈与 kichi 一致：Rust + cxx-qt/QML + 进程内 libmpv + Wayland 原生 subsurface。
+
+当前处于播放器骨架阶段（M0/M2），还没有 Bangumi、BT 和 PikPak 接入。
+
+## 现在能做什么
+
+- 打开本地视频，在同一个窗口内播放，不另开 mpv 窗口
+- 播放 / 暂停、拖动进度、音量 / 静音、倍速
+- 挂载外挂字幕（ASS / SRT / SSA / VTT）
+- 全屏、快捷键、控制条自动隐藏、播完停在最后一帧并可重播
+- KDE Plasma Wayland 真机验证过；X11 未支持
+
+快捷键：`空格` 播放/暂停 · `←` `→` 快退/快进 10 秒 · `F` 全屏 · `Esc` 退出全屏 · `M` 静音
+
+## 构建
+
+Fedora：
+
+```sh
+sudo dnf install rust cargo mpv-devel wayland-devel pkgconf-pkg-config \
+    qt6-qtbase-devel qt6-qtdeclarative-devel qqc2-desktop-style
+cargo build
+```
+
+运行：
+
+```sh
+./target/debug/ani-qt [视频路径] [外挂字幕路径]
+```
+
+调试用环境变量：
+
+- `ANI_HWDEC`：覆盖 mpv 的 `hwdec`（默认 `auto-safe`；本机硬解不可用时用 `ANI_HWDEC=no`）
+- `ANI_EMBED_GPU`：`vulkan` 或 `opengl`，覆盖内嵌 mpv 的 `gpu-context` / `gpu-api`
+
+安装桌面文件（消除启动时 `App info not found for 'io.ani.AniQt'` 的 portal 警告）：
+
+```sh
+install -Dm644 packaging/io.ani.AniQt.desktop ~/.local/share/applications/io.ani.AniQt.desktop
+install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/io.ani.AniQt.svg
+```
+
+## 播放器为什么这样接
+
+内嵌 libmpv 不是“把视频塞进 QML 纹理”，而是：
+
+1. Rust 侧启动 libmpv，`vo=gpu-next`，Wayland 连接指向进程内代理（`src/player/embed/proxy`）；
+2. 代理截下 mpv 提交的 dmabuf / shm 帧，交给 C++ `WaylandVideoSurface`；
+3. C++ 把帧作为 Qt 窗口的 `wl_subsurface` 直接提交给合成器，Z 序在 Qt 窗口内容之下；
+4. QML 只画控制条、标题栏、加载环等 2D chrome，窗口底色透明。
+
+这样做的代价与边界：
+
+- 只支持 Wayland（KWin 验证；需要合成器支持 `linux-dmabuf` / `viewporter`，缺失时回退 shm）；
+- 父窗口必须透明，Qt 侧不能再画不透明背景盖住视频；
+- mpv 自己的 OSC / 键位 / OSD 不参与交互，按键由 QML 转发；
+- 不走 `QQuickFramebufferObject`，避免多一次 GPU 拷贝和与 Qt 渲染线程的耦合。
+
+## 片源边界
+
+- **PikPak 只做秒传取链**：磁力 → `resource/list` 拿 GCID → 秒传 → `file_detail` 拿播放直链 → 交给播放器。
+  不做网盘浏览、离线任务、下载管理、任务轮询、配额页，也不深度整合。
+- **BT 用 librqbit**（后续）：按 piece 优先级只下需要的片段，本地 HTTP 流交给同一个 mpv。
+- v1 先手动磁力，RSS 自动搜源后置。
+
+## 路线
+
+- M0 / M2：项目骨架与可运行播放器（已完成；先做 M2 是为了先验证播放风险）
+- M1：Bangumi 番剧库（API / 认证、搜索、收藏、详情与剧集、本地缓存）
+- M3：`ani-pikpak` 独立 crate（auth / http / resource / media 秒传取链），单测不碰真实账号
+- M4：librqbit BT + 本地流 + 字幕匹配
+- M5：打包（.desktop、AppImage）、设置页

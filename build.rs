@@ -1,0 +1,64 @@
+use cxx_qt_build::{CxxQtBuilder, QmlModule};
+
+const QML_FILES: &[&str] = &["qml/main.qml", "qml/KTheme.qml"];
+
+const CPP_FILES: &[&str] = &[
+    "cpp/mpv_video_item.h",
+    "cpp/mpv_video_item.cpp",
+    "cpp/wayland_video_surface.h",
+    "cpp/wayland_video_surface.cpp",
+    "cpp/app_platform.h",
+    "cpp/app_platform.cpp",
+    "cpp/protocol/color-management-v1-protocol.cpp",
+    "cpp/protocol/content-type-v1-protocol.cpp",
+    "cpp/protocol/linux-dmabuf-v1-protocol.cpp",
+    "cpp/protocol/presentation-time-protocol.cpp",
+    "cpp/protocol/viewporter-protocol.cpp",
+];
+
+const CPP_HEADERS: &[&str] = &[
+    "cpp/embed_ffi.h",
+    "cpp/protocol/color-management-v1-client-protocol.h",
+    "cpp/protocol/content-type-v1-client-protocol.h",
+    "cpp/protocol/linux-dmabuf-v1-client-protocol.h",
+    "cpp/protocol/presentation-time-client-protocol.h",
+    "cpp/protocol/viewporter-client-protocol.h",
+];
+
+fn require_libmpv() {
+    let found = std::process::Command::new("pkg-config")
+        .args(["--exists", "mpv"])
+        .status()
+        .is_ok_and(|status| status.success());
+    assert!(
+        found,
+        "未找到 libmpv 开发文件。Fedora: sudo dnf install mpv-devel"
+    );
+}
+
+fn main() {
+    require_libmpv();
+    println!("cargo:rustc-link-lib=wayland-client");
+
+    for file in QML_FILES {
+        println!("cargo:rerun-if-changed={file}");
+    }
+    println!("cargo:rerun-if-changed=src/cxxqt_object.rs");
+    for file in CPP_FILES.iter().chain(CPP_HEADERS) {
+        println!("cargo:rerun-if-changed={file}");
+    }
+
+    let mut module = QmlModule::new("io.ani").depend("QtQuick");
+    for file in QML_FILES {
+        module = module.qml_file(*file);
+    }
+
+    let mut builder = CxxQtBuilder::new_qml_module(module)
+        .files(["src/cxxqt_object.rs"])
+        .qt_module("Quick")
+        .qt_module("Qml");
+    for file in CPP_FILES {
+        builder = builder.cpp_file(*file);
+    }
+    builder.build();
+}
