@@ -129,7 +129,7 @@ Item {
             anchors.centerIn: parent
             visible: !page.backend.hasVideo && !page.backend.btActive
             text: "打开一个本地视频\n\n空格 播放 / 暂停　　← → 快退 / 快进 10 秒\nF 全屏　　M 静音"
-            color: page.theme.textMuted
+            color: page.theme.videoTextMuted
             font.pixelSize: page.theme.fontSection
             horizontalAlignment: Text.AlignHCenter
             lineHeight: 1.6
@@ -156,7 +156,7 @@ Item {
             Label {
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: page.backend.btStatus
-                color: page.theme.textSecondary
+                color: page.theme.videoTextSecondary
                 font.pixelSize: page.theme.fontBody
             }
         }

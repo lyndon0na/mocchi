@@ -2,8 +2,8 @@ import QtQuick
 
 // 播放器窗口的视觉令牌。
 //
-// 颜色一律从系统 palette 推导：深色会话直接沿用，浅色会话把窗口表面压暗，
-// 这样视频周围的 chrome 不会出现刺眼的白边，也不会写死一套独立色板。
+// 颜色一律从系统 palette 推导，浅色 / 深色会话各自沿用系统表面与正文色，
+// 不写死一套独立色板；系统切换配色时 SystemPalette 会自动刷新。
 // 语义色（错误提示）在 KDE 里同样没有 palette 槽位，集中在这里定义一次。
 Item {
     id: theme
@@ -20,28 +20,20 @@ Item {
     readonly property bool darkMode: system.window.hsvValue < 0.5
 
     // —— 颜色 ——
-    readonly property color textPrimary: theme.darkMode
-        ? system.text
-        : Qt.rgba(1 - system.text.r, 1 - system.text.g, 1 - system.text.b, 1)
+    readonly property color textPrimary: system.text
     readonly property color textSecondary: Qt.rgba(theme.textPrimary.r,
                                                    theme.textPrimary.g,
                                                    theme.textPrimary.b, 0.72)
     readonly property color textMuted: Qt.rgba(theme.textPrimary.r,
                                                theme.textPrimary.g,
                                                theme.textPrimary.b, 0.55)
-    /// 窗口 / 控制条底色：深色会话用系统窗口色，浅色会话压暗 5.5 倍。
-    readonly property color surface: theme.darkMode
-        ? system.window
-        : Qt.darker(system.window, 5.5)
+    /// 窗口 / 控制条底色：直接使用系统窗口色，浅色与深色会话都保持原生观感。
+    readonly property color surface: system.window
     readonly property color surfaceRaised: theme.darkMode
         ? Qt.lighter(system.window, 1.08)
-        : Qt.darker(system.window, 4.8)
-    readonly property color base: theme.darkMode
-        ? system.base
-        : Qt.darker(system.base, 12)
-    readonly property color button: theme.darkMode
-        ? system.button
-        : Qt.darker(system.button, 4.5)
+        : system.base
+    readonly property color base: system.base
+    readonly property color button: system.button
     /// 控制条 / 顶栏的浮层底色（保留一点视频透出）。
     readonly property color scrim: Qt.rgba(theme.surface.r, theme.surface.g,
                                            theme.surface.b, 0.92)
@@ -68,6 +60,14 @@ Item {
                                                    theme.danger.b, 0.12)
     /// 视频底幕跟随窗口色压暗，避免在 QML 里写死黑色。
     readonly property color videoBackdrop: Qt.darker(theme.surface, 20)
+    /// 视频底幕始终接近黑色，这里的文字取系统 palette 里与底幕反差最大的一侧。
+    readonly property color videoText: theme.darkMode ? system.text : system.window
+    readonly property color videoTextSecondary: Qt.rgba(theme.videoText.r,
+                                                        theme.videoText.g,
+                                                        theme.videoText.b, 0.78)
+    readonly property color videoTextMuted: Qt.rgba(theme.videoText.r,
+                                                    theme.videoText.g,
+                                                    theme.videoText.b, 0.62)
 
     // —— 圆角与间距 ——
     readonly property int radiusControl: 5
