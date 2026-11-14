@@ -100,10 +100,13 @@ ApplicationWindow {
     }
 
     onRouteChanged: {
-        if (route !== 3 && backend.hasVideo) {
-            if (root.visibility === Window.FullScreen)
-                root.visibility = Window.Windowed
-            stopVideoTimer.restart()
+        if (route !== 3) {
+            subjectPage.cancelAutoPlay()
+            if (backend.hasVideo) {
+                if (root.visibility === Window.FullScreen)
+                    root.visibility = Window.Windowed
+                stopVideoTimer.restart()
+            }
         }
     }
 
@@ -192,9 +195,14 @@ ApplicationWindow {
         active: root.playerMode
         backend: backend
         theme: theme
+        episodeSearchBusy: subjectPage.episodeSearchBusy
+        episodeSearchFailed: subjectPage.episodeSearchFailed
+        episodeSearchMessage: subjectPage.episodeSearchMessage
         isFullscreen: root.visibility === Window.FullScreen
         onBack: root.goBack()
         onToggleFullscreen: root.toggleFullscreen()
+        onRetrySearchRequested: subjectPage.retryEpisodePlay()
+        onChooseSourceRequested: subjectPage.openEpisodeSourceDialog()
     }
 
     LoginDialog {

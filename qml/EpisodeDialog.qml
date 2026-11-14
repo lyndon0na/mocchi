@@ -19,6 +19,7 @@ Dialog {
     property int episodeType: 0
     property var titles: []
     property var releases: []
+    property bool searchOnOpen: true
 
     signal playRequested()
 
@@ -322,7 +323,7 @@ Dialog {
 
     onOpened: {
         refresh()
-        if (episodeType === 0)
+        if (episodeType === 0 && searchOnOpen)
             search()
     }
 

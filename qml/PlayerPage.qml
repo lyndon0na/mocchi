@@ -14,11 +14,16 @@ Item {
     property bool isFullscreen: false
     signal back()
     signal toggleFullscreen()
+    signal retrySearchRequested()
+    signal chooseSourceRequested()
 
     property string currentVideo: ""
     property bool chromeVisible: true
     property string lastSourcesJson: ""
     property var sources: []
+    property bool episodeSearchBusy: false
+    property bool episodeSearchFailed: false
+    property string episodeSearchMessage: ""
 
     function refreshSources() {
         var text = backend.sourcesJson || "[]"
@@ -56,8 +61,11 @@ Item {
             return backend.error
         if (backend.resolving)
             return backend.resolveStatus
-        if (backend.btActive)
+        if (backend.btActive && !backend.hasVideo)
             return backend.btStatus
+        if (backend.hasVideo && backend.fileName.length > 0
+                && backend.fileName !== backend.title)
+            return backend.fileName
         return backend.hasVideo ? backend.status : ""
     }
 
@@ -222,6 +230,52 @@ Item {
         }
     }
 
+    component PlayerActionButton: Button {
+        id: control
+
+        property bool primary: false
+
+        implicitHeight: 32
+        leftPadding: 14
+        rightPadding: 14
+
+        contentItem: IconLabel {
+            spacing: 6
+            display: control.display
+            icon.name: control.icon.name
+            icon.width: control.icon.width
+            icon.height: control.icon.height
+            icon.color: control.primary
+                ? page.theme.accentForeground
+                : page.theme.chromeText
+            text: control.text
+            font: control.font
+            color: control.primary
+                ? page.theme.accentForeground
+                : page.theme.chromeText
+            mirrored: control.mirrored
+        }
+
+        background: Rectangle {
+            radius: page.theme.radiusControl
+            color: control.primary
+                ? (control.down
+                    ? Qt.darker(page.theme.accent, 1.15)
+                    : (control.hovered
+                        ? Qt.lighter(page.theme.accent, 1.08)
+                        : page.theme.accent))
+                : (control.down
+                    ? page.theme.chromePressed
+                    : (control.hovered ? page.theme.chromeHover : page.theme.chrome))
+            border.width: control.primary ? 0 : 1
+            border.color: page.theme.chromeHairline
+
+            Behavior on color {
+                ColorAnimation { duration: page.theme.motionFast }
+            }
+        }
+    }
+
     FileDialog {
         id: videoDialog
         title: "选择视频"
@@ -331,7 +385,9 @@ Item {
         Column {
             anchors.centerIn: parent
             spacing: 8
-            visible: !page.backend.hasVideo && !page.backend.btActive && !page.backend.resolving
+            visible: !page.backend.hasVideo && !page.backend.btActive
+                     && !page.backend.resolving
+                     && !page.episodeSearchBusy && !page.episodeSearchFailed
 
             Column {
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -415,6 +471,80 @@ Item {
                     }
 
                     onClicked: btDialog.open()
+                }
+            }
+        }
+
+        Column {
+            anchors.centerIn: parent
+            spacing: 10
+            visible: page.episodeSearchBusy && !page.backend.hasVideo
+
+            ChromeSpinner {
+                anchors.horizontalCenter: parent.horizontalCenter
+                running: parent.visible
+            }
+
+            Label {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: page.episodeSearchMessage
+                color: page.theme.chromeTextMuted
+                font.pixelSize: 12
+            }
+        }
+
+        Column {
+            anchors.centerIn: parent
+            width: Math.min(parent.width - 48, 440)
+            spacing: 10
+            visible: page.episodeSearchFailed && !page.backend.hasVideo
+                     && !page.backend.resolving && !page.backend.btActive
+
+            Label {
+                width: parent.width
+                text: "没能自动播放这一集"
+                color: page.theme.videoText
+                font.pixelSize: 16
+                font.weight: Font.DemiBold
+                horizontalAlignment: Text.AlignHCenter
+            }
+
+            Label {
+                width: parent.width
+                text: page.episodeSearchMessage
+                color: page.theme.videoTextMuted
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+                horizontalAlignment: Text.AlignHCenter
+            }
+
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: 8
+
+                PlayerActionButton {
+                    text: "重试"
+                    primary: true
+                    icon.name: "view-refresh"
+                    icon.width: 16
+                    icon.height: 16
+                    onClicked: page.retrySearchRequested()
+                }
+
+                PlayerActionButton {
+                    text: "选择片源…"
+                    icon.name: "view-list-details"
+                    icon.width: 16
+                    icon.height: 16
+                    onClicked: page.chooseSourceRequested()
+                }
+
+                PlayerActionButton {
+                    text: "返回详情"
+                    icon.name: "go-previous"
+                    icon.width: 16
+                    icon.height: 16
+                    onClicked: page.back()
                 }
             }
         }

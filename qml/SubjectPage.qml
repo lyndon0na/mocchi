@@ -24,6 +24,11 @@ Item {
     property string lastComment: ""
     property var batchOptions: []
     property int batchIndex: 0
+    property var episodeRequest: null
+    property bool autoPlayPending: false
+    property bool episodeSearchBusy: false
+    property bool episodeSearchFailed: false
+    property string episodeSearchMessage: ""
     signal back()
     signal playRequested()
 
@@ -211,6 +216,96 @@ Item {
                 titles.push(subject.name_cn)
         }
         episodeDialog.titles = titles
+        if (item.ep_type !== 0) {
+            episodeDialog.searchOnOpen = true
+            episodeDialog.open()
+            return
+        }
+        startAutoPlay(number, episodeDialog.episodeLabel, titles)
+    }
+
+    function startAutoPlay(number, label, titles) {
+        var title = subject ? subject.title : ""
+        var playTitle = title.length > 0 ? title + " · " + label : label
+        episodeRequest = {
+            subjectId: subjectId,
+            episode: number,
+            subjectTitle: title,
+            episodeLabel: label,
+            cover: subject ? subject.cover : "",
+            titles: titles,
+            playTitle: playTitle
+        }
+        autoPlayPending = true
+        episodeSearchBusy = true
+        episodeSearchFailed = false
+        episodeSearchMessage = "正在搜索本集片源…"
+        source.search(subjectId, number, JSON.stringify(titles))
+        playRequested()
+    }
+
+    function finishAutoPlay() {
+        if (!autoPlayPending || !source || source.busy)
+            return
+        if (!episodeRequest
+                || source.subjectId !== episodeRequest.subjectId
+                || source.episode !== episodeRequest.episode)
+            return
+        var request = episodeRequest
+        autoPlayPending = false
+        episodeSearchBusy = false
+        if (source.error.length > 0) {
+            episodeSearchFailed = true
+            episodeSearchMessage = source.error
+            return
+        }
+        var candidates = parseItems(source.releasesJson)
+        if (candidates.length === 0) {
+            episodeSearchFailed = true
+            episodeSearchMessage = source.note.length > 0
+                ? source.note
+                : "没有找到本集资源"
+            return
+        }
+        episodeSearchFailed = false
+        episodeSearchMessage = ""
+        backend.playBest(source.releasesJson, request.playTitle, request.subjectId,
+                         request.episode, 0, request.subjectTitle,
+                         request.episodeLabel, request.cover)
+    }
+
+    function retryEpisodePlay() {
+        if (!episodeRequest || !source || source.busy)
+            return
+        var request = episodeRequest
+        autoPlayPending = true
+        episodeSearchBusy = true
+        episodeSearchFailed = false
+        episodeSearchMessage = "正在搜索本集片源…"
+        source.search(request.subjectId, request.episode, JSON.stringify(request.titles))
+    }
+
+    function cancelAutoPlay() {
+        var pending = autoPlayPending
+        autoPlayPending = false
+        episodeSearchBusy = false
+        episodeSearchFailed = false
+        episodeSearchMessage = ""
+        if (pending && source)
+            source.clear()
+    }
+
+    function openEpisodeSourceDialog() {
+        if (!episodeRequest)
+            return
+        episodeDialog.subjectId = episodeRequest.subjectId
+        episodeDialog.subjectTitle = episodeRequest.subjectTitle
+        episodeDialog.subjectCover = episodeRequest.cover
+        episodeDialog.episodeNumber = episodeRequest.episode
+        episodeDialog.episodeType = 0
+        episodeDialog.episodeLabel = episodeRequest.episodeLabel
+        episodeDialog.titles = episodeRequest.titles
+        episodeDialog.searchOnOpen = false
         episodeDialog.open()
     }
 
@@ -221,6 +316,13 @@ Item {
         target: bangumi
         function onChanged() {
             page.syncFromBackend()
+        }
+    }
+
+    Connections {
+        target: page.source
+        function onChanged() {
+            page.finishAutoPlay()
         }
     }
 
@@ -764,6 +866,10 @@ Item {
         source: page.source
         backend: page.backend
         theme: page.theme
-        onPlayRequested: page.playRequested()
+        onPlayRequested: {
+            page.episodeSearchFailed = false
+            page.episodeSearchMessage = ""
+            page.playRequested()
+        }
     }
 }

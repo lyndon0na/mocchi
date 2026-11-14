@@ -52,6 +52,7 @@ pub enum Event {
     Streaming {
         url: String,
         title: String,
+        file_name: String,
         video_bytes: u64,
         subtitle_count: usize,
     },
@@ -414,6 +415,12 @@ fn run_inner(
         }
 
         let title = video_title(&selection.video.path);
+        let file_name = selection
+            .video
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| title.clone());
         let video_bytes = selection.video.len;
         let subtitle_count = selection.subtitles.len();
         let selected_bytes = video_bytes
@@ -438,6 +445,7 @@ fn run_inner(
         notify(Event::Streaming {
             url: server.url.clone(),
             title,
+            file_name,
             video_bytes,
             subtitle_count,
         });

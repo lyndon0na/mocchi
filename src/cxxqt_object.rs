@@ -41,6 +41,7 @@ pub mod qobject {
         #[qml_element]
         #[qproperty(QString, status, READ, NOTIFY = changed)]
         #[qproperty(QString, title, READ, NOTIFY = changed)]
+        #[qproperty(QString, file_name, cxx_name = "fileName", READ, NOTIFY = changed)]
         #[qproperty(bool, playing, READ, NOTIFY = changed)]
         #[qproperty(bool, paused, READ, NOTIFY = changed)]
         #[qproperty(f64, position, READ, NOTIFY = changed)]
@@ -216,6 +217,7 @@ pub mod qobject {
 pub struct PlayerRust {
     status: QString,
     title: QString,
+    file_name: QString,
     playing: bool,
     paused: bool,
     position: f64,
@@ -271,6 +273,7 @@ impl Default for PlayerRust {
         Self {
             status: QString::from("打开一个本地视频开始"),
             title: QString::default(),
+            file_name: QString::default(),
             playing: false,
             paused: false,
             position: 0.0,
@@ -639,10 +642,11 @@ impl qobject::Player {
             return;
         }
 
+        let file_name = file_title(&path);
         let mut context = context.unwrap_or_else(|| {
             PlaybackContext::new(
                 path.clone(),
-                file_title(&path),
+                file_name.clone(),
                 0,
                 0.0,
                 0,
@@ -653,7 +657,7 @@ impl qobject::Player {
             )
         });
         if context.meta.title.trim().is_empty() {
-            context.meta.title = file_title(&path);
+            context.meta.title = file_name.clone();
         }
         let title = context.meta.title.clone();
         let history_key = context.key();
@@ -696,6 +700,7 @@ impl qobject::Player {
             let mut rust = self.as_mut().rust_mut();
             rust.status = QString::from("正在打开…");
             rust.title = QString::from(title.as_str());
+            rust.file_name = QString::from(file_name.as_str());
             rust.playing = false;
             rust.paused = false;
             rust.position = 0.0;
@@ -726,6 +731,7 @@ impl qobject::Player {
             rust.error = QString::from(reason.as_str());
             rust.status = QString::from("播放器启动失败");
             rust.current = None;
+            rust.file_name = QString::default();
             drop(rust);
             self.as_mut().notify();
         }
@@ -937,6 +943,7 @@ impl qobject::Player {
             rust.resolve_deadline = None;
             rust.playback_source = "PikPak".to_owned();
             rust.title = QString::from(display_title.as_str());
+            rust.file_name = QString::default();
             rust.context_subject_id = subject_id;
             rust.context_episode = context_episode;
             rust.playing = false;
@@ -1225,6 +1232,7 @@ impl qobject::Player {
             }
             rust.playback_source = "PikPak".to_owned();
             rust.title = QString::from(title.as_str());
+            rust.file_name = QString::default();
             rust.context_subject_id = subject_id;
             rust.context_episode = episode;
             rust.playing = false;
@@ -1324,6 +1332,7 @@ impl qobject::Player {
         {
             let mut rust = self.as_mut().rust_mut();
             rust.title = QString::from(title.as_str());
+            rust.file_name = QString::default();
             rust.context_subject_id = subject_id;
             rust.context_episode = episode;
             rust.playing = false;
@@ -1443,6 +1452,7 @@ impl qobject::Player {
             rust.cancel_pikpak();
             rust.clear_auto();
             rust.playback_source.clear();
+            rust.file_name = QString::default();
         }
         embed::stop();
         self.as_mut().stop_bt();
@@ -1674,10 +1684,17 @@ impl qobject::Player {
                 BtEvent::Streaming {
                     url,
                     title,
+                    file_name,
                     video_bytes,
                     subtitle_count,
                 } => {
-                    let display_title = title.clone();
+                    let display_title = rust
+                        .current
+                        .as_ref()
+                        .map(|context| context.meta.title.clone())
+                        .filter(|title| !title.trim().is_empty())
+                        .unwrap_or_else(|| title.clone());
+                    rust.file_name = QString::from(file_name.as_str());
                     let late = rust
                         .bt_subtitle_slot
                         .clone()
@@ -1707,7 +1724,7 @@ impl qobject::Player {
                     );
                     match embed::start(
                         &url,
-                        &title,
+                        &display_title,
                         Arc::new(Cancel::default()),
                         PlaybackExtras {
                             late,
@@ -1915,7 +1932,8 @@ impl qobject::Player {
                         .as_ref()
                         .map(|context| context.meta.title.clone())
                         .filter(|title| !title.trim().is_empty())
-                        .unwrap_or(file_name);
+                        .unwrap_or_else(|| file_name.clone());
+                    rust.file_name = QString::from(file_name.as_str());
                     let resume = rust
                         .current
                         .as_ref()
