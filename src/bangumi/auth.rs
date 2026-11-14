@@ -17,6 +17,8 @@ const EXPIRY_SKEW_SECS: i64 = 300;
 pub struct AuthError {
     pub message: String,
     pub oauth_url: Option<String>,
+    /// 本地保存的会话已经不可用，需要重新登录；网络或钥匙串暂时失败时为 false。
+    pub expired: bool,
 }
 
 impl AuthError {
@@ -24,6 +26,15 @@ impl AuthError {
         Self {
             message: message.into(),
             oauth_url: None,
+            expired: false,
+        }
+    }
+
+    pub fn expired(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            oauth_url: None,
+            expired: true,
         }
     }
 
@@ -31,6 +42,7 @@ impl AuthError {
         Self {
             message: message.into(),
             oauth_url: Some(url),
+            expired: false,
         }
     }
 }
@@ -45,7 +57,11 @@ impl std::error::Error for AuthError {}
 
 impl From<ApiError> for AuthError {
     fn from(error: ApiError) -> Self {
-        Self::new(error.message)
+        Self {
+            expired: error.is_unauthorized(),
+            message: error.message,
+            oauth_url: None,
+        }
     }
 }
 
@@ -116,10 +132,12 @@ impl SessionManager {
             return Ok(None);
         };
         let Ok(mut session) = serde_json::from_str::<StoredSession>(&secret) else {
-            return Err(AuthError::new("已保存的登录信息无法解析，请重新登录"));
+            self.session = None;
+            return Err(AuthError::expired("已保存的登录信息无法解析，请重新登录"));
         };
         if session.version != 1 {
-            return Err(AuthError::new("登录信息版本过旧，请重新登录"));
+            self.session = None;
+            return Err(AuthError::expired("登录信息版本过旧，请重新登录"));
         }
 
         if session.is_expiring() {
@@ -239,7 +257,7 @@ impl SessionManager {
         let refresh_token = session
             .refresh_token
             .as_deref()
-            .ok_or_else(|| AuthError::new("登录已过期，请重新登录"))?;
+            .ok_or_else(|| AuthError::expired("登录已过期，请重新登录"))?;
         let token = api.refresh_token(refresh_token)?;
         let mut refreshed = session_from_token(token, "oauth")?;
         if refreshed.username.is_empty() {
@@ -451,6 +469,15 @@ mod tests {
             parse_callback("/callback?error=access_denied&state=ok", "ok").expect_err("cancelled");
         assert!(error.fatal);
         assert!(error.message.contains("access_denied"));
+    }
+
+    #[test]
+    fn only_unauthorized_api_errors_are_marked_expired() {
+        let expired: AuthError = ApiError::new(401, "登录已失效").into();
+        assert!(expired.expired);
+
+        let network: AuthError = ApiError::new(0, "网络请求失败").into();
+        assert!(!network.expired);
     }
 
     #[test]

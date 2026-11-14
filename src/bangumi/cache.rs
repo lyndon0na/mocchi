@@ -90,6 +90,15 @@ impl Cache {
         })
     }
 
+    pub fn remove(&self, key: &str) -> Result<(), String> {
+        let path = self.path_for(key);
+        match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!("清理缓存失败：{error}")),
+        }
+    }
+
     fn path_for(&self, key: &str) -> PathBuf {
         let safe: String = key
             .chars()
@@ -199,5 +208,24 @@ mod tests {
         assert_eq!(names.len(), 1);
         assert!(names[0].to_string_lossy().ends_with("a_b.json"));
         assert!(!cache.root().parent().unwrap().join("a").exists());
+    }
+
+    #[test]
+    fn remove_clears_cached_entry_and_ignores_missing_keys() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cache = Cache::at(dir.path());
+        cache
+            .store(
+                "session",
+                &Sample {
+                    value: "x".to_owned(),
+                },
+            )
+            .expect("store");
+        cache.remove("session").expect("remove");
+        assert!(cache
+            .load::<Sample>("session", Duration::from_secs(60))
+            .is_none());
+        cache.remove("session").expect("remove missing");
     }
 }

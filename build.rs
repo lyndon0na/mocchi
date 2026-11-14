@@ -23,6 +23,7 @@ const QML_FILES: &[&str] = &[
 ];
 
 const CPP_FILES: &[&str] = &[
+    "cpp/image_cache.cpp",
     "cpp/mpv_video_item.h",
     "cpp/mpv_video_item.cpp",
     "cpp/wayland_video_surface.h",
@@ -37,6 +38,7 @@ const CPP_FILES: &[&str] = &[
 ];
 
 const CPP_HEADERS: &[&str] = &[
+    "cpp/image_cache.h",
     "cpp/embed_ffi.h",
     "cpp/protocol/color-management-v1-client-protocol.h",
     "cpp/protocol/content-type-v1-client-protocol.h",
@@ -81,7 +83,8 @@ fn main() {
             "src/pikpak_bridge.rs",
         ])
         .qt_module("Quick")
-        .qt_module("Qml");
+        .qt_module("Qml")
+        .qt_module("Network");
     for file in CPP_FILES {
         builder = builder.cpp_file(*file);
     }

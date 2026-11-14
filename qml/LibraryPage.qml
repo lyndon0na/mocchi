@@ -12,6 +12,7 @@ Item {
     property var continueItems: []
     property int activeType: 3
     property bool lastLoggedIn: false
+    property bool lastRestoring: false
     property string lastCollectionsJson: ""
     property string lastContinueJson: ""
     signal openSubject(int id)
@@ -38,8 +39,14 @@ Item {
     }
 
     function reload() {
-        if (bangumi.loggedIn)
+        if (bangumi.loggedIn && !bangumi.restoring)
             bangumi.loadCollections(activeType, 0)
+    }
+
+    function selectType(type) {
+        activeType = type
+        bangumi.rememberCollectionType(type)
+        reload()
     }
 
     function emptyTitle() {
@@ -47,15 +54,24 @@ Item {
     }
 
     function syncFromBackend() {
+        var becameReady = false
         if (bangumi.loggedIn !== lastLoggedIn) {
             lastLoggedIn = bangumi.loggedIn
             if (lastLoggedIn) {
-                reload()
+                if (!bangumi.restoring)
+                    becameReady = true
             } else {
                 items = []
                 lastCollectionsJson = ""
             }
         }
+        if (bangumi.restoring !== lastRestoring) {
+            lastRestoring = bangumi.restoring
+            if (!lastRestoring && bangumi.loggedIn && bangumi.error.length === 0)
+                becameReady = true
+        }
+        if (becameReady)
+            reload()
         if (bangumi.collectionsJson !== lastCollectionsJson) {
             lastCollectionsJson = bangumi.collectionsJson
             items = parseItems(lastCollectionsJson)
@@ -86,12 +102,14 @@ Item {
     }
 
     Component.onCompleted: {
+        activeType = bangumi.collectionType
         lastLoggedIn = bangumi.loggedIn
+        lastRestoring = bangumi.restoring
         lastCollectionsJson = bangumi.collectionsJson
         items = parseItems(lastCollectionsJson)
         lastContinueJson = backend ? backend.continueJson : "[]"
         continueItems = parseItems(lastContinueJson)
-        if (bangumi.loggedIn)
+        if (bangumi.loggedIn && !bangumi.restoring)
             reload()
     }
 
@@ -174,42 +192,42 @@ Item {
                 checkable: true
                 checked: page.activeType === 3
                 focusPolicy: Qt.NoFocus
-                onClicked: { page.activeType = 3; page.reload() }
+                onClicked: page.selectType(3)
             }
             Button {
                 text: "想看"
                 checkable: true
                 checked: page.activeType === 1
                 focusPolicy: Qt.NoFocus
-                onClicked: { page.activeType = 1; page.reload() }
+                onClicked: page.selectType(1)
             }
             Button {
                 text: "看过"
                 checkable: true
                 checked: page.activeType === 2
                 focusPolicy: Qt.NoFocus
-                onClicked: { page.activeType = 2; page.reload() }
+                onClicked: page.selectType(2)
             }
             Button {
                 text: "搁置"
                 checkable: true
                 checked: page.activeType === 4
                 focusPolicy: Qt.NoFocus
-                onClicked: { page.activeType = 4; page.reload() }
+                onClicked: page.selectType(4)
             }
             Button {
                 text: "抛弃"
                 checkable: true
                 checked: page.activeType === 5
                 focusPolicy: Qt.NoFocus
-                onClicked: { page.activeType = 5; page.reload() }
+                onClicked: page.selectType(5)
             }
             Button {
                 text: "全部"
                 checkable: true
                 checked: page.activeType === 0
                 focusPolicy: Qt.NoFocus
-                onClicked: { page.activeType = 0; page.reload() }
+                onClicked: page.selectType(0)
             }
 
             Item { Layout.fillWidth: true }
@@ -236,7 +254,15 @@ Item {
             StatusView {
                 anchors.fill: parent
                 theme: page.theme
-                visible: !bangumi.loggedIn
+                visible: bangumi.restoring && !bangumi.loggedIn
+                detail: "正在恢复登录…"
+                busy: true
+            }
+
+            StatusView {
+                anchors.fill: parent
+                theme: page.theme
+                visible: !bangumi.loggedIn && !bangumi.restoring
                 title: "登录 Bangumi 后查看收藏"
                 detail: "登录后可以按在看、想看、看过等状态浏览自己的番剧库。"
                 actionText: "登录 Bangumi"
@@ -255,7 +281,9 @@ Item {
             StatusView {
                 anchors.fill: parent
                 theme: page.theme
-                visible: bangumi.loggedIn && page.items.length === 0 && !bangumi.busy
+                visible: bangumi.loggedIn && page.items.length === 0
+                    && !bangumi.busy && !bangumi.restoring
+                    && bangumi.error.length === 0
                 title: page.emptyTitle()
                 detail: "可以在 Bangumi 网页端添加收藏，或在搜索页浏览番剧。"
             }

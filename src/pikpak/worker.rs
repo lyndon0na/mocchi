@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
 
 use ani_pikpak::Config;
 
@@ -223,8 +222,6 @@ impl Worker {
     }
 
     fn restore_session(&mut self) {
-        // 让 QML 先完成首帧，再碰钥匙串。
-        thread::sleep(Duration::from_millis(250));
         eprintln!("[ani-qt] PikPak 后台：开始恢复会话");
         match self.sessions.restore(&self.config) {
             Ok(outcome) => {

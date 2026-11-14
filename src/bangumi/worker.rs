@@ -4,12 +4,13 @@ use std::thread;
 use std::time::Duration;
 
 use crate::bangumi::api::{ApiError, BangumiClient};
-use crate::bangumi::auth::{SessionManager, SessionView};
+use crate::bangumi::auth::{AuthError, SessionManager, SessionView};
 use crate::bangumi::cache::Cache;
 use crate::bangumi::model::{
     CollectionCard, Episode, EpisodeItem, Page, SubjectDetail, SubjectSummary, SubjectView,
     UserCollection,
 };
+use crate::bangumi::snapshot::{CollectionSnapshot, SnapshotStore};
 
 const SEARCH_LIMIT: i32 = 24;
 const COLLECTION_LIMIT: i32 = 24;
@@ -103,6 +104,7 @@ struct Worker {
     api: BangumiClient,
     sessions: SessionManager,
     cache: Cache,
+    snapshot: SnapshotStore,
     events: Arc<Mutex<Vec<Event>>>,
 }
 
@@ -112,6 +114,7 @@ impl Worker {
             api: BangumiClient::new(),
             sessions: SessionManager::with_keyring(),
             cache: Cache::new(),
+            snapshot: SnapshotStore::new(),
             events,
         }
     }
@@ -132,22 +135,36 @@ impl Worker {
     }
 
     fn restore_session(&mut self) {
-        thread::sleep(Duration::from_millis(250));
         match self.sessions.restore(&self.api) {
-            Ok(view) => {
-                self.emit_session(view, None, false);
+            Ok(Some(view)) => {
+                if self
+                    .snapshot
+                    .load()
+                    .is_some_and(|snapshot| snapshot.username != view.username)
+                {
+                    self.snapshot.clear_collections();
+                }
+                self.emit_session(Some(view), None, false);
+            }
+            Ok(None) => {
+                self.snapshot.clear();
+                self.emit_session(None, None, false);
             }
             Err(error) => {
-                let expired = !matches!(error.message.as_str(), "请先登录 Bangumi")
-                    && self.sessions.view().is_none();
-                self.emit_session(None, Some(error.message), expired);
+                if error.expired {
+                    self.snapshot.clear();
+                }
+                self.emit_session(None, Some(error.message), error.expired);
             }
         }
     }
 
     fn login_token(&mut self, token: String) {
         match self.sessions.login_token(&self.api, &token) {
-            Ok(view) => self.emit_session(Some(view), None, false),
+            Ok(view) => {
+                self.snapshot.clear_collections();
+                self.emit_session(Some(view), None, false);
+            }
             Err(error) => self.emit_session(None, Some(error.message), false),
         }
     }
@@ -155,7 +172,10 @@ impl Worker {
     fn start_oauth(&mut self) {
         self.emit(Event::AuthWaiting);
         match self.sessions.login_oauth(&self.api) {
-            Ok(view) => self.emit_session(Some(view), None, false),
+            Ok(view) => {
+                self.snapshot.clear_collections();
+                self.emit_session(Some(view), None, false);
+            }
             Err(error) => self.emit(Event::AuthError {
                 message: error.message,
                 url: error.oauth_url,
@@ -164,6 +184,7 @@ impl Worker {
     }
 
     fn logout(&mut self) {
+        self.snapshot.clear();
         let error = self.sessions.logout().err().map(|error| error.message);
         self.emit_session(None, error, false);
     }
@@ -246,15 +267,26 @@ impl Worker {
         });
         match result {
             Ok(page) => self.emit_collections(generation, collection_type, offset, page, None),
-            Err(error) => self.emit(Event::Collections {
-                generation,
-                collection_type,
-                offset,
-                data: None,
-                total: 0,
-                error: Some(error),
-                final_event: true,
-            }),
+            Err(error) => {
+                if error.expired {
+                    self.snapshot.clear();
+                    self.emit(Event::Session {
+                        view: None,
+                        error: Some(error.message.clone()),
+                        expired: true,
+                        final_event: false,
+                    });
+                }
+                self.emit(Event::Collections {
+                    generation,
+                    collection_type,
+                    offset,
+                    data: None,
+                    total: 0,
+                    error: Some(error.message),
+                    final_event: true,
+                });
+            }
         }
     }
 
@@ -270,7 +302,18 @@ impl Worker {
             .data
             .iter()
             .filter_map(|item| CollectionCard::try_from(item).ok())
-            .collect();
+            .collect::<Vec<_>>();
+        if offset == 0 {
+            if self.sessions.view().is_some() {
+                let snapshot = CollectionSnapshot {
+                    collection_type,
+                    collections_json: serde_json::to_string(&data)
+                        .unwrap_or_else(|_| "[]".to_owned()),
+                    collections_total: page.total,
+                };
+                let _ = self.snapshot.save_collections(&snapshot);
+            }
+        }
         self.emit(Event::Collections {
             generation,
             collection_type,
@@ -376,26 +419,22 @@ impl Worker {
     fn with_auth<T>(
         &mut self,
         call: impl Fn(&BangumiClient, Option<&str>) -> Result<T, ApiError>,
-    ) -> Result<T, String> {
+    ) -> Result<T, AuthError> {
         let token = self
             .sessions
-            .access_token(&self.api)
-            .map_err(|error| error.message)?
-            .ok_or_else(|| "请先登录 Bangumi".to_owned())?;
+            .access_token(&self.api)?
+            .ok_or_else(|| AuthError::new("请先登录 Bangumi"))?;
         match call(&self.api, Some(&token)) {
             Ok(value) => Ok(value),
             Err(error) if error.is_unauthorized() => {
-                self.sessions
-                    .refresh_now(&self.api)
-                    .map_err(|refresh| refresh.message)?;
+                self.sessions.refresh_now(&self.api)?;
                 let token = self
                     .sessions
-                    .access_token(&self.api)
-                    .map_err(|error| error.message)?
-                    .ok_or_else(|| "登录已失效，请重新登录".to_owned())?;
-                call(&self.api, Some(&token)).map_err(|retry| retry.message)
+                    .access_token(&self.api)?
+                    .ok_or_else(|| AuthError::expired("登录已失效，请重新登录"))?;
+                call(&self.api, Some(&token)).map_err(AuthError::from)
             }
-            Err(error) => Err(error.message),
+            Err(error) => Err(error.into()),
         }
     }
 }

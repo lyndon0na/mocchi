@@ -14,6 +14,7 @@ use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 
 extern "C" {
     fn ani_install_message_handler();
+    fn ani_install_image_cache(engine: *mut std::ffi::c_void);
 }
 
 fn main() {
@@ -31,6 +32,7 @@ fn main() {
     }
 
     let mut engine = QQmlApplicationEngine::new();
+    unsafe { ani_install_image_cache(engine.as_ptr() as *mut std::ffi::c_void) };
     if let Some(engine) = engine.as_mut() {
         engine.load(&QUrl::from("qrc:/qt/qml/io/ani/qml/main.qml"));
     }

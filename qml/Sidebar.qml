@@ -110,6 +110,7 @@ Rectangle {
                         source: sidebar.bangumi.avatar
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: true
+                        cache: true
                         visible: status === Image.Ready
                     }
 
@@ -131,9 +132,13 @@ Rectangle {
 
                     Label {
                         Layout.fillWidth: true
-                        text: sidebar.bangumi.loggedIn
-                            ? sidebar.bangumi.nickname
-                            : "未登录"
+                        text: sidebar.bangumi.restoring
+                            ? (sidebar.bangumi.loggedIn
+                                ? sidebar.bangumi.nickname
+                                : "正在恢复登录…")
+                            : (sidebar.bangumi.loggedIn
+                                ? sidebar.bangumi.nickname
+                                : "未登录")
                         color: sidebar.theme.textPrimary
                         font.pixelSize: sidebar.theme.fontBody
                         font.bold: true
@@ -142,9 +147,13 @@ Rectangle {
 
                     Label {
                         Layout.fillWidth: true
-                        text: sidebar.bangumi.loggedIn
-                            ? "@" + sidebar.bangumi.username
-                            : "登录后同步收藏"
+                        text: sidebar.bangumi.restoring
+                            ? (sidebar.bangumi.loggedIn
+                                ? "正在验证登录…"
+                                : "请稍候")
+                            : (sidebar.bangumi.loggedIn
+                                ? "@" + sidebar.bangumi.username
+                                : "登录后同步收藏")
                         color: sidebar.theme.textMuted
                         font.pixelSize: sidebar.theme.fontMeta
                         elide: Text.ElideRight
@@ -156,8 +165,10 @@ Rectangle {
         Button {
             Layout.fillWidth: true
             Layout.preferredHeight: 36
-            text: sidebar.bangumi.loggedIn ? "退出登录" : "登录 Bangumi"
-            enabled: !sidebar.bangumi.busy
+            text: sidebar.bangumi.restoring
+                ? "正在恢复…"
+                : (sidebar.bangumi.loggedIn ? "退出登录" : "登录 Bangumi")
+            enabled: !sidebar.bangumi.busy && !sidebar.bangumi.restoring
             onClicked: {
                 if (sidebar.bangumi.loggedIn)
                     sidebar.logoutRequested()
@@ -187,9 +198,11 @@ Rectangle {
                 }
 
                 Text {
-                    text: sidebar.pikpak.loggedIn
-                        ? "PikPak 已连接"
-                        : "PikPak 未登录"
+                    text: sidebar.pikpak.restoring
+                        ? "PikPak 连接中…"
+                        : (sidebar.pikpak.loggedIn
+                            ? "PikPak 已连接"
+                            : "PikPak 未登录")
                     color: sidebar.theme.textMuted
                     font.pixelSize: sidebar.theme.fontMeta
                     verticalAlignment: Text.AlignVCenter

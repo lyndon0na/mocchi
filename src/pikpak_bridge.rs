@@ -22,6 +22,7 @@ pub mod qobject {
         #[qproperty(QString, username, READ, NOTIFY = changed)]
         #[qproperty(QString, user_id, cxx_name = "userId", READ, NOTIFY = changed)]
         #[qproperty(bool, busy, READ, NOTIFY = changed)]
+        #[qproperty(bool, restoring, READ, NOTIFY = changed)]
         #[qproperty(QString, status, READ, NOTIFY = changed)]
         #[qproperty(QString, error, READ, NOTIFY = changed)]
         #[qproperty(QString, captcha_url, cxx_name = "captchaUrl", READ, NOTIFY = changed)]
@@ -58,6 +59,7 @@ pub struct PikPakRust {
     user_id: QString,
     busy: bool,
     busy_count: i32,
+    restoring: bool,
     status: QString,
     error: QString,
     captcha_url: QString,
@@ -71,18 +73,24 @@ impl Default for PikPakRust {
         let service = worker::service();
         let events = service.account_events();
         let sender = service.sender();
+        let disable_restore = std::env::var_os("ANI_PIKPAK_DISABLE_AUTH").is_some();
         Self {
             logged_in: false,
             username: QString::default(),
             user_id: QString::default(),
             busy: false,
             busy_count: 0,
-            status: QString::from("未登录"),
+            restoring: !disable_restore,
+            status: QString::from(if disable_restore {
+                "未登录"
+            } else {
+                "正在恢复登录…"
+            }),
             error: QString::default(),
             captcha_url: QString::default(),
             events,
             sender,
-            disable_restore: std::env::var_os("ANI_PIKPAK_DISABLE_AUTH").is_some(),
+            disable_restore,
         }
     }
 }
@@ -99,6 +107,7 @@ impl PikPakRust {
     }
 
     fn apply(&mut self, event: Event) {
+        self.restoring = false;
         self.busy_count = self.busy_count.saturating_sub(1);
         self.busy = self.busy_count > 0;
         if let Some(view) = event.view {
@@ -146,7 +155,9 @@ impl qobject::PikPak {
             let mut rust = self.as_mut().rust_mut();
             if rust.disable_restore {
                 rust.status = QString::from("未登录");
+                rust.restoring = false;
             } else {
+                rust.restoring = true;
                 rust.status = QString::from("正在恢复登录…");
                 rust.error = QString::default();
                 rust.captcha_url = QString::default();

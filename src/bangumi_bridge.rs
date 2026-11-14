@@ -9,6 +9,7 @@ use serde::Serialize;
 
 use crate::bangumi::auth::SessionView;
 use crate::bangumi::model::{CollectionCard, EpisodeItem, SubjectCard, SubjectView};
+use crate::bangumi::snapshot::{SessionSnapshot, SnapshotStore};
 use crate::bangumi::worker::{self, Command, Event};
 
 #[cxx_qt::bridge]
@@ -24,6 +25,7 @@ pub mod qobject {
         #[qproperty(QString, status, READ, NOTIFY = changed)]
         #[qproperty(QString, error, READ, NOTIFY = changed)]
         #[qproperty(bool, busy, READ, NOTIFY = changed)]
+        #[qproperty(bool, restoring, READ, NOTIFY = changed)]
         #[qproperty(bool, logged_in, cxx_name = "loggedIn", READ, NOTIFY = changed)]
         #[qproperty(bool, session_expired, cxx_name = "sessionExpired", READ, NOTIFY = changed)]
         #[qproperty(QString, username, READ, NOTIFY = changed)]
@@ -63,6 +65,10 @@ pub mod qobject {
         fn load_collections(self: Pin<&mut Self>, collection_type: i32, offset: i32);
 
         #[qinvokable]
+        #[cxx_name = "rememberCollectionType"]
+        fn remember_collection_type(self: Pin<&mut Self>, collection_type: i32);
+
+        #[qinvokable]
         #[cxx_name = "loadSubject"]
         fn load_subject(self: Pin<&mut Self>, id: i32);
 
@@ -98,6 +104,8 @@ pub struct BangumiRust {
     error: QString,
     busy: bool,
     busy_count: i32,
+    restoring: bool,
+    optimistic: bool,
     logged_in: bool,
     session_expired: bool,
     username: QString,
@@ -131,6 +139,7 @@ pub struct BangumiRust {
     collection_items: Vec<CollectionCard>,
     subject_view: Option<SubjectView>,
     episode_items: Vec<EpisodeItem>,
+    snapshot: SnapshotStore,
 }
 
 impl Default for BangumiRust {
@@ -144,16 +153,52 @@ impl Default for BangumiRust {
                 .ok()
                 .is_some_and(|value| !value.trim().is_empty());
         let disable_auth = std::env::var_os("ANI_BANGUMI_DISABLE_AUTH").is_some();
+        let snapshot_store = SnapshotStore::new();
+        let snapshot = if disable_auth {
+            None
+        } else {
+            snapshot_store.load()
+        };
+        let has_snapshot = snapshot.is_some();
+        let mut selected_type = snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.collection_type)
+            .unwrap_or(3);
+        if !(0..=5).contains(&selected_type) {
+            selected_type = 3;
+        }
+        let cached = if has_snapshot {
+            snapshot_store.load_collections(selected_type)
+        } else {
+            None
+        };
+        let SessionSnapshot {
+            username,
+            nickname,
+            avatar,
+            ..
+        } = snapshot.unwrap_or_default();
+        let (collections_json, collections_total) = cached
+            .map(|cached| (cached.collections_json, cached.collections_total))
+            .unwrap_or_else(|| ("[]".to_owned(), 0));
         Self {
-            status: QString::from("未登录"),
+            status: QString::from(if has_snapshot {
+                "正在验证登录…"
+            } else if !disable_auth {
+                "正在恢复登录…"
+            } else {
+                "未登录"
+            }),
             error: QString::default(),
             busy: false,
             busy_count: 0,
-            logged_in: false,
+            restoring: !disable_auth,
+            optimistic: has_snapshot,
+            logged_in: has_snapshot,
             session_expired: false,
-            username: QString::default(),
-            nickname: QString::default(),
-            avatar: QString::default(),
+            username: QString::from(username.as_str()),
+            nickname: QString::from(nickname.as_str()),
+            avatar: QString::from(avatar.as_str()),
             auth_available: auth_available && !disable_auth,
             disable_auth,
             oauth_url: QString::default(),
@@ -161,11 +206,11 @@ impl Default for BangumiRust {
             search_total: 0,
             search_offset: 0,
             search_has_more: false,
-            collections_json: QString::from("[]"),
-            collections_total: 0,
+            collections_json: QString::from(collections_json.as_str()),
+            collections_total,
             collections_offset: 0,
             collections_has_more: false,
-            collection_type: 3,
+            collection_type: selected_type,
             subject_json: QString::from("null"),
             subject_id: 0,
             episodes_json: QString::from("[]"),
@@ -182,6 +227,7 @@ impl Default for BangumiRust {
             collection_items: Vec::new(),
             subject_view: None,
             episode_items: Vec::new(),
+            snapshot: snapshot_store,
         }
     }
 }
@@ -208,6 +254,12 @@ impl BangumiRust {
             self.error = QString::from(error.as_str());
         }
         if let Some(view) = view {
+            self.error = QString::default();
+            self.optimistic = true;
+            let same_user = self.logged_in && self.username.to_string() == view.username;
+            if !same_user {
+                self.snapshot.clear_collections();
+            }
             self.logged_in = true;
             self.username = QString::from(view.username.as_str());
             self.nickname = QString::from(if view.nickname.trim().is_empty() {
@@ -218,7 +270,20 @@ impl BangumiRust {
             self.avatar = QString::from(view.avatar.as_str());
             self.status = QString::from("已登录");
             self.session_expired = false;
+            let selected_type = self
+                .snapshot
+                .load()
+                .map(|snapshot| snapshot.collection_type)
+                .filter(|collection_type| (0..=5).contains(collection_type))
+                .unwrap_or(self.collection_type);
+            self.collection_type = selected_type;
+            let mut snapshot = SessionSnapshot::from_view(&view);
+            snapshot.nickname = self.nickname.to_string();
+            snapshot.collection_type = selected_type;
+            let _ = self.snapshot.save(&snapshot);
         } else {
+            self.snapshot.clear();
+            self.optimistic = false;
             self.logged_in = false;
             self.username = QString::default();
             self.nickname = QString::default();
@@ -228,9 +293,11 @@ impl BangumiRust {
             self.collections_total = 0;
             self.collections_offset = 0;
             self.collections_has_more = false;
-            if self.error.is_empty() {
-                self.status = QString::from("未登录");
-            }
+            self.status = QString::from(if expired {
+                "登录已过期，请重新登录"
+            } else {
+                "未登录"
+            });
         }
     }
 }
@@ -249,11 +316,18 @@ impl qobject::Bangumi {
         let mut rust = self.as_mut().rust_mut();
         if rust.disable_auth {
             rust.status = QString::from("未登录");
+            rust.restoring = false;
             drop(rust);
             self.as_mut().notify();
             return;
         }
-        rust.status = QString::from("正在恢复登录…");
+        rust.restoring = true;
+        rust.error = QString::default();
+        rust.status = QString::from(if rust.logged_in {
+            "正在验证登录…"
+        } else {
+            "正在恢复登录…"
+        });
         rust.enqueue(Command::RestoreSession);
         drop(rust);
         self.as_mut().notify();
@@ -293,13 +367,26 @@ impl qobject::Bangumi {
         rust.collections_generation = rust.collections_generation.wrapping_add(1);
         let generation = rust.collections_generation;
         let offset = offset.max(0);
-        rust.collection_type = collection_type;
-        if offset == 0 {
+        let previous_type = rust.collection_type;
+        if collection_type != previous_type {
             rust.collection_items.clear();
             rust.collections_json = QString::from("[]");
+            rust.collections_total = 0;
+            rust.collections_offset = 0;
+            rust.collections_has_more = false;
+            if let Some(cached) = rust.snapshot.load_collections(collection_type) {
+                rust.collections_json = QString::from(cached.collections_json.as_str());
+                rust.collections_total = cached.collections_total;
+            }
         }
-        rust.collections_offset = offset;
-        rust.collections_has_more = false;
+        rust.collection_type = collection_type;
+        if collection_type != previous_type {
+            rust.snapshot.select_type(collection_type);
+        }
+        if offset == 0 {
+            rust.collections_offset = 0;
+            rust.collections_has_more = false;
+        }
         rust.error = QString::default();
         rust.status = QString::from("正在读取收藏…");
         rust.enqueue(Command::Collections {
@@ -309,6 +396,12 @@ impl qobject::Bangumi {
         });
         drop(rust);
         self.as_mut().notify();
+    }
+
+    pub fn remember_collection_type(self: Pin<&mut Self>, collection_type: i32) {
+        if (0..=5).contains(&collection_type) {
+            self.rust().snapshot.select_type(collection_type);
+        }
     }
 
     pub fn load_subject(mut self: Pin<&mut Self>, id: i32) {
@@ -414,7 +507,20 @@ impl qobject::Bangumi {
                     expired,
                     final_event,
                 } => {
-                    rust.set_session(view, error, expired);
+                    rust.restoring = false;
+                    let keep_optimistic =
+                        view.is_none() && !expired && rust.optimistic && error.is_some();
+                    if let Some(view) = view {
+                        rust.set_session(Some(view), error, false);
+                    } else if keep_optimistic {
+                        rust.session_expired = false;
+                        rust.status = QString::from("无法验证登录，显示上次内容");
+                        if let Some(error) = error {
+                            rust.error = QString::from(error.as_str());
+                        }
+                    } else {
+                        rust.set_session(None, error, expired);
+                    }
                     if final_event {
                         rust.finish_one();
                     }
@@ -499,7 +605,11 @@ impl qobject::Bangumi {
                         }
                         if let Some(error) = error {
                             rust.error = QString::from(error.as_str());
-                            rust.status = QString::from("读取收藏失败");
+                            rust.status = QString::from(if rust.logged_in {
+                                "读取收藏失败"
+                            } else {
+                                "登录已过期，请重新登录"
+                            });
                         } else {
                             rust.status = QString::from("收藏已更新");
                         }

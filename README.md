@@ -98,6 +98,10 @@ ANI_BANGUMI_CLIENT_ID=... ANI_BANGUMI_CLIENT_SECRET=... ./target/debug/ani-qt
 
 没有 OAuth 凭据时，可以在登录窗口粘贴个人 Access Token。两种登录方式的 token 都只保存在系统钥匙串（Secret Service / KWallet）；钥匙串不可用时登录会失败并提示原因，不会回退到明文文件。
 
+启动时会先读取 `~/.cache/ani-qt/bangumi/v1/session-snapshot.json` 里的昵称、头像地址和上次选中的收藏分类，再从 `collections-<分类>.json` 读取该分类的上次列表，立即显示上次内容，最后在后台校验钥匙串会话。点击分类标签会立即保存选中状态；每个分类各自缓存第一页，离线切换时先显示各自上次内容。快照不含 token 或密码；退出登录、会话失效或钥匙串中已没有会话时清除。网络暂时不可用时会保留快照，并提示“无法验证登录，显示上次内容”。
+
+封面和头像使用 Qt 的网络磁盘缓存，存放在 `~/.cache/ani-qt/qml-network`，上限 256MB；重启后优先使用已缓存的图片，HTTP 缓存过期后再重新请求。
+
 M1 只读：收藏状态修改、评分、看到第几集暂不回写。
 
 ### PikPak 账号

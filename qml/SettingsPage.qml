@@ -121,8 +121,10 @@ Item {
                             }
 
                             Button {
-                                text: page.pikpak.loggedIn ? "退出登录" : "登录 PikPak"
-                                enabled: !page.pikpak.busy
+                                text: page.pikpak.restoring
+                                    ? "连接中…"
+                                    : (page.pikpak.loggedIn ? "退出登录" : "登录 PikPak")
+                                enabled: !page.pikpak.busy && !page.pikpak.restoring
                                 onClicked: {
                                     if (page.pikpak.loggedIn)
                                         page.pikpak.logout()
@@ -182,6 +184,7 @@ Item {
                                     source: page.bangumi.avatar
                                     fillMode: Image.PreserveAspectCrop
                                     asynchronous: true
+                                    cache: true
                                     visible: status === Image.Ready
                                 }
 
@@ -229,8 +232,10 @@ Item {
                             }
 
                             Button {
-                                text: page.bangumi.loggedIn ? "退出登录" : "登录 Bangumi"
-                                enabled: !page.bangumi.busy
+                                text: page.bangumi.restoring
+                                    ? "恢复中…"
+                                    : (page.bangumi.loggedIn ? "退出登录" : "登录 Bangumi")
+                                enabled: !page.bangumi.busy && !page.bangumi.restoring
                                 onClicked: {
                                     if (page.bangumi.loggedIn)
                                         page.bangumiLogoutRequested()
