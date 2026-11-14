@@ -130,13 +130,9 @@ ApplicationWindow {
             Sidebar {
                 Layout.preferredWidth: 208
                 Layout.fillHeight: true
-                bangumi: bangumi
-                pikpak: pikpak
                 theme: theme
                 currentRoute: root.route
                 onNavigate: function (index) { root.navigate(index) }
-                onLoginRequested: loginDialog.open()
-                onLogoutRequested: bangumi.logout()
             }
 
             StackLayout {
