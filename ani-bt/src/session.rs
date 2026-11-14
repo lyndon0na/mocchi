@@ -70,6 +70,86 @@ pub enum Event {
     Stopped,
 }
 
+/// 本地 BT 缓存的完整程度。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheState {
+    /// 没有元数据、没有选中集，或目标文件不存在 / 没有任何数据。
+    Missing,
+    /// 目标文件已经有一部分数据，但还没有下完。
+    Partial,
+    /// 目标文件的数据已经完整。
+    Complete,
+}
+
+impl CacheState {
+    pub fn is_complete(self) -> bool {
+        matches!(self, Self::Complete)
+    }
+}
+
+/// 检查某个片源在本地 BT 缓存里的完整程度。
+///
+/// 只读缓存的 `.torrent` 元数据和目标文件已分配的磁盘块，不启动 BT、
+/// 不联网。续播用它优先复用完整缓存；部分缓存仍交给原来的播放方式决定。
+pub fn local_cache(config: &Config, source: &str, episode: Option<u32>) -> CacheState {
+    let source = source.trim();
+    if source.is_empty() {
+        return CacheState::Missing;
+    }
+    let Some(bytes) = read_cached_torrent(&config.meta_dir, &meta_key(source)) else {
+        return CacheState::Missing;
+    };
+    let Ok(torrent) = librqbit::torrent_from_bytes(&bytes) else {
+        return CacheState::Missing;
+    };
+    let infohash = torrent.info_hash.as_string();
+    let Ok(info) = torrent.info.data.validate() else {
+        return CacheState::Missing;
+    };
+    let entries = info
+        .iter_file_details()
+        .enumerate()
+        .map(|(index, file)| Entry {
+            index,
+            path: file.filename.to_pathbuf(),
+            len: file.len,
+        })
+        .collect::<Vec<_>>();
+    let videos = video_files(&entries);
+    let selected = episode
+        .and_then(|episode| read_cached_selection(&config.meta_dir, &infohash, episode))
+        .and_then(|index| videos.iter().find(|video| video.index == index).cloned())
+        .or_else(|| auto_video(&videos, episode));
+    let Some(video) = selected else {
+        return CacheState::Missing;
+    };
+
+    let direct = config.download_dir.join(&video.path);
+    let nested = info
+        .name()
+        .map(|name| config.download_dir.join(name.as_ref()).join(&video.path))
+        .unwrap_or_else(|| direct.clone());
+    let path = if nested.is_file() { nested } else { direct };
+    match allocated_bytes(&path) {
+        Some(allocated) if allocated >= video.len => CacheState::Complete,
+        Some(allocated) if allocated > 0 => CacheState::Partial,
+        _ => CacheState::Missing,
+    }
+}
+
+#[cfg(unix)]
+fn allocated_bytes(path: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata = fs::metadata(path).ok()?;
+    Some(metadata.blocks().saturating_mul(512))
+}
+
+#[cfg(not(unix))]
+fn allocated_bytes(path: &Path) -> Option<u64> {
+    fs::metadata(path).ok().map(|metadata| metadata.len())
+}
+
 /// BT 会话句柄。`stop` 只置位，不等后台线程收尾。
 pub struct Session {
     stop: Arc<StopToken>,
@@ -717,6 +797,68 @@ mod tests {
             read_cached_torrent(&dir, key).as_deref(),
             Some(&b"d1:xi1ee"[..])
         );
+    }
+
+    #[test]
+    fn local_cache_distinguishes_missing_partial_and_complete() {
+        use librqbit::spawn_utils::BlockingSpawner;
+        use librqbit::{create_torrent, CreateTorrentOptions};
+
+        let root = temp_dir("local-cache");
+        let source_dir = root.join("source");
+        std::fs::create_dir_all(&source_dir).unwrap();
+        std::fs::write(source_dir.join("episode 01.mkv"), vec![0x5au8; 64 * 1024]).unwrap();
+        let torrent = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                create_torrent(
+                    &source_dir,
+                    CreateTorrentOptions {
+                        name: None,
+                        trackers: Vec::new(),
+                        piece_length: Some(16 * 1024),
+                    },
+                    &BlockingSpawner::new(1),
+                )
+                .await
+            })
+            .unwrap();
+        let source = "https://invalid.example/episode.torrent";
+        let config = Config {
+            download_dir: root.join("bt"),
+            meta_dir: root.join("meta"),
+            subtitle_dir: root.join("subs"),
+            subtitle_tags: Vec::new(),
+        };
+        std::fs::create_dir_all(&config.meta_dir).unwrap();
+        std::fs::write(
+            meta_path(&config.meta_dir, &meta_key(source)),
+            torrent.as_bytes().unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(local_cache(&config, source, Some(1)), CacheState::Missing);
+
+        let torrent_bytes = torrent.as_bytes().unwrap();
+        let parsed = librqbit::torrent_from_bytes(&torrent_bytes).unwrap();
+        let info = parsed.info.data.validate().unwrap();
+        let name = info.name().unwrap().to_string();
+        let relative = info
+            .iter_file_details()
+            .next()
+            .unwrap()
+            .filename
+            .to_pathbuf();
+        let video = config.download_dir.join(name).join(relative);
+        std::fs::create_dir_all(video.parent().unwrap()).unwrap();
+
+        std::fs::write(&video, vec![0x5au8; 1024]).unwrap();
+        assert_eq!(local_cache(&config, source, Some(1)), CacheState::Partial);
+
+        std::fs::write(&video, vec![0x5au8; 64 * 1024]).unwrap();
+        assert_eq!(local_cache(&config, source, Some(1)), CacheState::Complete);
     }
 
     #[test]

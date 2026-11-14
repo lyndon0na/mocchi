@@ -40,6 +40,12 @@ impl SourceKind {
             Self::Local
         }
     }
+
+    /// 续播沿用上次实际播放方式：只有上次确实走 PikPak 才重新取链，
+    /// 回退 BT 的记录直接复用本地缓存。
+    pub fn resumes_with_pikpak(self) -> bool {
+        matches!(self, Self::PikPak)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -245,6 +251,7 @@ impl HistoryStore {
                 && current.duration == item.duration
                 && current.completed == item.completed
                 && current.source == item.source
+                && current.source_kind == item.source_kind
                 && current.title == item.title
         });
         if unchanged {
@@ -540,5 +547,26 @@ mod tests {
         let json: serde_json::Value =
             serde_json::from_str(&store.active_json()).expect("continue json");
         assert_eq!(json[0]["source_kind"], "pikpak");
+    }
+
+    #[test]
+    fn resume_only_reuses_pikpak_when_it_played_last_time() {
+        assert!(SourceKind::PikPak.resumes_with_pikpak());
+        assert!(!SourceKind::Magnet.resumes_with_pikpak());
+        assert!(!SourceKind::Torrent.resumes_with_pikpak());
+        assert!(!SourceKind::Local.resumes_with_pikpak());
+    }
+
+    #[test]
+    fn switching_from_pikpak_to_bt_updates_the_saved_route() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store = HistoryStore::at(dir.path().join("playback.json"));
+        let mut item = meta("magnet:?xt=urn:btih:fallback");
+        item.source_kind = Some(SourceKind::PikPak);
+        assert!(store.record(&item, 30, 120, false));
+
+        item.source_kind = Some(SourceKind::Magnet);
+        assert!(store.record(&item, 30, 120, false));
+        assert_eq!(store.items()[0].source_kind, SourceKind::Magnet);
     }
 }

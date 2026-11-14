@@ -16,7 +16,7 @@ mod server;
 mod session;
 
 pub use config::{default_subtitle_tags, Config};
-pub use session::{Event, Session, StopToken};
+pub use session::{local_cache, CacheState, Event, Session, StopToken};
 
 /// 种子里的一个文件。
 #[derive(Debug, Clone, PartialEq, Eq)]

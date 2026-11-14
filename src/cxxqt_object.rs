@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::QString;
 
-use ani_bt::{Config as BtConfig, Event as BtEvent, Session as BtSession};
+use ani_bt::{local_cache, Config as BtConfig, Event as BtEvent, Session as BtSession};
 
 use crate::history::{HistoryStore, PlaybackMeta, SourceKind, END_MARGIN_SECONDS};
 use crate::pikpak::worker::{self, Command as PikPakCommand, PlaybackEvent};
@@ -1268,7 +1268,7 @@ impl qobject::Player {
     fn open_bt_with_context_note(
         mut self: Pin<&mut Self>,
         source: String,
-        context: PlaybackContext,
+        mut context: PlaybackContext,
         note: Option<String>,
     ) {
         worker::service().cancel_playback();
@@ -1278,6 +1278,9 @@ impl qobject::Player {
             self.as_mut().notify();
             return;
         }
+        // PikPak 失败回退 BT 时把实际播放方式写回上下文，续播才会直接复用本地缓存，
+        // 而不是再次尝试秒传。磁力仍归入 `Magnet`，历史键保持不变。
+        context.meta.source_kind = Some(SourceKind::from_source(&source));
         if let Err(reason) = embed::available() {
             {
                 let mut rust = self.as_mut().rust_mut();
@@ -1516,18 +1519,24 @@ impl qobject::Player {
             return;
         };
         let context = PlaybackContext::from_history(&item);
-        match item.source_kind {
-            SourceKind::Local => {
-                self.as_mut()
-                    .open_local(item.source, item.subtitle, Some(context));
-            }
-            SourceKind::Magnet | SourceKind::PikPak => {
+        if item.source_kind == SourceKind::Local {
+            self.as_mut()
+                .open_local(item.source, item.subtitle, Some(context));
+        } else if item.source_kind.resumes_with_pikpak() {
+            let local_complete = local_cache(
+                &BtConfig::from_env(),
+                &item.source,
+                episode_number(item.episode),
+            )
+            .is_complete();
+            if local_complete {
+                self.as_mut().open_bt_with_context(item.source, context);
+            } else {
                 self.as_mut()
                     .open_playback_source(item.source, context, true);
             }
-            SourceKind::Torrent => {
-                self.as_mut().open_bt_with_context(item.source, context);
-            }
+        } else {
+            self.as_mut().open_bt_with_context(item.source, context);
         }
     }
 
