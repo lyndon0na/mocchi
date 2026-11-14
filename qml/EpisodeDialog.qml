@@ -13,6 +13,7 @@ Dialog {
     property var theme
     property int subjectId: 0
     property string subjectTitle: ""
+    property string subjectCover: ""
     property int episodeNumber: 0
     property string episodeLabel: ""
     property int episodeType: 0
@@ -268,7 +269,11 @@ Dialog {
         ]
         onAccepted: {
             if (dialog.backend) {
-                dialog.backend.openFile(dialog.localPath(selectedFile), "")
+                dialog.backend.openFileWithContext(
+                    dialog.localPath(selectedFile), "",
+                    dialog.playTitle, dialog.subjectId, dialog.episodeNumber,
+                    dialog.episodeType, dialog.subjectTitle,
+                    dialog.episodeLabel, dialog.subjectCover)
                 dialog.close()
                 dialog.playRequested()
             }
@@ -282,6 +287,10 @@ Dialog {
         contextTitle: dialog.playTitle
         contextSubjectId: dialog.subjectId
         contextEpisode: dialog.episodeNumber
+        contextEpisodeType: dialog.episodeType
+        contextSubjectTitle: dialog.subjectTitle
+        contextEpisodeLabel: dialog.episodeLabel
+        contextCover: dialog.subjectCover
         onPlayRequested: {
             dialog.close()
             dialog.playRequested()
@@ -319,7 +328,8 @@ Dialog {
     function play(release) {
         if (!backend || !release)
             return
-        backend.openTorrent(release.torrent_url, playTitle, subjectId, episodeNumber)
+        backend.openTorrent(release.torrent_url, playTitle, subjectId, episodeNumber,
+                            episodeType, subjectTitle, episodeLabel, subjectCover)
         close()
         playRequested()
     }

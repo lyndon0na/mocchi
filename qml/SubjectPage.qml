@@ -116,6 +116,7 @@ Item {
         var number = item.ep > 0 ? Math.round(item.ep) : Math.round(item.sort || 0)
         episodeDialog.subjectId = subjectId
         episodeDialog.subjectTitle = subject ? subject.title : ""
+        episodeDialog.subjectCover = subject ? subject.cover : ""
         episodeDialog.episodeNumber = number
         episodeDialog.episodeType = item.ep_type
         episodeDialog.episodeLabel = item.type_label === "本篇"

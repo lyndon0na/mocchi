@@ -10,6 +10,10 @@ Dialog {
     property string contextTitle: ""
     property int contextSubjectId: 0
     property int contextEpisode: 0
+    property int contextEpisodeType: 0
+    property string contextSubjectTitle: ""
+    property string contextEpisodeLabel: ""
+    property string contextCover: ""
 
     signal playRequested()
 
@@ -76,7 +80,9 @@ Dialog {
             return
         if (contextTitle.length > 0)
             backend.openMagnetWithContext(magnetField.text, contextTitle,
-                                          contextSubjectId, contextEpisode)
+                                          contextSubjectId, contextEpisode,
+                                          contextEpisodeType, contextSubjectTitle,
+                                          contextEpisodeLabel, contextCover)
         else
             backend.openMagnet(magnetField.text)
         magnetField.clear()

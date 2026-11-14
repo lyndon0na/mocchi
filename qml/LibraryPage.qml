@@ -6,13 +6,18 @@ Item {
     id: page
 
     property var bangumi
+    property var backend
     property var theme
     property var items: []
+    property var continueItems: []
     property int activeType: 3
     property bool lastLoggedIn: false
     property string lastCollectionsJson: ""
+    property string lastContinueJson: ""
     signal openSubject(int id)
     signal loginRequested()
+    signal resumeRequested(string key)
+    signal removeHistoryRequested(string key)
 
     readonly property var tabs: [
         { label: "在看", value: 3 },
@@ -57,6 +62,15 @@ Item {
         }
     }
 
+    function syncContinue() {
+        if (!backend)
+            return
+        if (backend.continueJson !== lastContinueJson) {
+            lastContinueJson = backend.continueJson
+            continueItems = parseItems(lastContinueJson)
+        }
+    }
+
     Connections {
         target: bangumi
         function onChanged() {
@@ -64,10 +78,19 @@ Item {
         }
     }
 
+    Connections {
+        target: page.backend
+        function onChanged() {
+            page.syncContinue()
+        }
+    }
+
     Component.onCompleted: {
         lastLoggedIn = bangumi.loggedIn
         lastCollectionsJson = bangumi.collectionsJson
         items = parseItems(lastCollectionsJson)
+        lastContinueJson = backend ? backend.continueJson : "[]"
+        continueItems = parseItems(lastContinueJson)
         if (bangumi.loggedIn)
             reload()
     }
@@ -109,6 +132,35 @@ Item {
                 text: "刷新"
                 enabled: bangumi.loggedIn && !bangumi.busy
                 onClicked: page.reload()
+            }
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: theme.gapSm
+            visible: page.continueItems.length > 0
+
+            Label {
+                text: "继续观看"
+                color: theme.textPrimary
+                font.pixelSize: theme.fontHeading
+                font.bold: true
+            }
+
+            Flow {
+                Layout.fillWidth: true
+                spacing: theme.gapMd
+
+                Repeater {
+                    model: page.continueItems.slice(0, 4)
+
+                    delegate: ContinueCard {
+                        item: modelData
+                        theme: page.theme
+                        onActivated: page.resumeRequested(modelData.key)
+                        onRemoveRequested: page.removeHistoryRequested(modelData.key)
+                    }
+                }
             }
         }
 

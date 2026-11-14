@@ -138,9 +138,17 @@ ApplicationWindow {
                 LibraryPage {
                     id: libraryPage
                     bangumi: bangumi
+                    backend: backend
                     theme: theme
                     onOpenSubject: function (id) { root.openSubject(id) }
                     onLoginRequested: loginDialog.open()
+                    onResumeRequested: function (key) {
+                        backend.resumeHistory(key)
+                        root.enterPlayer()
+                    }
+                    onRemoveHistoryRequested: function (key) {
+                        backend.removeHistory(key)
+                    }
                 }
 
                 SearchPage {

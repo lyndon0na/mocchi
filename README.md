@@ -19,6 +19,8 @@ crate（M3）与 BT 按需串流（M4）。PikPak 还没有接到界面；番剧
 - 公开搜索无需登录；登录后读取自己的收藏，token 只写入系统钥匙串
 - 番剧详情点某一集 → 自动搜 AniBT 片源，候选按字幕组 / 分辨率 / 字幕排序
 - 粘贴磁力链接，按需下载当前视频与匹配字幕，通过本地 Range 串流播放
+- 播放位置每 5 秒与退出时保存；再次打开同一集会从上次位置继续
+- 番剧库顶部「继续观看」按最近观看排序，可直接恢复播放
 - 界面配色跟随系统浅色 / 深色模式，运行中切换即时生效
 - KDE Plasma Wayland 真机验证过；X11 未支持
 
@@ -71,6 +73,9 @@ cargo test -p ani-source
 - `ANI_BT_DOWNLOAD_DIR`：种子文件落盘目录（默认 `<cache>/bt`）
 - `ANI_SUB_LANG`：外挂字幕语言偏好，逗号分隔（默认中文优先）
 - `ANI_SOURCE_ANIBT_BASE`：覆盖 AniBT 地址（测试时指向本地 mock）
+- `ANI_HISTORY_FILE`：覆盖观看历史文件（默认
+  `$XDG_STATE_HOME/ani-qt/playback.json`，未设置 `XDG_STATE_HOME` 时为
+  `~/.local/state/ani-qt/playback.json`）
 
 ### Bangumi 登录
 
@@ -114,6 +119,16 @@ M4 的行为边界：
 - 候选按中文字幕、内封、1080p、单集大小排序；点一行直接用 BT 播放。
 - 搜索失败时面板会保留手动入口，不会把整个详情页卡住。
 
+### 观看进度与继续观看
+
+- 进度只保存在本机，不同步 Bangumi；换设备或删除历史文件后不会恢复。
+- 按番剧 ID + 集数记录，同一集换字幕组 / 片源仍沿用上次位置；没有番剧
+  上下文的本地文件按路径记录，磁力按链接记录。
+- 少于 5 秒不建记录；距离片尾不足 20 秒、自然播完或手动停在片尾附近会标成
+  完成，不再出现在「继续观看」里，也不会自动跳到片尾。
+- 「继续观看」卡片右侧悬停可移除；历史文件权限为 `0600`，路径和来源不会
+  写进日志。
+
 安装桌面文件（消除启动时 `App info not found for 'io.ani.AniQt'` 的 portal 警告）：
 
 ```sh
@@ -151,7 +166,9 @@ install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/io.ani
 - M2：播放器体验完善（已完成，早期编号保留）
 - M3：`ani-pikpak` 独立 crate（auth / http / resource / media 秒传取链，已完成；单测不碰真实账号）
 - M4：librqbit BT + 本地流 + 字幕匹配（已完成）
-- M5：PikPak 接入、设置页、观看进度
+- P0：AniBT 选集搜源与播放闭环（已完成）
+- P1：本地观看进度与继续观看（已完成）
+- M5：PikPak 接入、设置页
 - M6：打包（.desktop、AppImage）
 
 ## 验证边界
@@ -162,4 +179,6 @@ install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/io.ani
 - `cargo test -p ani-bt` 覆盖选片、集数 / 字幕排序、Range 解析，以及本地回环
   种子串流；不访问 tracker、DHT 或外网，真实磁力播放仍需本人网络环境手动验收。
 - QML 可以用 `QT_QPA_PLATFORM=offscreen` 加 `ANI_BANGUMI_DISABLE_AUTH=1` 做加载检查。
+- 观看历史测试只使用临时目录，不读写真实用户历史；真实续播仍需在 KDE
+  Wayland 下用本地文件 / BT 片源手动验收。
 - 真实 OAuth、我的收藏和 KDE Wayland 播放仍需本人账号与真机手动验证；mock 结果不算真机验收。

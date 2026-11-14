@@ -7,6 +7,7 @@ const QML_FILES: &[&str] = &[
     "qml/PlayerPage.qml",
     "qml/Sidebar.qml",
     "qml/LibraryPage.qml",
+    "qml/ContinueCard.qml",
     "qml/SearchPage.qml",
     "qml/SubjectPage.qml",
     "qml/EpisodeDialog.qml",

@@ -8,9 +8,10 @@ use cxx_qt_lib::QString;
 
 use ani_bt::{Config as BtConfig, Event as BtEvent, Session as BtSession};
 
+use crate::history::{HistoryStore, PlaybackMeta, SourceKind, END_MARGIN_SECONDS};
 use crate::player::embed;
 use crate::player::subtitles::{SubtitleAssets, SubtitleSlot};
-use crate::player::{PlaybackExtras, StartEvent};
+use crate::player::{EndReason, PlaybackExtras, StartEvent};
 use crate::session::download::Cancel;
 
 #[cxx_qt::bridge]
@@ -41,6 +42,7 @@ pub mod qobject {
         #[qproperty(QString, bt_status, cxx_name = "btStatus", READ, NOTIFY = changed)]
         #[qproperty(i32, context_subject_id, cxx_name = "contextSubjectId", READ, NOTIFY = changed)]
         #[qproperty(f64, context_episode, cxx_name = "contextEpisode", READ, NOTIFY = changed)]
+        #[qproperty(QString, continue_json, cxx_name = "continueJson", READ, NOTIFY = changed)]
         type Player = super::PlayerRust;
 
         #[qsignal]
@@ -49,6 +51,21 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "openFile"]
         fn open_file(self: Pin<&mut Self>, path: QString, subtitle_path: QString);
+
+        #[qinvokable]
+        #[cxx_name = "openFileWithContext"]
+        fn open_file_with_context(
+            self: Pin<&mut Self>,
+            path: QString,
+            subtitle_path: QString,
+            title: QString,
+            subject_id: i32,
+            episode: f64,
+            episode_type: i32,
+            subject_title: QString,
+            episode_label: QString,
+            cover: QString,
+        );
 
         #[qinvokable]
         #[cxx_name = "openInitial"]
@@ -66,6 +83,10 @@ pub mod qobject {
             title: QString,
             subject_id: i32,
             episode: f64,
+            episode_type: i32,
+            subject_title: QString,
+            episode_label: QString,
+            cover: QString,
         );
 
         #[qinvokable]
@@ -76,7 +97,19 @@ pub mod qobject {
             title: QString,
             subject_id: i32,
             episode: f64,
+            episode_type: i32,
+            subject_title: QString,
+            episode_label: QString,
+            cover: QString,
         );
+
+        #[qinvokable]
+        #[cxx_name = "resumeHistory"]
+        fn resume_history(self: Pin<&mut Self>, key: QString);
+
+        #[qinvokable]
+        #[cxx_name = "removeHistory"]
+        fn remove_history(self: Pin<&mut Self>, key: QString);
 
         #[qinvokable]
         #[cxx_name = "togglePause"]
@@ -141,6 +174,9 @@ pub struct PlayerRust {
     bt_note: String,
     context_subject_id: i32,
     context_episode: f64,
+    continue_json: QString,
+    history: HistoryStore,
+    current: Option<PlaybackContext>,
     events: Arc<Mutex<Vec<(u64, StartEvent)>>>,
     embed_generation: u64,
     initial_path: String,
@@ -148,6 +184,8 @@ pub struct PlayerRust {
 
 impl Default for PlayerRust {
     fn default() -> Self {
+        let history = HistoryStore::new();
+        let continue_json = history_json(&history);
         Self {
             status: QString::from("打开一个本地视频开始"),
             title: QString::default(),
@@ -173,10 +211,72 @@ impl Default for PlayerRust {
             bt_note: String::new(),
             context_subject_id: 0,
             context_episode: 0.0,
+            continue_json,
+            history,
+            current: None,
             events: Arc::new(Mutex::new(Vec::new())),
             embed_generation: 0,
             initial_path: std::env::args().nth(1).unwrap_or_default(),
         }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PlaybackContext {
+    meta: PlaybackMeta,
+}
+
+impl PlaybackContext {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        source: String,
+        title: String,
+        subject_id: i32,
+        episode: f64,
+        episode_type: i32,
+        subject_title: String,
+        episode_label: String,
+        cover: String,
+        subtitle: String,
+    ) -> Self {
+        let meta = PlaybackMeta {
+            subject_id,
+            episode: if episode.is_finite() {
+                episode.max(0.0)
+            } else {
+                0.0
+            },
+            episode_type,
+            title,
+            subject_title,
+            episode_label,
+            cover,
+            source,
+            source_kind: None,
+            subtitle,
+        };
+        Self { meta }
+    }
+
+    fn from_history(item: &crate::history::HistoryItem) -> Self {
+        Self {
+            meta: PlaybackMeta {
+                subject_id: item.subject_id,
+                episode: item.episode,
+                episode_type: item.episode_type,
+                title: item.title.clone(),
+                subject_title: item.subject_title.clone(),
+                episode_label: item.episode_label.clone(),
+                cover: item.cover.clone(),
+                source: item.source.clone(),
+                source_kind: Some(item.source_kind),
+                subtitle: item.subtitle.clone(),
+            },
+        }
+    }
+
+    fn key(&self) -> String {
+        self.meta.key()
     }
 }
 
@@ -237,6 +337,37 @@ fn bt_status_text(progress: f64, bytes_per_second: u64, note: &str) -> String {
     text
 }
 
+fn history_json(history: &HistoryStore) -> QString {
+    QString::from(history.active_json().as_str())
+}
+
+impl PlayerRust {
+    fn record_progress(&mut self, position: u64, duration: u64, completed: bool) -> bool {
+        let Some(meta) = self.current.as_ref().map(|context| context.meta.clone()) else {
+            return false;
+        };
+        if !self.history.record(&meta, position, duration, completed) {
+            return false;
+        }
+        self.continue_json = history_json(&self.history);
+        true
+    }
+
+    fn flush_progress(&mut self, completed: bool) -> bool {
+        if !self.has_video {
+            return false;
+        }
+        let duration = self.duration.max(0.0).floor() as u64;
+        if duration == 0 {
+            return false;
+        }
+        let last_second = duration.saturating_sub(1);
+        let position = (self.position.max(0.0).floor() as u64).min(last_second);
+        let near_end = position.saturating_add(END_MARGIN_SECONDS) >= duration;
+        self.record_progress(position, duration, completed || near_end)
+    }
+}
+
 impl qobject::Player {
     fn notify(mut self: Pin<&mut Self>) {
         self.as_mut().changed();
@@ -261,18 +392,83 @@ impl qobject::Player {
     }
 
     pub fn open_file(mut self: Pin<&mut Self>, path: QString, subtitle_path: QString) {
+        self.as_mut()
+            .open_local(path.to_string(), subtitle_path.to_string(), None);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_file_with_context(
+        mut self: Pin<&mut Self>,
+        path: QString,
+        subtitle_path: QString,
+        title: QString,
+        subject_id: i32,
+        episode: f64,
+        episode_type: i32,
+        subject_title: QString,
+        episode_label: QString,
+        cover: QString,
+    ) {
         let path = path.to_string();
-        let subtitle_path = subtitle_path.to_string();
+        let subtitle = subtitle_path.to_string();
+        let context = PlaybackContext::new(
+            path.clone(),
+            title.to_string(),
+            subject_id,
+            episode,
+            episode_type,
+            subject_title.to_string(),
+            episode_label.to_string(),
+            cover.to_string(),
+            subtitle.clone(),
+        );
+        self.as_mut().open_local(path, subtitle, Some(context));
+    }
+
+    fn open_local(
+        mut self: Pin<&mut Self>,
+        path: String,
+        subtitle_path: String,
+        context: Option<PlaybackContext>,
+    ) {
         if path.trim().is_empty() {
             self.as_mut().rust_mut().error = QString::from("没有选择文件");
             self.as_mut().notify();
             return;
         }
 
-        let title = file_title(&path);
+        let mut context = context.unwrap_or_else(|| {
+            PlaybackContext::new(
+                path.clone(),
+                file_title(&path),
+                0,
+                0.0,
+                0,
+                String::new(),
+                String::new(),
+                String::new(),
+                subtitle_path.clone(),
+            )
+        });
+        if context.meta.title.trim().is_empty() {
+            context.meta.title = file_title(&path);
+        }
+        let title = context.meta.title.clone();
+        let history_key = context.key();
+
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.flush_progress(false);
+            rust.current = None;
+        }
+        embed::stop();
+        self.as_mut().stop_bt();
+
+        let resume = self.as_mut().rust_mut().history.resume_for(&history_key);
         let generation = {
             let mut rust = self.as_mut().rust_mut();
             rust.embed_generation = rust.embed_generation.wrapping_add(1);
+            rust.current = Some(context);
             rust.embed_generation
         };
         let events = Arc::clone(&self.events);
@@ -291,8 +487,6 @@ impl qobject::Player {
             Vec::new(),
         );
 
-        embed::stop();
-        self.as_mut().stop_bt();
         {
             let mut rust = self.as_mut().rust_mut();
             rust.status = QString::from("正在打开…");
@@ -314,6 +508,7 @@ impl qobject::Player {
             Arc::new(Cancel::default()),
             PlaybackExtras {
                 subtitles,
+                resume,
                 ..PlaybackExtras::default()
             },
             settings,
@@ -325,6 +520,7 @@ impl qobject::Player {
             rust.buffering = false;
             rust.error = QString::from(reason.as_str());
             rust.status = QString::from("播放器启动失败");
+            rust.current = None;
             drop(rust);
             self.as_mut().notify();
         }
@@ -350,39 +546,76 @@ impl qobject::Player {
     }
 
     pub fn open_magnet(mut self: Pin<&mut Self>, magnet: QString) {
-        self.as_mut()
-            .open_bt_source(magnet.to_string(), "BT 磁力".to_owned(), 0, 0.0);
+        let source = magnet.to_string();
+        let context = PlaybackContext::new(
+            source.clone(),
+            "BT 磁力".to_owned(),
+            0,
+            0.0,
+            0,
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+        );
+        self.as_mut().open_bt_with_context(source, context);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn open_magnet_with_context(
         mut self: Pin<&mut Self>,
         magnet: QString,
         title: QString,
         subject_id: i32,
         episode: f64,
+        episode_type: i32,
+        subject_title: QString,
+        episode_label: QString,
+        cover: QString,
     ) {
-        self.as_mut()
-            .open_bt_source(magnet.to_string(), normal_title(title), subject_id, episode);
+        let source = magnet.to_string();
+        let context = PlaybackContext::new(
+            source.clone(),
+            normal_title(title),
+            subject_id,
+            episode,
+            episode_type,
+            subject_title.to_string(),
+            episode_label.to_string(),
+            cover.to_string(),
+            String::new(),
+        );
+        self.as_mut().open_bt_with_context(source, context);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn open_torrent(
         mut self: Pin<&mut Self>,
         url: QString,
         title: QString,
         subject_id: i32,
         episode: f64,
+        episode_type: i32,
+        subject_title: QString,
+        episode_label: QString,
+        cover: QString,
     ) {
-        self.as_mut()
-            .open_bt_source(url.to_string(), normal_title(title), subject_id, episode);
+        let source = url.to_string();
+        let context = PlaybackContext::new(
+            source.clone(),
+            normal_title(title),
+            subject_id,
+            episode,
+            episode_type,
+            subject_title.to_string(),
+            episode_label.to_string(),
+            cover.to_string(),
+            String::new(),
+        );
+        self.as_mut().open_bt_with_context(source, context);
     }
 
-    fn open_bt_source(
-        mut self: Pin<&mut Self>,
-        source: String,
-        title: String,
-        subject_id: i32,
-        episode: f64,
-    ) {
+    fn open_bt_with_context(mut self: Pin<&mut Self>, source: String, context: PlaybackContext) {
         let source = source.trim().to_owned();
         if source.is_empty() {
             self.as_mut().rust_mut().error = QString::from("没有种子地址");
@@ -399,11 +632,20 @@ impl qobject::Player {
             return;
         }
 
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.flush_progress(false);
+            rust.current = None;
+        }
         embed::stop();
         self.as_mut().stop_bt();
+        let title = context.meta.title.clone();
+        let subject_id = context.meta.subject_id;
+        let episode = context.meta.episode;
         {
             let mut rust = self.as_mut().rust_mut();
             rust.embed_generation = rust.embed_generation.wrapping_add(1);
+            rust.current = Some(context);
         }
 
         let config = BtConfig::from_env();
@@ -442,6 +684,7 @@ impl qobject::Player {
                     rust.status = QString::from("正在获取种子信息…");
                 }
                 Err(reason) => {
+                    rust.current = None;
                     rust.bt_active = false;
                     rust.buffering = false;
                     rust.status = QString::from("BT 播放失败");
@@ -486,6 +729,12 @@ impl qobject::Player {
     }
 
     pub fn stop(mut self: Pin<&mut Self>) {
+        {
+            let mut rust = self.as_mut().rust_mut();
+            let ended = rust.ended;
+            rust.flush_progress(ended);
+            rust.current = None;
+        }
         embed::stop();
         self.as_mut().stop_bt();
         {
@@ -506,8 +755,45 @@ impl qobject::Player {
     }
 
     pub fn shutdown(mut self: Pin<&mut Self>) {
+        {
+            let mut rust = self.as_mut().rust_mut();
+            let ended = rust.ended;
+            rust.flush_progress(ended);
+            rust.current = None;
+        }
         embed::shutdown_all();
         self.as_mut().stop_bt();
+    }
+
+    pub fn resume_history(mut self: Pin<&mut Self>, key: QString) {
+        let key = key.to_string();
+        let item = self.as_mut().rust_mut().history.get(&key).cloned();
+        let Some(item) = item else {
+            let mut rust = self.as_mut().rust_mut();
+            rust.error = QString::from("这条观看记录已经不存在");
+            drop(rust);
+            self.as_mut().notify();
+            return;
+        };
+        let context = PlaybackContext::from_history(&item);
+        match item.source_kind {
+            SourceKind::Local => {
+                self.as_mut()
+                    .open_local(item.source, item.subtitle, Some(context));
+            }
+            SourceKind::Magnet | SourceKind::Torrent => {
+                self.as_mut().open_bt_with_context(item.source, context);
+            }
+        }
+    }
+
+    pub fn remove_history(mut self: Pin<&mut Self>, key: QString) {
+        let mut rust = self.as_mut().rust_mut();
+        if rust.history.remove(&key.to_string()) {
+            rust.continue_json = history_json(&rust.history);
+        }
+        drop(rust);
+        self.as_mut().notify();
     }
 
     pub fn tick(mut self: Pin<&mut Self>) {
@@ -555,6 +841,11 @@ impl qobject::Player {
                         String::new(),
                         rust.bt_tags.clone(),
                     );
+                    let resume = rust
+                        .current
+                        .as_ref()
+                        .map(|context| context.key())
+                        .and_then(|key| rust.history.resume_for(&key));
                     let notify = {
                         let events = Arc::clone(&start_events);
                         let generation = rust.embed_generation;
@@ -570,6 +861,7 @@ impl qobject::Player {
                         Arc::new(Cancel::default()),
                         PlaybackExtras {
                             late,
+                            resume,
                             ..PlaybackExtras::default()
                         },
                         settings,
@@ -600,6 +892,7 @@ impl qobject::Player {
                             rust.buffering = false;
                             rust.status = QString::from("BT 播放失败");
                             rust.error = QString::from(reason.as_str());
+                            rust.current = None;
                         }
                     }
                     changed = true;
@@ -648,6 +941,7 @@ impl qobject::Player {
                     rust.error = QString::from(reason.as_str());
                     if !rust.has_video {
                         rust.buffering = false;
+                        rust.current = None;
                     }
                     changed = true;
                 }
@@ -656,6 +950,7 @@ impl qobject::Player {
                         rust.bt_active = false;
                         if !rust.has_video {
                             rust.buffering = false;
+                            rust.current = None;
                         }
                         changed = true;
                     }
@@ -686,11 +981,18 @@ impl qobject::Player {
                     rust.buffering = false;
                     rust.has_video = false;
                     rust.bt_active = false;
+                    rust.current = None;
                     rust.error = QString::from(reason.as_str());
                     rust.status = QString::from("播放失败");
                     changed = true;
                 }
-                StartEvent::Stopped { .. } => {
+                StartEvent::Stopped { progress, end } => {
+                    if let Some(progress) = progress {
+                        let completed = end == EndReason::Eof
+                            || progress.seconds.saturating_add(END_MARGIN_SECONDS)
+                                >= progress.duration;
+                        rust.record_progress(progress.seconds, progress.duration, completed);
+                    }
                     if let Some(session) = rust.bt.take() {
                         session.stop();
                     }
@@ -699,10 +1001,16 @@ impl qobject::Player {
                     rust.buffering = false;
                     rust.has_video = false;
                     rust.bt_active = false;
+                    rust.current = None;
                     rust.status = QString::from("已停止");
                     changed = true;
                 }
-                StartEvent::Progress { .. } | StartEvent::Cancelled => {}
+                StartEvent::Progress { progress } => {
+                    if rust.record_progress(progress.seconds, progress.duration, false) {
+                        changed = true;
+                    }
+                }
+                StartEvent::Cancelled => {}
             }
         }
 
