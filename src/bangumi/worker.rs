@@ -25,6 +25,7 @@ pub enum Command {
     Logout,
     Search {
         keyword: String,
+        sort: String,
         offset: i32,
         generation: u64,
     },
@@ -246,7 +247,7 @@ impl Worker {
         self.emit_session(None, error, false);
     }
 
-    fn search(&mut self, keyword: String, offset: i32, generation: u64) {
+    fn search(&mut self, keyword: String, sort: String, offset: i32, generation: u64) {
         let keyword = keyword.trim().to_owned();
         if keyword.is_empty() {
             self.emit(Event::Search {
@@ -261,7 +262,7 @@ impl Worker {
         }
         let result = self
             .api
-            .search_subjects(&keyword, SEARCH_LIMIT, offset, None);
+            .search_subjects(&keyword, &sort, SEARCH_LIMIT, offset, None);
         self.emit_search(generation, offset, result);
     }
 
@@ -712,9 +713,10 @@ fn run(receiver: Receiver<Command>, events: Arc<Mutex<Vec<Event>>>) {
             Command::Logout => worker.logout(),
             Command::Search {
                 keyword,
+                sort,
                 offset,
                 generation,
-            } => worker.search(keyword, offset, generation),
+            } => worker.search(keyword, sort, offset, generation),
             Command::Collections {
                 collection_type,
                 offset,

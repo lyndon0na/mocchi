@@ -95,6 +95,7 @@ Item {
 
             Button {
                 text: "搜索"
+                Accessible.name: "执行搜索"
                 enabled: field.text.trim().length > 0 && !bangumi.busy
                 onClicked: page.doSearch()
             }
@@ -107,6 +108,39 @@ Item {
                     field.forceActiveFocus()
                 }
             }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: theme.gapXs
+
+            Label {
+                text: "排序"
+                color: theme.textMuted
+                font.pixelSize: theme.fontMeta
+                Layout.rightMargin: theme.gapXs
+            }
+
+            Repeater {
+                model: [
+                    { label: "匹配", value: "match" },
+                    { label: "热度", value: "heat" },
+                    { label: "评分", value: "score" },
+                    { label: "排名", value: "rank" }
+                ]
+
+                delegate: Button {
+                    text: modelData.label
+                    Accessible.name: "排序 " + modelData.label
+                    checkable: true
+                    checked: bangumi.searchSort === modelData.value
+                    focusPolicy: Qt.NoFocus
+                    font.pixelSize: theme.fontMeta
+                    onClicked: bangumi.setSearchSort(modelData.value)
+                }
+            }
+
+            Item { Layout.fillWidth: true }
         }
 
         ErrorBanner {

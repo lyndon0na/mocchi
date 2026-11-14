@@ -38,6 +38,7 @@ pub mod qobject {
         #[qproperty(i32, search_total, cxx_name = "searchTotal", READ, NOTIFY = changed)]
         #[qproperty(i32, search_offset, cxx_name = "searchOffset", READ, NOTIFY = changed)]
         #[qproperty(bool, search_has_more, cxx_name = "searchHasMore", READ, NOTIFY = changed)]
+        #[qproperty(QString, search_sort, cxx_name = "searchSort", READ, NOTIFY = changed)]
         #[qproperty(QString, collections_json, cxx_name = "collectionsJson", READ, NOTIFY = changed)]
         #[qproperty(i32, collections_total, cxx_name = "collectionsTotal", READ, NOTIFY = changed)]
         #[qproperty(i32, collections_offset, cxx_name = "collectionsOffset", READ, NOTIFY = changed)]
@@ -70,6 +71,10 @@ pub mod qobject {
 
         #[qinvokable]
         fn search(self: Pin<&mut Self>, keyword: QString, offset: i32);
+
+        #[qinvokable]
+        #[cxx_name = "setSearchSort"]
+        fn set_search_sort(self: Pin<&mut Self>, sort: QString);
 
         #[qinvokable]
         #[cxx_name = "loadCollections"]
@@ -149,6 +154,8 @@ pub struct BangumiRust {
     search_total: i32,
     search_offset: i32,
     search_has_more: bool,
+    search_sort: QString,
+    search_keyword: String,
     collections_json: QString,
     collections_total: i32,
     collections_offset: i32,
@@ -254,6 +261,8 @@ impl Default for BangumiRust {
             search_total: 0,
             search_offset: 0,
             search_has_more: false,
+            search_sort: QString::from("match"),
+            search_keyword: String::new(),
             collections_json: QString::from(collections_json.as_str()),
             collections_total,
             collections_offset: 0,
@@ -477,9 +486,46 @@ impl qobject::Bangumi {
         rust.search_has_more = false;
         rust.error = QString::default();
         rust.status = QString::from("正在搜索…");
+        rust.search_keyword = keyword.clone();
+        let sort = rust.search_sort.to_string();
         rust.enqueue(Command::Search {
             keyword,
+            sort,
             offset,
+            generation,
+        });
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    pub fn set_search_sort(mut self: Pin<&mut Self>, sort: QString) {
+        let sort = sort.to_string();
+        if !matches!(sort.as_str(), "match" | "heat" | "rank" | "score") {
+            return;
+        }
+        let mut rust = self.as_mut().rust_mut();
+        if rust.search_sort == QString::from(sort.as_str()) {
+            return;
+        }
+        rust.search_sort = QString::from(sort.as_str());
+        let keyword = rust.search_keyword.trim().to_owned();
+        if keyword.is_empty() {
+            drop(rust);
+            self.as_mut().notify();
+            return;
+        }
+        rust.search_generation = rust.search_generation.wrapping_add(1);
+        let generation = rust.search_generation;
+        rust.search_items.clear();
+        rust.search_json = QString::from("[]");
+        rust.search_offset = 0;
+        rust.search_has_more = false;
+        rust.error = QString::default();
+        rust.status = QString::from("正在搜索…");
+        rust.enqueue(Command::Search {
+            keyword,
+            sort,
+            offset: 0,
             generation,
         });
         drop(rust);

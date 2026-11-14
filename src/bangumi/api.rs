@@ -113,13 +113,14 @@ impl BangumiClient {
     pub fn search_subjects(
         &self,
         keyword: &str,
+        sort: &str,
         limit: i32,
         offset: i32,
         token: Option<&str>,
     ) -> Result<Page<SubjectSummary>, ApiError> {
         let body = SearchBody {
             keyword,
-            sort: "match",
+            sort,
             filter: SearchFilter {
                 subject_types: vec![2],
                 nsfw: false,
@@ -513,7 +514,7 @@ mod tests {
         });
 
         let page = client(&server)
-            .search_subjects("孤独摇滚", 24, 0, None)
+            .search_subjects("孤独摇滚", "match", 24, 0, None)
             .expect("search");
         mock.assert();
         assert_eq!(page.total, 1);
