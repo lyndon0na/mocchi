@@ -1,0 +1,168 @@
+//! 自动选源：把已排序的 RSS 候选转成播放器可直接尝试的清单。
+//!
+//! 这里只做「过滤、去重、标注 PikPak 是否可用」，不探测网络。BT 候选不是
+//! 在线镜像，播放阶段最多只回退一条，避免把用户晾在多个死种上。
+
+use std::collections::HashSet;
+
+use ani_source::Release;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedSource {
+    pub source: String,
+    pub label: String,
+    pub prefer_pikpak: bool,
+}
+
+pub fn plan(releases_json: &str, limit: usize) -> Vec<PlannedSource> {
+    let releases = serde_json::from_str::<Vec<Release>>(releases_json).unwrap_or_default();
+    from_releases(&releases, limit)
+}
+
+pub fn from_releases(releases: &[Release], limit: usize) -> Vec<PlannedSource> {
+    let mut seen = HashSet::new();
+    releases
+        .iter()
+        .filter_map(|release| {
+            let source = magnet_for_infohash(&release.infohash).or_else(|| {
+                let url = release.torrent_url.trim();
+                (!url.is_empty()).then(|| url.to_owned())
+            })?;
+            if !seen.insert(source.clone()) {
+                return None;
+            }
+            let external = release.subtitle.eq_ignore_ascii_case("EXTERNAL");
+            Some(PlannedSource {
+                prefer_pikpak: source.starts_with("magnet:") && !external,
+                source,
+                label: label(release),
+            })
+        })
+        .take(limit)
+        .collect()
+}
+
+pub fn magnet_for_infohash(infohash: &str) -> Option<String> {
+    let hash = infohash.trim();
+    (hash.len() == 40 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| format!("magnet:?xt=urn:btih:{}", hash.to_ascii_lowercase()))
+}
+
+fn label(release: &Release) -> String {
+    let group = {
+        let group = release.group.trim();
+        if group.is_empty() {
+            "未知字幕组"
+        } else {
+            group
+        }
+    };
+    let mut parts = vec![group.to_owned()];
+    if !release.resolution.trim().is_empty() {
+        parts.push(release.resolution.trim().to_owned());
+    }
+    if let Some(subtitle) = subtitle_label(&release.subtitle) {
+        parts.push(subtitle.to_owned());
+    }
+    if release.is_batch() && !release.episode_key.trim().is_empty() {
+        parts.push(format!("合集 {}", release.episode_key.trim()));
+    }
+    parts.join(" · ")
+}
+
+fn subtitle_label(kind: &str) -> Option<&'static str> {
+    match kind.to_ascii_uppercase().as_str() {
+        "INTERNAL" => Some("内封"),
+        "EMBEDDED" | "HARDSUB" | "BURNED" => Some("内嵌"),
+        "EXTERNAL" => Some("外挂"),
+        "NONE" => Some("无字幕"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn release(infohash: &str, subtitle: &str, torrent_url: &str) -> Release {
+        Release {
+            infohash: infohash.to_owned(),
+            torrent_url: torrent_url.to_owned(),
+            title: "Show".to_owned(),
+            group: "Group".to_owned(),
+            resolution: "1080p".to_owned(),
+            subtitle: subtitle.to_owned(),
+            episode_key: "1".to_owned(),
+            ..Release::default()
+        }
+    }
+
+    #[test]
+    fn magnet_sources_prefer_pikpak_but_external_subtitles_do_not() {
+        let sources = from_releases(
+            &[
+                release("0123456789abcdef0123456789abcdef01234567", "INTERNAL", ""),
+                release("89abcdef0123456789abcdef0123456789abcdef", "EXTERNAL", ""),
+            ],
+            10,
+        );
+        assert!(sources[0].prefer_pikpak);
+        assert!(!sources[1].prefer_pikpak);
+        assert_eq!(sources[0].label, "Group · 1080p · 内封");
+    }
+
+    #[test]
+    fn torrent_url_is_used_when_the_infohash_is_missing() {
+        let sources = from_releases(
+            &[release("", "INTERNAL", "https://example.com/a.torrent")],
+            10,
+        );
+        assert_eq!(sources[0].source, "https://example.com/a.torrent");
+        assert!(!sources[0].prefer_pikpak);
+    }
+
+    #[test]
+    fn duplicates_and_empty_sources_are_dropped() {
+        let sources = from_releases(
+            &[
+                release("0123456789abcdef0123456789abcdef01234567", "INTERNAL", ""),
+                release("0123456789ABCDEF0123456789ABCDEF01234567", "INTERNAL", ""),
+                release("", "INTERNAL", ""),
+            ],
+            10,
+        );
+        assert_eq!(sources.len(), 1);
+    }
+
+    #[test]
+    fn limit_is_applied_after_deduplication() {
+        let sources = from_releases(
+            &[
+                release("0123456789abcdef0123456789abcdef01234567", "INTERNAL", ""),
+                release("89abcdef0123456789abcdef0123456789abcdef", "INTERNAL", ""),
+            ],
+            1,
+        );
+        assert_eq!(sources.len(), 1);
+    }
+
+    #[test]
+    fn parses_the_same_json_the_source_page_uses() {
+        let payload = serde_json::to_string(&vec![json!({
+            "infohash": "0123456789abcdef0123456789abcdef01234567",
+            "torrent_url": "",
+            "title": "Show",
+            "group": "Group",
+            "resolution": "1080p",
+            "languages": ["CHS"],
+            "subtitle": "INTERNAL",
+            "episode_key": "1",
+            "file_size": 600
+        })])
+        .expect("json");
+        let sources = plan(&payload, 6);
+        assert_eq!(sources.len(), 1);
+        assert!(sources[0].source.contains("0123456789abcdef"));
+    }
+}

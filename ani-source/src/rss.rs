@@ -1,11 +1,12 @@
 //! AniBT RSS 解析。字段说明见 <https://wiki.anibt.net/docs/open-api/rss-anime>。
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::SourceError;
 
 /// RSS 里的一条发布。
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Release {
     pub release_id: String,
     pub title: String,

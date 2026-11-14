@@ -10,7 +10,7 @@ use std::thread;
 
 use ani_pikpak::Config;
 
-use super::playback::{self, ResolveFailure, ResolveRequest};
+use super::playback::{self, MagnetCache, ResolveFailure, ResolveRequest};
 use super::session::{PikPakSessionManager, SessionError, SessionView};
 
 /// 会话事件；每条账号命令最终恰好回投一条。
@@ -21,10 +21,19 @@ pub struct Event {
     pub captcha_url: Option<String>,
     pub expired: bool,
     pub notice: Option<String>,
+    pub credentials_saved: bool,
+    pub saved_username: Option<String>,
 }
 
 /// 播放取链事件；`Ready` 里是临时直链，不实现 `Debug`，避免误打日志。
 pub enum PlaybackEvent {
+    /// 自动选源前的 PikPak 缓存探测；`cached` 与请求里的磁力顺序一致。
+    Probe {
+        generation: u64,
+        logged_in: bool,
+        cached: Vec<bool>,
+        error: Option<String>,
+    },
     Stage {
         generation: u64,
         text: String,
@@ -48,8 +57,18 @@ pub enum Command {
         username: String,
         password: String,
         captcha: String,
+        remember: bool,
     },
     Logout,
+    ForgetCredentials,
+    RetryCaptcha {
+        captcha: String,
+    },
+    ProbePlayback {
+        generation: u64,
+        magnets: Vec<String>,
+        episode: Option<u32>,
+    },
     ResolvePlayback {
         generation: u64,
         magnet: String,
@@ -64,6 +83,9 @@ impl Command {
             Self::RestoreSession => "恢复会话",
             Self::Login { .. } => "登录",
             Self::Logout => "退出登录",
+            Self::ForgetCredentials => "忘记密码",
+            Self::RetryCaptcha { .. } => "验证后重试",
+            Self::ProbePlayback { .. } => "探测片源",
             Self::ResolvePlayback { .. } => "播放取链",
             Self::Shutdown => "关闭服务",
         }
@@ -148,6 +170,7 @@ fn run(
         account_events,
         playback_events,
         generation,
+        magnet_cache: MagnetCache::new(),
     };
     eprintln!("[ani-qt] PikPak 后台线程已启动");
     for command in receiver {
@@ -158,8 +181,16 @@ fn run(
                 username,
                 password,
                 captcha,
-            } => worker.login(&username, &password, &captcha),
+                remember,
+            } => worker.login(&username, &password, &captcha, remember),
             Command::Logout => worker.logout(),
+            Command::ForgetCredentials => worker.forget_credentials(),
+            Command::RetryCaptcha { captcha } => worker.retry_captcha(&captcha),
+            Command::ProbePlayback {
+                generation,
+                magnets,
+                episode,
+            } => worker.probe_playback(generation, magnets, episode),
             Command::ResolvePlayback {
                 generation,
                 magnet,
@@ -176,6 +207,7 @@ struct Worker {
     account_events: Arc<Mutex<Vec<Event>>>,
     playback_events: Arc<Mutex<Vec<PlaybackEvent>>>,
     generation: Arc<AtomicU64>,
+    magnet_cache: MagnetCache,
 }
 
 impl Worker {
@@ -192,6 +224,8 @@ impl Worker {
             captcha_url: None,
             expired: false,
             notice,
+            credentials_saved: self.sessions.has_credentials(),
+            saved_username: self.sessions.remembered_username(),
         });
     }
 
@@ -202,6 +236,8 @@ impl Worker {
             captcha_url: error.captcha_url,
             expired: error.expired,
             notice: None,
+            credentials_saved: self.sessions.has_credentials(),
+            saved_username: self.sessions.remembered_username(),
         });
     }
 
@@ -212,6 +248,8 @@ impl Worker {
             captcha_url: None,
             expired: true,
             notice: None,
+            credentials_saved: self.sessions.has_credentials(),
+            saved_username: self.sessions.remembered_username(),
         });
     }
 
@@ -226,6 +264,9 @@ impl Worker {
         match self.sessions.restore(&self.config) {
             Ok(outcome) => {
                 eprintln!("[ani-qt] PikPak 后台：会话恢复完成");
+                if outcome.view.is_some() {
+                    self.magnet_cache.clear();
+                }
                 self.emit_view(outcome.view, outcome.notice);
             }
             Err(error) => {
@@ -235,15 +276,16 @@ impl Worker {
         }
     }
 
-    fn login(&mut self, username: &str, password: &str, captcha: &str) {
+    fn login(&mut self, username: &str, password: &str, captcha: &str, remember: bool) {
         let captcha = (!captcha.trim().is_empty()).then_some(captcha);
         eprintln!("[ani-qt] PikPak 后台：开始登录");
         match self
             .sessions
-            .login(&self.config, username, password, captcha)
+            .login(&self.config, username, password, captcha, remember)
         {
             Ok(view) => {
                 eprintln!("[ani-qt] PikPak 后台：登录完成");
+                self.magnet_cache.clear();
                 self.emit_view(Some(view), None);
             }
             Err(error) => {
@@ -255,12 +297,75 @@ impl Worker {
     fn logout(&mut self) {
         match self.sessions.logout() {
             Ok(()) => {
+                self.magnet_cache.clear();
                 self.emit_view(None, None);
             }
             Err(error) => {
                 self.emit_error(error);
             }
         }
+    }
+
+    fn forget_credentials(&mut self) {
+        match self.sessions.forget_credentials() {
+            Ok(()) => self.emit_view(
+                self.sessions.view(),
+                Some(String::from("已忘记保存的 PikPak 密码")),
+            ),
+            Err(error) => self.emit_error(error),
+        }
+    }
+
+    fn retry_captcha(&mut self, captcha: &str) {
+        eprintln!("[ani-qt] PikPak 后台：使用保存的密码重试验证");
+        match self
+            .sessions
+            .login_with_saved_captcha(&self.config, captcha)
+        {
+            Ok(view) => {
+                self.magnet_cache.clear();
+                self.emit_view(Some(view), None);
+            }
+            Err(error) => self.emit_error(error),
+        }
+    }
+
+    fn probe_playback(&mut self, generation: u64, magnets: Vec<String>, episode: Option<u32>) {
+        if request_cancelled(self.generation.load(Ordering::Acquire), generation) {
+            return;
+        }
+        let Some(client) = self.sessions.client() else {
+            self.emit_playback(PlaybackEvent::Probe {
+                generation,
+                logged_in: false,
+                cached: Vec::new(),
+                error: None,
+            });
+            return;
+        };
+
+        let mut cached = Vec::new();
+        let mut error = None;
+        for magnet in magnets.iter().take(2) {
+            match playback::cached_for_episode(client, &mut self.magnet_cache, magnet, episode) {
+                Ok(value) => cached.push(value),
+                Err(failure) => {
+                    cached.push(false);
+                    error = Some(failure.to_string());
+                    break;
+                }
+            }
+        }
+        self.sync_tokens();
+        if request_cancelled(self.generation.load(Ordering::Acquire), generation) {
+            return;
+        }
+        self.emit_playback(PlaybackEvent::Probe {
+            generation,
+            logged_in: true,
+            cached,
+            error,
+        });
     }
 
     fn resolve_playback(&mut self, generation: u64, magnet: String, episode: Option<u32>) {
@@ -280,72 +385,101 @@ impl Worker {
         let request = ResolveRequest { magnet, episode };
         let events = Arc::clone(&self.playback_events);
         let current = Arc::clone(&self.generation);
-        let result = {
-            let Some(client) = self.sessions.client() else {
-                return;
-            };
-            playback::resolve(
-                client,
-                &request,
-                |text| {
-                    eprintln!("[ani-qt] PikPak 取链：{text}");
-                    if let Ok(mut queue) = events.lock() {
-                        queue.push(PlaybackEvent::Stage {
-                            generation,
-                            text: text.to_owned(),
-                        });
-                    }
-                },
-                || {
-                    let latest = current.load(Ordering::Acquire);
-                    let cancelled = request_cancelled(latest, generation);
-                    if cancelled {
-                        eprintln!(
-                            "[ani-qt] PikPak 后台：取链已被取消（请求 {generation}，当前 {latest}）"
-                        );
-                    }
-                    cancelled
-                },
-            )
-        };
-        self.sync_tokens();
-
-        if generation != self.generation.load(Ordering::Acquire) {
-            return;
-        }
-        match result {
-            Ok(resolved) => {
-                eprintln!("[ani-qt] PikPak 取链完成：{}", resolved.label);
-                self.emit_playback(PlaybackEvent::Ready {
-                    generation,
-                    url: resolved.url,
-                    label: resolved.label,
-                    file_name: resolved.file_name,
-                });
-            }
-            Err(ResolveFailure::Cancelled) => {}
-            Err(ResolveFailure::Unavailable(reason)) => {
-                eprintln!("[ani-qt] PikPak 回退 BT：{reason}");
-                self.emit_playback(PlaybackEvent::Fallback {
-                    generation,
-                    reason: Some(reason),
-                });
-            }
-            Err(ResolveFailure::Failed { message, auth }) => {
-                eprintln!("[ani-qt] PikPak 回退 BT：{message}");
-                if auth {
-                    let _ = self.sessions.expire();
-                    self.emit_expired("PikPak 登录已过期，请重新登录");
-                }
-                let reason = if auth {
-                    "PikPak 登录已过期，已回退 BT".to_owned()
-                } else {
-                    format!("{message}，已回退 BT")
+        let mut allow_recover = true;
+        loop {
+            let result = {
+                let Some(client) = self.sessions.client() else {
+                    return;
                 };
-                self.emit_playback(PlaybackEvent::Fallback {
-                    generation,
-                    reason: Some(reason),
-                });
+                playback::resolve(
+                    client,
+                    &mut self.magnet_cache,
+                    &request,
+                    |text| {
+                        eprintln!("[ani-qt] PikPak 取链：{text}");
+                        if let Ok(mut queue) = events.lock() {
+                            queue.push(PlaybackEvent::Stage {
+                                generation,
+                                text: text.to_owned(),
+                            });
+                        }
+                    },
+                    || {
+                        let latest = current.load(Ordering::Acquire);
+                        let cancelled = request_cancelled(latest, generation);
+                        if cancelled {
+                            eprintln!(
+                                "[ani-qt] PikPak 后台：取链已被取消（请求 {generation}，当前 {latest}）"
+                            );
+                        }
+                        cancelled
+                    },
+                )
+            };
+            self.sync_tokens();
+
+            if generation != self.generation.load(Ordering::Acquire) {
+                return;
+            }
+            match result {
+                Ok(resolved) => {
+                    eprintln!("[ani-qt] PikPak 取链完成：{}", resolved.label);
+                    self.emit_playback(PlaybackEvent::Ready {
+                        generation,
+                        url: resolved.url,
+                        label: resolved.label,
+                        file_name: resolved.file_name,
+                    });
+                    return;
+                }
+                Err(ResolveFailure::Cancelled) => return,
+                Err(ResolveFailure::Unavailable(reason)) => {
+                    eprintln!("[ani-qt] PikPak 回退 BT：{reason}");
+                    self.emit_playback(PlaybackEvent::Fallback {
+                        generation,
+                        reason: Some(reason),
+                    });
+                    return;
+                }
+                Err(ResolveFailure::Failed { message, auth }) => {
+                    eprintln!("[ani-qt] PikPak 回退 BT：{message}");
+                    if auth && allow_recover {
+                        allow_recover = false;
+                        eprintln!("[ani-qt] PikPak 后台：尝试用保存的密码自动重登");
+                        match self.sessions.recover(&self.config) {
+                            Ok(view) => {
+                                self.emit_view(
+                                    Some(view),
+                                    Some(String::from("PikPak 登录已过期，已自动重新登录")),
+                                );
+                                continue;
+                            }
+                            Err(error) => {
+                                let _ = self.sessions.expire();
+                                self.emit_error(error);
+                                self.emit_playback(PlaybackEvent::Fallback {
+                                    generation,
+                                    reason: Some(String::from("PikPak 登录已过期，已回退 BT")),
+                                });
+                                return;
+                            }
+                        }
+                    }
+                    if auth {
+                        let _ = self.sessions.expire();
+                        self.emit_expired("PikPak 登录已过期，请重新登录");
+                    }
+                    let reason = if auth {
+                        "PikPak 登录已过期，已回退 BT".to_owned()
+                    } else {
+                        format!("{message}，已回退 BT")
+                    };
+                    self.emit_playback(PlaybackEvent::Fallback {
+                        generation,
+                        reason: Some(reason),
+                    });
+                    return;
+                }
             }
         }
     }

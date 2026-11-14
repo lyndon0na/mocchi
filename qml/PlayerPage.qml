@@ -17,6 +17,28 @@ Item {
 
     property string currentVideo: ""
     property bool chromeVisible: true
+    property string lastSourcesJson: ""
+    property var sources: []
+
+    function refreshSources() {
+        var text = backend.sourcesJson || "[]"
+        if (text === lastSourcesJson)
+            return
+        lastSourcesJson = text
+        try {
+            var value = JSON.parse(text)
+            sources = Array.isArray(value) ? value : []
+        } catch (error) {
+            sources = []
+        }
+    }
+
+    Connections {
+        target: page.backend
+        function onChanged() { page.refreshSources() }
+    }
+
+    Component.onCompleted: refreshSources()
 
     readonly property bool chromePinned: !backend.hasVideo
         || backend.paused
@@ -25,6 +47,7 @@ Item {
         || volumeSlider.pressed
         || topBar.hovered
         || bottomBar.hovered
+        || sourceMenu.opened
         || moreMenu.opened
         || speedMenu.opened
 
@@ -578,6 +601,14 @@ Item {
             }
 
             ChromeToolButton {
+                id: sourceButton
+                visible: page.sources.length > 1
+                icon.name: "view-refresh"
+                Accessible.name: "切换片源"
+                onClicked: sourceMenu.open()
+            }
+
+            ChromeToolButton {
                 id: moreButton
                 icon.name: "application-menu"
                 onClicked: moreMenu.opened ? moreMenu.close() : moreMenu.open()
@@ -731,6 +762,36 @@ Item {
         property: "value"
         value: page.backend.volume
         when: !volumeSlider.pressed
+    }
+
+    Menu {
+        id: sourceMenu
+        parent: page
+
+        onAboutToShow: {
+            var anchor = sourceButton.mapToItem(page, 0, 0)
+            x = Math.min(page.width - width - 8, anchor.x + sourceButton.width - width)
+            y = anchor.y + sourceButton.height
+        }
+
+        MenuItem {
+            text: "换下一个源"
+            enabled: page.backend.canTryNextSource
+            onTriggered: page.backend.playNextSource()
+        }
+
+        MenuSeparator {}
+
+        Repeater {
+            model: page.sources
+
+            delegate: MenuItem {
+                required property var modelData
+
+                text: (modelData.active ? "✓ " : "") + modelData.label
+                onTriggered: page.backend.playSource(modelData.index)
+            }
+        }
     }
 
     Menu {

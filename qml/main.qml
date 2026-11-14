@@ -209,6 +209,15 @@ ApplicationWindow {
         theme: theme
     }
 
+    Connections {
+        target: pikpak
+        function onChanged() {
+            if ((pikpak.captchaUrl.length > 0 || pikpak.status === "需要人机验证")
+                    && !pikpakLoginDialog.visible)
+                pikpakLoginDialog.open()
+        }
+    }
+
     Timer {
         interval: 80
         repeat: true

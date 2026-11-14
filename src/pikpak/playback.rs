@@ -3,8 +3,10 @@
 //! 这里不碰界面，也不打印直链。调用方拿到 [`Resolved`] 后应立即交给播放器；
 //! 任何一步失败都返回可展示的原因，由播放器决定回退 BT。
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use ani_pikpak::{
     sanitize_drive_name, Error, FileInfo, InstantSave, MagnetFile, MagnetListing, PikPakClient,
@@ -13,6 +15,9 @@ use regex::Regex;
 
 /// 秒传文件统一放在 PikPak 根目录下的这个文件夹里。
 pub const TEMP_FOLDER: &str = "tmp";
+
+const LISTING_TTL: Duration = Duration::from_secs(10 * 60);
+const LISTING_CACHE_LIMIT: usize = 32;
 
 const VIDEO_EXTS: &[&str] = &[
     "mkv", "mp4", "webm", "avi", "mov", "ts", "m2ts", "m4v", "flv", "wmv",
@@ -29,6 +34,38 @@ pub struct Resolved {
     pub url: String,
     pub label: String,
     pub file_name: String,
+}
+
+/// 磁力解析结果缓存：自动选源先探测前两条，真正播放时复用同一份文件清单。
+#[derive(Default)]
+pub struct MagnetCache {
+    entries: HashMap<String, (Instant, MagnetListing)>,
+}
+
+impl MagnetCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 切换账号后旧缓存里的「已缓存」判断不再可信。
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    fn listing(&mut self, client: &PikPakClient, magnet: &str) -> Result<MagnetListing, Error> {
+        if let Some((at, listing)) = self.entries.get(magnet) {
+            if at.elapsed() < LISTING_TTL {
+                return Ok(listing.clone());
+            }
+        }
+        let listing = client.list_magnet_resources(magnet)?;
+        if self.entries.len() >= LISTING_CACHE_LIMIT {
+            self.entries.clear();
+        }
+        self.entries
+            .insert(magnet.to_owned(), (Instant::now(), listing.clone()));
+        Ok(listing)
+    }
 }
 
 #[derive(Debug)]
@@ -66,6 +103,7 @@ impl ResolveFailure {
 /// 用户换片后不再继续下载 / 秒传。
 pub fn resolve(
     client: &PikPakClient,
+    cache: &mut MagnetCache,
     request: &ResolveRequest,
     mut stage: impl FnMut(&str),
     mut cancelled: impl FnMut() -> bool,
@@ -78,8 +116,8 @@ pub fn resolve(
 
     stage("正在解析磁力文件…");
     check_cancelled(&mut cancelled)?;
-    let listing = client
-        .list_magnet_resources(&request.magnet)
+    let listing = cache
+        .listing(client, &request.magnet)
         .map_err(ResolveFailure::from_error)?;
     let file = select_video(&listing, request.episode).map_err(ResolveFailure::Unavailable)?;
 
@@ -144,6 +182,31 @@ pub fn resolve(
         label: option.label,
         file_name,
     })
+}
+
+/// 探测某个磁力是否已有「当前集」的缓存文件，供自动选源在开播前比较。
+pub fn cached_for_episode(
+    client: &PikPakClient,
+    cache: &mut MagnetCache,
+    magnet: &str,
+    episode: Option<u32>,
+) -> Result<bool, Error> {
+    let listing = cache.listing(client, magnet)?;
+    Ok(listing_has_cached_episode(&listing, episode))
+}
+
+fn listing_has_cached_episode(listing: &MagnetListing, episode: Option<u32>) -> bool {
+    if let Some(episode) = episode {
+        let matching = listing
+            .files
+            .iter()
+            .filter(|file| is_video(&file.name) && file.size > 0 && !ignored_video(file))
+            .filter(|file| episode_number(file) == Some(episode))
+            .collect::<Vec<_>>();
+        // 合集里其它集有缓存不算命中；否则自动选源会误以为当前集能秒开。
+        return matching.iter().any(|file| file.available());
+    }
+    select_video(listing, episode).is_ok_and(|file| file.available())
 }
 
 fn check_cancelled(cancelled: &mut impl FnMut() -> bool) -> Result<(), ResolveFailure> {
@@ -357,6 +420,22 @@ mod tests {
     }
 
     #[test]
+    fn cached_probe_is_scoped_to_the_requested_episode() {
+        let listing = listing(vec![
+            file("Show - 01.mkv", 500, Some("cached-1")),
+            file("Show - 02.mkv", 600, None),
+        ]);
+        assert!(listing_has_cached_episode(&listing, Some(1)));
+        assert!(!listing_has_cached_episode(&listing, Some(2)));
+    }
+
+    #[test]
+    fn cached_probe_ignores_other_episodes_when_the_current_one_is_missing() {
+        let listing = listing(vec![file("Show - 01.mkv", 500, Some("cached-1"))]);
+        assert!(!listing_has_cached_episode(&listing, Some(2)));
+    }
+
+    #[test]
     fn no_video_reports_a_readable_error() {
         let listing = listing(vec![file("readme.txt", 10, None)]);
         assert_eq!(
@@ -454,8 +533,10 @@ mod tests {
             }));
         });
 
+        let client = mock_client(&server);
         let resolved = resolve(
-            &mock_client(&server),
+            &client,
+            &mut MagnetCache::new(),
             &ResolveRequest {
                 magnet: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_owned(),
                 episode: Some(2),
@@ -516,8 +597,10 @@ mod tests {
             }));
         });
 
+        let client = mock_client(&server);
         let resolved = resolve(
-            &mock_client(&server),
+            &client,
+            &mut MagnetCache::new(),
             &ResolveRequest {
                 magnet: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_owned(),
                 episode: Some(2),
@@ -559,8 +642,10 @@ mod tests {
             then.status(200);
         });
 
+        let client = mock_client(&server);
         let failure = resolve(
-            &mock_client(&server),
+            &client,
+            &mut MagnetCache::new(),
             &ResolveRequest {
                 magnet: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_owned(),
                 episode: Some(2),
@@ -574,5 +659,49 @@ mod tests {
             ResolveFailure::Unavailable(reason) if reason.contains("没有缓存")
         ));
         assert_eq!(save.calls(), 0);
+    }
+
+    #[test]
+    fn cached_probe_reuses_the_magnet_listing() {
+        let server = MockServer::start();
+        captcha_mock(&server);
+        let resources = server.mock(|when, then| {
+            when.method(POST).path("/drive/v1/resource/list");
+            then.status(200).json_body(json!({
+                "list": { "resources": [
+                    { "name": "Show - 02.mkv", "size": 200, "meta": { "hash": "h2" } }
+                ]}
+            }));
+        });
+        let client = mock_client(&server);
+        let mut cache = MagnetCache::new();
+        let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+
+        assert!(cached_for_episode(&client, &mut cache, magnet, Some(2)).expect("probe"));
+        assert!(cached_for_episode(&client, &mut cache, magnet, Some(2)).expect("probe"));
+        assert_eq!(resources.calls(), 1);
+    }
+
+    #[test]
+    fn cached_probe_reports_an_uncached_episode_as_false() {
+        let server = MockServer::start();
+        captcha_mock(&server);
+        server.mock(|when, then| {
+            when.method(POST).path("/drive/v1/resource/list");
+            then.status(200).json_body(json!({
+                "list": { "resources": [
+                    { "name": "Show - 02.mkv", "size": 200 }
+                ]}
+            }));
+        });
+        let client = mock_client(&server);
+        let mut cache = MagnetCache::new();
+        assert!(!cached_for_episode(
+            &client,
+            &mut cache,
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+            Some(2)
+        )
+        .expect("probe"));
     }
 }

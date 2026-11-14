@@ -11,6 +11,7 @@ mod secret;
 mod session;
 mod settings;
 mod source_bridge;
+mod source_plan;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 

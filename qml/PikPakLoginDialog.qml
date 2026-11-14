@@ -8,6 +8,13 @@ Dialog {
     property var pikpak
     property var theme
     property bool lastLoggedIn: false
+    readonly property bool needsCaptcha: pikpak
+        && (pikpak.captchaUrl.length > 0 || pikpak.status === "需要人机验证")
+    readonly property bool useSavedPassword: pikpak
+        && passwordField.text.length === 0
+        && pikpak.credentialsSaved
+        && needsCaptcha
+        && usernameField.text.trim() === pikpak.savedUsername
 
     title: "登录 PikPak"
     modal: true
@@ -16,7 +23,11 @@ Dialog {
     standardButtons: Dialog.NoButton
 
     function submit() {
-        pikpak.login(usernameField.text, passwordField.text, captchaField.text)
+        if (useSavedPassword)
+            pikpak.retryCaptcha(captchaField.text)
+        else
+            pikpak.login(usernameField.text, passwordField.text, captchaField.text,
+                         rememberBox.checked)
     }
 
     background: Rectangle {
@@ -63,7 +74,9 @@ Dialog {
         TextField {
             id: passwordField
             Layout.fillWidth: true
-            placeholderText: "PikPak 密码"
+            placeholderText: dialog.pikpak.credentialsSaved
+                ? "留空则使用已保存的密码"
+                : "PikPak 密码"
             echoMode: TextInput.Password
             selectByMouse: true
             onAccepted: dialog.submit()
@@ -152,9 +165,18 @@ Dialog {
             wrapMode: Text.Wrap
         }
 
+        CheckBox {
+            id: rememberBox
+            Layout.fillWidth: true
+            text: "记住密码，过期后自动重新登录"
+            checked: true
+            enabled: !dialog.pikpak.busy
+        }
+
         Label {
             Layout.fillWidth: true
-            text: "令牌只保存在系统钥匙串；密码不会写入磁盘。"
+            text: "勾选后，账号和密码只保存在系统钥匙串，用于令牌失效时自动重新登录；"
+                + "遇到人机验证仍需要你确认。"
             color: dialog.theme.textMuted
             font.pixelSize: dialog.theme.fontMeta
             wrapMode: Text.Wrap
@@ -174,7 +196,7 @@ Dialog {
             Button {
                 text: dialog.pikpak.captchaUrl.length > 0 ? "验证后重试" : "登录"
                 enabled: usernameField.text.trim().length > 0
-                    && passwordField.text.length > 0
+                    && (passwordField.text.length > 0 || dialog.useSavedPassword)
                     && !dialog.pikpak.busy
                 onClicked: dialog.submit()
             }
@@ -198,6 +220,8 @@ Dialog {
         passwordField.text = ""
         if (usernameField.text.length === 0 && pikpak.loggedIn)
             usernameField.text = pikpak.username
+        if (usernameField.text.length === 0 && pikpak.savedUsername.length > 0)
+            usernameField.text = pikpak.savedUsername
         usernameField.forceActiveFocus()
     }
 

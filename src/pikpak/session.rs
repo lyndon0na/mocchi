@@ -18,7 +18,9 @@ use crate::secret::{KeyringStore, SecretStore};
 use ani_pikpak::{Config, Error, PikPakClient, TokenPair};
 
 const SESSION_VERSION: u32 = 1;
+const CREDENTIALS_VERSION: u32 = 1;
 const KEYRING_USER: &str = "pikpak.session";
+const CREDENTIALS_KEYRING_USER: &str = "pikpak.credentials";
 const REFRESH_MARGIN_SECS: i64 = 300;
 const DEVICE_ID_ENV: &str = "ANI_PIKPAK_DEVICE_ID";
 const DEVICE_FILE_ENV: &str = "ANI_PIKPAK_DEVICE_FILE";
@@ -84,6 +86,25 @@ pub struct StoredSession {
     pub refresh_token: String,
     /// Unix 秒；0 表示未知。
     pub expires_at: i64,
+}
+
+/// 用户显式选择「记住密码」后才写入钥匙串；从不落明文文件。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredCredentials {
+    pub version: u32,
+    pub username: String,
+    pub password: String,
+}
+
+impl fmt::Debug for StoredCredentials {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("StoredCredentials")
+            .field("version", &self.version)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .finish()
+    }
 }
 
 impl StoredSession {
@@ -179,38 +200,69 @@ impl Default for DeviceIdStore {
 
 pub struct PikPakSessionManager {
     store: Box<dyn SecretStore>,
+    credentials_store: Box<dyn SecretStore>,
     device: DeviceIdStore,
     session: Option<StoredSession>,
     client: Option<PikPakClient>,
+    remembered: Option<StoredCredentials>,
+    auto_login_attempted: bool,
+    recovery_attempted: bool,
 }
 
 impl PikPakSessionManager {
     pub fn with_keyring() -> Self {
         Self {
             store: Box::new(KeyringStore::new(KEYRING_USER)),
+            credentials_store: Box::new(KeyringStore::new(CREDENTIALS_KEYRING_USER)),
             device: DeviceIdStore::new(),
             session: None,
             client: None,
+            remembered: None,
+            auto_login_attempted: false,
+            recovery_attempted: false,
         }
     }
 
     #[cfg(test)]
     pub fn with_store(store: Box<dyn SecretStore>, device: DeviceIdStore) -> Self {
+        Self::with_stores(
+            store,
+            Box::new(crate::secret::MemoryStore::default()),
+            device,
+        )
+    }
+
+    #[cfg(test)]
+    pub fn with_stores(
+        store: Box<dyn SecretStore>,
+        credentials_store: Box<dyn SecretStore>,
+        device: DeviceIdStore,
+    ) -> Self {
         Self {
             store,
+            credentials_store,
             device,
             session: None,
             client: None,
+            remembered: None,
+            auto_login_attempted: false,
+            recovery_attempted: false,
         }
     }
 
     pub fn restore(&mut self, config: &Config) -> Result<RestoreOutcome, SessionError> {
+        if self.remembered.is_none() {
+            match self.load_credentials() {
+                Ok(credentials) => self.remembered = credentials,
+                Err(_) => {
+                    let _ = self.credentials_store.clear();
+                    self.remembered = None;
+                }
+            }
+        }
         let Some(secret) = self.store.load()? else {
             self.clear_local();
-            return Ok(RestoreOutcome {
-                view: None,
-                notice: None,
-            });
+            return self.restore_with_credentials(config);
         };
         let mut session = serde_json::from_str::<StoredSession>(&secret)
             .map_err(|_| SessionError::new("已保存的 PikPak 登录信息无法解析，请重新登录"))?;
@@ -237,7 +289,7 @@ impl PikPakSessionManager {
                 Err(Error::Auth { .. }) => {
                     let _ = self.store.clear();
                     self.clear_local();
-                    return Err(SessionError::expired("PikPak 登录已过期，请重新登录"));
+                    return self.auto_login(config, "PikPak 登录已过期，已自动重新登录");
                 }
                 Err(error) => {
                     notice = Some(if error.is_captcha() {
@@ -263,6 +315,99 @@ impl PikPakSessionManager {
         })
     }
 
+    /// 没有有效会话时，如果用户保存过账号密码，就尝试一次自动登录。
+    fn restore_with_credentials(
+        &mut self,
+        config: &Config,
+    ) -> Result<RestoreOutcome, SessionError> {
+        if self.remembered.is_none() {
+            self.remembered = self.load_credentials()?;
+        }
+        if self.remembered.is_none() {
+            return Ok(RestoreOutcome {
+                view: None,
+                notice: None,
+            });
+        }
+        self.auto_login(config, "已自动登录 PikPak")
+    }
+
+    /// 每次进程启动最多自动登录一次，避免密码错误或验证码时反复请求。
+    fn auto_login(
+        &mut self,
+        config: &Config,
+        notice: &str,
+    ) -> Result<RestoreOutcome, SessionError> {
+        if self.auto_login_attempted {
+            return Err(SessionError::expired("PikPak 登录已过期，请重新登录"));
+        }
+        self.auto_login_attempted = true;
+        let view = self.login_with_remembered(config)?;
+        Ok(RestoreOutcome {
+            view: Some(view),
+            notice: Some(notice.to_owned()),
+        })
+    }
+
+    /// 播放取链时令牌被拒：再试一次保存的密码；成功后调用方可以重试取链。
+    pub fn recover(&mut self, config: &Config) -> Result<SessionView, SessionError> {
+        if self.recovery_attempted {
+            return Err(SessionError::expired("PikPak 登录已过期，请重新登录"));
+        }
+        self.recovery_attempted = true;
+        self.login_with_remembered(config)
+    }
+
+    fn login_with_remembered(&mut self, config: &Config) -> Result<SessionView, SessionError> {
+        if self.remembered.is_none() {
+            self.remembered = self.load_credentials()?;
+        }
+        let Some(credentials) = self.remembered.clone() else {
+            return Err(SessionError::expired("PikPak 登录已过期，请重新登录"));
+        };
+        if credentials.version != CREDENTIALS_VERSION {
+            let _ = self.credentials_store.clear();
+            self.remembered = None;
+            return Err(SessionError::new(
+                "已保存的 PikPak 账号密码版本过旧，请重新登录",
+            ));
+        }
+
+        let device_id = self.device.get_or_create()?;
+        let client = PikPakClient::sign_in(
+            config.clone(),
+            &device_id,
+            &credentials.username,
+            &credentials.password,
+            None,
+        )
+        .map_err(|error| match error {
+            Error::Captcha { url, .. } => {
+                SessionError::captcha("PikPak 自动登录需要先完成人机验证", url)
+            }
+            other => SessionError::new(format!("PikPak 自动重新登录失败：{other}")),
+        })?;
+
+        let tokens = client.tokens();
+        let session = StoredSession {
+            version: SESSION_VERSION,
+            user_id: client.user_id().to_owned(),
+            username: credentials.username.clone(),
+            device_id,
+            access_token: tokens.access_token,
+            refresh_token: tokens.refresh_token,
+            expires_at: tokens.expires_at,
+        };
+        self.persist(&session)?;
+        let view = SessionView {
+            username: session.username.clone(),
+            user_id: session.user_id.clone(),
+        };
+        self.session = Some(session);
+        self.client = Some(client);
+        Ok(view)
+    }
+
     /// 用户名 + 密码登录。`manual_captcha` 是用户在官方验证页完成后粘贴的令牌。
     pub fn login(
         &mut self,
@@ -270,6 +415,7 @@ impl PikPakSessionManager {
         username: &str,
         password: &str,
         manual_captcha: Option<&str>,
+        remember: bool,
     ) -> Result<SessionView, SessionError> {
         let username = username.trim();
         if username.is_empty() {
@@ -302,7 +448,21 @@ impl PikPakSessionManager {
             refresh_token: tokens.refresh_token,
             expires_at: tokens.expires_at,
         };
+        if remember {
+            let credentials = StoredCredentials {
+                version: CREDENTIALS_VERSION,
+                username: username.to_owned(),
+                password: password.to_owned(),
+            };
+            self.persist_credentials(&credentials)?;
+            self.remembered = Some(credentials);
+        } else {
+            self.clear_credentials()?;
+            self.remembered = None;
+        }
         self.persist(&session)?;
+        self.auto_login_attempted = false;
+        self.recovery_attempted = false;
         let view = SessionView {
             username: session.username.clone(),
             user_id: session.user_id.clone(),
@@ -314,8 +474,49 @@ impl PikPakSessionManager {
 
     pub fn logout(&mut self) -> Result<(), SessionError> {
         let result = self.store.clear().map_err(SessionError::new);
+        let credentials = self.clear_credentials();
         self.clear_local();
-        result
+        self.remembered = None;
+        self.auto_login_attempted = false;
+        result?;
+        credentials
+    }
+
+    /// 自动登录遇到人机验证后，用保存的密码 + 新验证令牌重试。
+    pub fn login_with_saved_captcha(
+        &mut self,
+        config: &Config,
+        captcha: &str,
+    ) -> Result<SessionView, SessionError> {
+        let Some(credentials) = self.remembered.clone() else {
+            return Err(SessionError::new(
+                "没有保存的 PikPak 密码，请重新输入账号和密码",
+            ));
+        };
+        self.login(
+            config,
+            &credentials.username,
+            &credentials.password,
+            Some(captcha),
+            true,
+        )
+    }
+
+    /// 用户显式选择「记住密码」后才有值；密码本身不暴露给界面。
+    pub fn remembered_username(&self) -> Option<String> {
+        self.remembered
+            .as_ref()
+            .map(|credentials| credentials.username.clone())
+    }
+
+    pub fn has_credentials(&self) -> bool {
+        self.remembered.is_some()
+    }
+
+    pub fn forget_credentials(&mut self) -> Result<(), SessionError> {
+        self.clear_credentials()?;
+        self.remembered = None;
+        Ok(())
     }
 
     pub fn view(&self) -> Option<SessionView> {
@@ -361,15 +562,43 @@ impl PikPakSessionManager {
         Ok(changed)
     }
 
-    /// 清除本地会话与钥匙串；播放请求确认令牌失效后调用。
+    /// 清除会话但保留「记住密码」；播放请求确认令牌失效后调用。
     pub fn expire(&mut self) -> Result<(), SessionError> {
-        self.logout()
+        let result = self.store.clear().map_err(SessionError::new);
+        self.clear_local();
+        result
     }
 
     fn persist(&self, session: &StoredSession) -> Result<(), SessionError> {
         let secret = serde_json::to_string(session)
             .map_err(|error| SessionError::new(format!("保存 PikPak 登录信息失败：{error}")))?;
         self.store.save(&secret).map_err(SessionError::new)
+    }
+
+    fn persist_credentials(&self, credentials: &StoredCredentials) -> Result<(), SessionError> {
+        let secret = serde_json::to_string(credentials)
+            .map_err(|error| SessionError::new(format!("保存 PikPak 账号密码失败：{error}")))?;
+        self.credentials_store
+            .save(&secret)
+            .map_err(SessionError::new)
+    }
+
+    fn load_credentials(&self) -> Result<Option<StoredCredentials>, SessionError> {
+        let Some(secret) = self.credentials_store.load()? else {
+            return Ok(None);
+        };
+        let credentials = serde_json::from_str::<StoredCredentials>(&secret)
+            .map_err(|_| SessionError::new("已保存的 PikPak 账号密码无法解析，请重新登录"))?;
+        if credentials.version != CREDENTIALS_VERSION {
+            return Err(SessionError::new(
+                "已保存的 PikPak 账号密码版本过旧，请重新登录",
+            ));
+        }
+        Ok(Some(credentials))
+    }
+
+    fn clear_credentials(&self) -> Result<(), SessionError> {
+        self.credentials_store.clear().map_err(SessionError::new)
     }
 
     fn clear_local(&mut self) {
@@ -467,6 +696,35 @@ mod tests {
         PikPakSessionManager::with_store(Box::new(store), DeviceIdStore::at(path))
     }
 
+    fn manager_with_credentials(
+        store: MemoryStore,
+        credentials: MemoryStore,
+        path: PathBuf,
+    ) -> PikPakSessionManager {
+        PikPakSessionManager::with_stores(
+            Box::new(store),
+            Box::new(credentials),
+            DeviceIdStore::at(path),
+        )
+    }
+
+    fn signin_mock(server: &MockServer) {
+        server.mock(|when, then| {
+            when.method(POST).path("/v1/shield/captcha/init");
+            then.status(200)
+                .json_body(json!({"captcha_token": "cap", "expires_in": 3600}));
+        });
+        server.mock(|when, then| {
+            when.method(POST).path("/v1/auth/signin");
+            then.status(200).json_body(json!({
+                "access_token": "fresh-access",
+                "refresh_token": "fresh-refresh",
+                "expires_in": 3600,
+                "sub": "user-1"
+            }));
+        });
+    }
+
     #[test]
     fn device_id_is_persisted_with_owner_only_permissions() {
         let dir = TempDir::new().expect("tempdir");
@@ -516,7 +774,7 @@ mod tests {
         let store = MemoryStore::default();
         let mut sessions = manager(store.clone(), dir.path().join("device-id"));
         let view = sessions
-            .login(&config(&server), " user@example.com ", "pass", None)
+            .login(&config(&server), " user@example.com ", "pass", None, false)
             .expect("login");
 
         assert_eq!(view.username, "user@example.com");
@@ -545,7 +803,7 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let mut sessions = manager(MemoryStore::default(), dir.path().join("device-id"));
         let error = sessions
-            .login(&config(&server), "user@example.com", "pass", None)
+            .login(&config(&server), "user@example.com", "pass", None, false)
             .expect_err("captcha");
         assert_eq!(
             error.captcha_url.as_deref(),
@@ -657,11 +915,288 @@ mod tests {
     }
 
     #[test]
+    fn remember_password_saves_credentials_in_the_separate_store() {
+        let server = MockServer::start();
+        signin_mock(&server);
+        let dir = TempDir::new().expect("tempdir");
+        let session_store = MemoryStore::default();
+        let credentials = MemoryStore::default();
+        let mut sessions = manager_with_credentials(
+            session_store.clone(),
+            credentials.clone(),
+            dir.path().join("device-id"),
+        );
+
+        sessions
+            .login(&config(&server), "user@example.com", "pass-1", None, true)
+            .expect("login");
+        let saved: StoredCredentials =
+            serde_json::from_str(credentials.value().as_deref().expect("credentials"))
+                .expect("json");
+        assert_eq!(saved.username, "user@example.com");
+        assert_eq!(saved.password, "pass-1");
+        assert!(sessions.has_credentials());
+        assert_eq!(
+            sessions.remembered_username().as_deref(),
+            Some("user@example.com")
+        );
+    }
+
+    #[test]
+    fn login_without_remember_clears_old_credentials() {
+        let server = MockServer::start();
+        signin_mock(&server);
+        let dir = TempDir::new().expect("tempdir");
+        let session_store = MemoryStore::default();
+        let credentials = MemoryStore::with_secret(
+            &serde_json::to_string(&StoredCredentials {
+                version: CREDENTIALS_VERSION,
+                username: "old@example.com".to_owned(),
+                password: "old-pass".to_owned(),
+            })
+            .expect("json"),
+        );
+        let mut sessions = manager_with_credentials(
+            session_store,
+            credentials.clone(),
+            dir.path().join("device-id"),
+        );
+
+        sessions
+            .login(&config(&server), "user@example.com", "pass-2", None, false)
+            .expect("login");
+        assert!(credentials.value().is_none());
+        assert!(!sessions.has_credentials());
+    }
+
+    #[test]
+    fn expired_session_auto_relogins_with_saved_credentials() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(POST).path("/v1/auth/token");
+            then.status(400).json_body(json!({
+                "error": "invalid_grant",
+                "error_code": 4001,
+                "error_description": "expired"
+            }));
+        });
+        signin_mock(&server);
+        let dir = TempDir::new().expect("tempdir");
+        let session_store = MemoryStore::with_secret(
+            &serde_json::to_string(&expired_session("0123456789abcdef0123456789abcdef"))
+                .expect("json"),
+        );
+        let credentials = MemoryStore::with_secret(
+            &serde_json::to_string(&StoredCredentials {
+                version: CREDENTIALS_VERSION,
+                username: "user@example.com".to_owned(),
+                password: "pass".to_owned(),
+            })
+            .expect("json"),
+        );
+        let mut sessions = manager_with_credentials(
+            session_store.clone(),
+            credentials.clone(),
+            dir.path().join("device-id"),
+        );
+
+        let outcome = sessions.restore(&config(&server)).expect("auto relogin");
+        assert!(outcome.view.is_some());
+        assert!(outcome
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("自动")));
+        let saved: StoredSession =
+            serde_json::from_str(session_store.value().as_deref().expect("session")).expect("json");
+        assert_eq!(saved.access_token, "fresh-access");
+        assert!(credentials.value().is_some(), "自动重登不应清除密码");
+    }
+
+    #[test]
+    fn startup_without_session_auto_relogins_when_credentials_are_saved() {
+        let server = MockServer::start();
+        signin_mock(&server);
+        let dir = TempDir::new().expect("tempdir");
+        let credentials = MemoryStore::with_secret(
+            &serde_json::to_string(&StoredCredentials {
+                version: CREDENTIALS_VERSION,
+                username: "user@example.com".to_owned(),
+                password: "pass".to_owned(),
+            })
+            .expect("json"),
+        );
+        let mut sessions = manager_with_credentials(
+            MemoryStore::default(),
+            credentials,
+            dir.path().join("device-id"),
+        );
+
+        let outcome = sessions.restore(&config(&server)).expect("auto login");
+        let view = outcome.view.expect("view");
+        assert_eq!(view.username, "user@example.com");
+        assert!(sessions.client().is_some());
+    }
+
+    #[test]
+    fn auto_relogin_captcha_stops_and_keeps_credentials() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(POST).path("/v1/shield/captcha/init");
+            then.status(200).json_body(json!({
+                "captcha_token": "",
+                "expires_in": 3600,
+                "url": "https://mypikpak.com/verify"
+            }));
+        });
+        let dir = TempDir::new().expect("tempdir");
+        let credentials = MemoryStore::with_secret(
+            &serde_json::to_string(&StoredCredentials {
+                version: CREDENTIALS_VERSION,
+                username: "user@example.com".to_owned(),
+                password: "pass".to_owned(),
+            })
+            .expect("json"),
+        );
+        let mut sessions = manager_with_credentials(
+            MemoryStore::default(),
+            credentials.clone(),
+            dir.path().join("device-id"),
+        );
+
+        let error = sessions.restore(&config(&server)).expect_err("captcha");
+        assert_eq!(
+            error.captcha_url.as_deref(),
+            Some("https://mypikpak.com/verify")
+        );
+        assert!(credentials.value().is_some());
+    }
+
+    #[test]
+    fn playback_recovery_relogins_once_and_keeps_credentials() {
+        let server = MockServer::start();
+        signin_mock(&server);
+        let dir = TempDir::new().expect("tempdir");
+        let credentials = MemoryStore::with_secret(
+            &serde_json::to_string(&StoredCredentials {
+                version: CREDENTIALS_VERSION,
+                username: "user@example.com".to_owned(),
+                password: "pass".to_owned(),
+            })
+            .expect("json"),
+        );
+        let mut sessions = manager_with_credentials(
+            MemoryStore::default(),
+            credentials.clone(),
+            dir.path().join("device-id"),
+        );
+
+        let view = sessions.recover(&config(&server)).expect("recover");
+        assert_eq!(view.username, "user@example.com");
+        assert!(credentials.value().is_some());
+        let second = sessions.recover(&config(&server)).expect_err("only once");
+        assert!(second.expired);
+    }
+
+    #[test]
+    fn saved_credentials_can_finish_a_captcha_without_retyping_the_password() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(POST).path("/v1/auth/signin");
+            then.status(200).json_body(json!({
+                "access_token": "fresh-access",
+                "refresh_token": "fresh-refresh",
+                "expires_in": 3600,
+                "sub": "user-1"
+            }));
+        });
+        let dir = TempDir::new().expect("tempdir");
+        let credentials = MemoryStore::with_secret(
+            &serde_json::to_string(&StoredCredentials {
+                version: CREDENTIALS_VERSION,
+                username: "user@example.com".to_owned(),
+                password: "pass".to_owned(),
+            })
+            .expect("json"),
+        );
+        let mut sessions = manager_with_credentials(
+            MemoryStore::default(),
+            credentials,
+            dir.path().join("device-id"),
+        );
+        sessions.remembered = Some(StoredCredentials {
+            version: CREDENTIALS_VERSION,
+            username: "user@example.com".to_owned(),
+            password: "pass".to_owned(),
+        });
+        let view = sessions
+            .login_with_saved_captcha(&config(&server), "manual-token")
+            .expect("retry");
+        assert_eq!(view.username, "user@example.com");
+    }
+
+    #[test]
+    fn expiring_the_session_keeps_the_saved_password() {
+        let server = MockServer::start();
+        signin_mock(&server);
+        let dir = TempDir::new().expect("tempdir");
+        let session_store = MemoryStore::default();
+        let credentials = MemoryStore::default();
+        let mut sessions = manager_with_credentials(
+            session_store.clone(),
+            credentials.clone(),
+            dir.path().join("device-id"),
+        );
+        sessions
+            .login(&config(&server), "user@example.com", "pass", None, true)
+            .expect("login");
+
+        sessions.expire().expect("expire");
+        assert!(session_store.value().is_none());
+        assert!(credentials.value().is_some());
+        assert_eq!(
+            sessions.remembered_username().as_deref(),
+            Some("user@example.com")
+        );
+    }
+
+    #[test]
+    fn logout_also_clears_remembered_credentials() {
+        let server = MockServer::start();
+        signin_mock(&server);
+        let dir = TempDir::new().expect("tempdir");
+        let credentials = MemoryStore::default();
+        let mut sessions = manager_with_credentials(
+            MemoryStore::default(),
+            credentials.clone(),
+            dir.path().join("device-id"),
+        );
+        sessions
+            .login(&config(&server), "user@example.com", "pass", None, true)
+            .expect("login");
+
+        sessions.logout().expect("logout");
+        assert!(credentials.value().is_none());
+        assert!(!sessions.has_credentials());
+    }
+
+    #[test]
     fn debug_never_prints_tokens_or_device_id() {
         let session = expired_session("0123456789abcdef0123456789abcdef");
         let text = format!("{session:?}");
         assert!(!text.contains("old-access"));
         assert!(!text.contains("old-refresh"));
         assert!(!text.contains("0123456789abcdef"));
+    }
+
+    #[test]
+    fn debug_never_prints_the_saved_password() {
+        let credentials = StoredCredentials {
+            version: CREDENTIALS_VERSION,
+            username: "user@example.com".to_owned(),
+            password: "super-secret".to_owned(),
+        };
+        let text = format!("{credentials:?}");
+        assert!(!text.contains("super-secret"));
+        assert!(text.contains("user@example.com"));
     }
 }

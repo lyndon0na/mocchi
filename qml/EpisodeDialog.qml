@@ -65,6 +65,29 @@ Dialog {
             visible: dialog.episodeType === 0
             spacing: dialog.theme.gapSm
 
+            Button {
+                text: "自动播放最佳"
+                highlighted: true
+                enabled: dialog.releases.length > 0
+                    && dialog.source
+                    && !dialog.source.busy
+                onClicked: dialog.autoPlay()
+            }
+
+            Label {
+                Layout.fillWidth: true
+                text: "按现有排序选一条；先查 PikPak 缓存，启动失败最多自动换一条"
+                color: dialog.theme.textMuted
+                font.pixelSize: dialog.theme.fontMeta
+                elide: Text.ElideRight
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            visible: dialog.episodeType === 0
+            spacing: dialog.theme.gapSm
+
             Label {
                 text: dialog.source
                     ? (dialog.source.busy ? "正在搜索片源…" : dialog.source.status)
@@ -333,6 +356,16 @@ Dialog {
         backend.openRelease(release.infohash || "", release.torrent_url || "",
                             preferPikPak, playTitle, subjectId, episodeNumber,
                             episodeType, subjectTitle, episodeLabel, subjectCover)
+        close()
+        playRequested()
+    }
+
+    function autoPlay() {
+        if (!backend || releases.length === 0)
+            return
+        backend.playBest(JSON.stringify(releases), playTitle, subjectId,
+                         episodeNumber, episodeType, subjectTitle,
+                         episodeLabel, subjectCover)
         close()
         playRequested()
     }

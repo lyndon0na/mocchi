@@ -26,6 +26,8 @@ pub mod qobject {
         #[qproperty(QString, status, READ, NOTIFY = changed)]
         #[qproperty(QString, error, READ, NOTIFY = changed)]
         #[qproperty(QString, captcha_url, cxx_name = "captchaUrl", READ, NOTIFY = changed)]
+        #[qproperty(bool, credentials_saved, cxx_name = "credentialsSaved", READ, NOTIFY = changed)]
+        #[qproperty(QString, saved_username, cxx_name = "savedUsername", READ, NOTIFY = changed)]
         type PikPak = super::PikPakRust;
 
         #[qsignal]
@@ -36,10 +38,24 @@ pub mod qobject {
         fn restore_session(self: Pin<&mut Self>);
 
         #[qinvokable]
-        fn login(self: Pin<&mut Self>, username: QString, password: QString, captcha: QString);
+        fn login(
+            self: Pin<&mut Self>,
+            username: QString,
+            password: QString,
+            captcha: QString,
+            remember: bool,
+        );
 
         #[qinvokable]
         fn logout(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "forgetCredentials"]
+        fn forget_credentials(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "retryCaptcha"]
+        fn retry_captcha(self: Pin<&mut Self>, captcha: QString);
 
         #[qinvokable]
         #[cxx_name = "clearError"]
@@ -63,6 +79,8 @@ pub struct PikPakRust {
     status: QString,
     error: QString,
     captcha_url: QString,
+    credentials_saved: bool,
+    saved_username: QString,
     events: Arc<Mutex<Vec<Event>>>,
     sender: Sender<Command>,
     disable_restore: bool,
@@ -88,6 +106,8 @@ impl Default for PikPakRust {
             }),
             error: QString::default(),
             captcha_url: QString::default(),
+            credentials_saved: false,
+            saved_username: QString::default(),
             events,
             sender,
             disable_restore,
@@ -110,6 +130,11 @@ impl PikPakRust {
         self.restoring = false;
         self.busy_count = self.busy_count.saturating_sub(1);
         self.busy = self.busy_count > 0;
+        self.credentials_saved = event.credentials_saved;
+        self.saved_username = event
+            .saved_username
+            .map(|name| QString::from(name.as_str()))
+            .unwrap_or_default();
         if let Some(view) = event.view {
             self.logged_in = true;
             self.username = QString::from(view.username.as_str());
@@ -127,10 +152,11 @@ impl PikPakRust {
         }
 
         if let Some(error) = event.error {
+            let needs_captcha = error.contains("人机验证");
             self.error = QString::from(error.as_str());
             self.status = if event.expired {
                 QString::from("登录已过期")
-            } else if event.captcha_url.is_some() {
+            } else if event.captcha_url.is_some() || needs_captcha {
                 QString::from("需要人机验证")
             } else {
                 QString::from("登录失败")
@@ -167,7 +193,13 @@ impl qobject::PikPak {
         self.as_mut().notify();
     }
 
-    pub fn login(mut self: Pin<&mut Self>, username: QString, password: QString, captcha: QString) {
+    pub fn login(
+        mut self: Pin<&mut Self>,
+        username: QString,
+        password: QString,
+        captcha: QString,
+        remember: bool,
+    ) {
         let username = username.to_string();
         let password = password.to_string();
         let captcha = captcha.to_string();
@@ -190,6 +222,7 @@ impl qobject::PikPak {
                         username,
                         password,
                         captcha,
+                        remember,
                     });
                 }
             }
@@ -202,6 +235,27 @@ impl qobject::PikPak {
             let mut rust = self.as_mut().rust_mut();
             rust.status = QString::from("正在退出…");
             rust.enqueue(Command::Logout);
+        }
+        self.as_mut().notify();
+    }
+
+    pub fn forget_credentials(mut self: Pin<&mut Self>) {
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.status = QString::from("正在忘记保存的密码…");
+            rust.enqueue(Command::ForgetCredentials);
+        }
+        self.as_mut().notify();
+    }
+
+    pub fn retry_captcha(mut self: Pin<&mut Self>, captcha: QString) {
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.error = QString::default();
+            rust.status = QString::from("正在使用保存的密码重试…");
+            rust.enqueue(Command::RetryCaptcha {
+                captcha: captcha.to_string(),
+            });
         }
         self.as_mut().notify();
     }

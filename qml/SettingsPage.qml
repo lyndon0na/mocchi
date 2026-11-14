@@ -155,10 +155,32 @@ Item {
 
                         Label {
                             Layout.fillWidth: true
-                            text: "账号令牌只保存在系统钥匙串；密码不会写入磁盘。"
+                            text: page.pikpak.credentialsSaved
+                                ? "已记住密码，登录过期时会自动重新登录；凭据只保存在系统钥匙串。"
+                                : "账号令牌只保存在系统钥匙串；勾选「记住密码」后才会保存密码。"
                             color: theme.textMuted
                             font.pixelSize: theme.fontMeta
                             wrapMode: Text.Wrap
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: page.pikpak.credentialsSaved
+                            spacing: theme.gapSm
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: "自动登录账号：" + page.pikpak.savedUsername
+                                color: theme.textSecondary
+                                font.pixelSize: theme.fontMeta
+                                elide: Text.ElideRight
+                            }
+
+                            Button {
+                                text: "忘记密码"
+                                enabled: !page.pikpak.busy
+                                onClicked: page.pikpak.forgetCredentials()
+                            }
                         }
 
                         Rectangle {
