@@ -52,6 +52,12 @@ pub enum Command {
         watched: bool,
         generation: u64,
     },
+    SetCollection {
+        id: i32,
+        collection_type: Option<i32>,
+        rate: Option<i32>,
+        generation: u64,
+    },
     Shutdown,
 }
 
@@ -108,12 +114,22 @@ pub enum Event {
         states: Option<Vec<(i32, i32)>>,
         collected: bool,
         watched_total: i32,
+        collection_type: i32,
+        rate: i32,
         final_event: bool,
     },
     EpisodeWatched {
         id: i32,
         episode_id: i32,
         watched: bool,
+        generation: u64,
+        error: Option<String>,
+        final_event: bool,
+    },
+    CollectionUpdated {
+        id: i32,
+        collection_type: Option<i32>,
+        rate: Option<i32>,
         generation: u64,
         error: Option<String>,
         final_event: bool,
@@ -450,6 +466,8 @@ impl Worker {
                 states: None,
                 collected: false,
                 watched_total: 0,
+                collection_type: 0,
+                rate: 0,
                 final_event: true,
             });
             return;
@@ -464,11 +482,15 @@ impl Worker {
                     states: Some(Vec::new()),
                     collected: false,
                     watched_total: 0,
+                    collection_type: 0,
+                    rate: 0,
                     final_event: true,
                 });
             }
             Ok(Some(collection)) => {
                 let watched_total = collection.ep_status;
+                let collection_type = collection.collection_type;
+                let rate = collection.rate;
                 let states = self.with_auth(|api, token| {
                     let mut states = Vec::new();
                     let mut offset = 0;
@@ -494,6 +516,8 @@ impl Worker {
                         states: Some(states),
                         collected: true,
                         watched_total,
+                        collection_type,
+                        rate,
                         final_event: true,
                     }),
                     Err(error) => {
@@ -511,6 +535,8 @@ impl Worker {
                             states: None,
                             collected: true,
                             watched_total,
+                            collection_type,
+                            rate,
                             final_event: true,
                         });
                     }
@@ -531,6 +557,8 @@ impl Worker {
                     states: None,
                     collected: false,
                     watched_total: 0,
+                    collection_type: 0,
+                    rate: 0,
                     final_event: true,
                 });
             }
@@ -559,6 +587,39 @@ impl Worker {
             id,
             episode_id,
             watched,
+            generation,
+            error,
+            final_event: true,
+        });
+    }
+
+    fn set_collection(
+        &mut self,
+        id: i32,
+        collection_type: Option<i32>,
+        rate: Option<i32>,
+        generation: u64,
+    ) {
+        let result =
+            self.with_auth(|api, token| api.update_collection(id, collection_type, rate, token));
+        let error = match result {
+            Ok(()) => None,
+            Err(error) => {
+                if error.expired {
+                    self.emit(Event::Session {
+                        view: None,
+                        error: Some(error.message.clone()),
+                        expired: true,
+                        final_event: false,
+                    });
+                }
+                Some(error.message)
+            }
+        };
+        self.emit(Event::CollectionUpdated {
+            id,
+            collection_type,
+            rate,
             generation,
             error,
             final_event: true,
@@ -619,6 +680,12 @@ fn run(receiver: Receiver<Command>, events: Arc<Mutex<Vec<Event>>>) {
                 watched,
                 generation,
             } => worker.set_episode_watched(id, episode_id, watched, generation),
+            Command::SetCollection {
+                id,
+                collection_type,
+                rate,
+                generation,
+            } => worker.set_collection(id, collection_type, rate, generation),
             Command::Shutdown => break,
         }
     }

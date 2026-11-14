@@ -31,6 +31,14 @@ Item {
         { label: "其他", value: -1 }
     ]
 
+    readonly property var collectionTypes: [
+        { label: "想看", value: 1 },
+        { label: "在看", value: 3 },
+        { label: "看过", value: 2 },
+        { label: "搁置", value: 4 },
+        { label: "抛弃", value: 5 }
+    ]
+
     function parseObject(text) {
         try {
             var value = JSON.parse(text || "null")
@@ -314,6 +322,110 @@ Item {
                                             font.pixelSize: theme.fontMeta
                                         }
                                     }
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: theme.gapXs
+                                visible: bangumi.loggedIn
+
+                                Label {
+                                    text: "收藏"
+                                    color: theme.textMuted
+                                    font.pixelSize: theme.fontMeta
+                                    Layout.rightMargin: theme.gapXs
+                                }
+
+                                Repeater {
+                                    model: page.collectionTypes
+
+                                    delegate: Button {
+                                        text: modelData.label
+                                        Accessible.name: "收藏状态 " + modelData.label
+                                        checkable: true
+                                        checked: bangumi.subjectCollectionType === modelData.value
+                                        enabled: !bangumi.collectionPending
+                                        focusPolicy: Qt.NoFocus
+                                        font.pixelSize: theme.fontMeta
+                                        onClicked: bangumi.setSubjectCollection(modelData.value)
+                                    }
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: theme.gapXs
+                                visible: bangumi.loggedIn && bangumi.subjectCollectionType > 0
+
+                                Label {
+                                    text: "评分"
+                                    color: theme.textMuted
+                                    font.pixelSize: theme.fontMeta
+                                    Layout.rightMargin: theme.gapXs
+                                }
+
+                                Repeater {
+                                    model: 10
+
+                                    delegate: Item {
+                                        required property int index
+
+                                        Layout.preferredWidth: 20
+                                        Layout.preferredHeight: 20
+
+                                        Accessible.role: Accessible.RadioButton
+                                        Accessible.name: "评分 " + (index + 1) + " 分"
+                                        Accessible.checkable: true
+                                        Accessible.checked: bangumi.subjectRate === index + 1
+                                        Accessible.onPressAction: bangumi.setSubjectRating(index + 1)
+
+                                        Rectangle {
+                                            anchors.centerIn: parent
+                                            width: 14
+                                            height: 14
+                                            radius: 7
+                                            color: (index + 1) <= bangumi.subjectRate
+                                                ? theme.accent
+                                                : "transparent"
+                                            border.width: (index + 1) <= bangumi.subjectRate ? 0 : 1
+                                            border.color: dotHover.hovered
+                                                ? theme.accent
+                                                : theme.hairline
+                                        }
+
+                                        HoverHandler {
+                                            id: dotHover
+                                            cursorShape: Qt.PointingHandCursor
+                                        }
+
+                                        ToolTip.visible: dotHover.hovered
+                                        ToolTip.text: (index + 1) + " 分"
+
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            enabled: !bangumi.collectionPending
+                                            onClicked: bangumi.setSubjectRating(index + 1)
+                                        }
+                                    }
+                                }
+
+                                Label {
+                                    text: bangumi.subjectRate > 0
+                                        ? bangumi.subjectRate + " 分"
+                                        : "未评分"
+                                    color: theme.textSecondary
+                                    font.pixelSize: theme.fontMeta
+                                    Layout.leftMargin: theme.gapXs
+                                }
+
+                                KFlatButton {
+                                    visible: bangumi.subjectRate > 0
+                                    text: "清除"
+                                    Accessible.name: "清除评分"
+                                    theme: page.theme
+                                    enabled: !bangumi.collectionPending
+                                    onClicked: bangumi.setSubjectRating(0)
                                 }
                             }
                         }

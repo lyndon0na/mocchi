@@ -54,6 +54,9 @@ pub mod qobject {
         #[qproperty(bool, episode_states_collected, cxx_name = "episodeStatesCollected", READ, NOTIFY = changed)]
         #[qproperty(i32, episode_watched_total, cxx_name = "episodeWatchedTotal", READ, NOTIFY = changed)]
         #[qproperty(i32, episode_state_pending_id, cxx_name = "episodeStatePendingId", READ, NOTIFY = changed)]
+        #[qproperty(i32, subject_collection_type, cxx_name = "subjectCollectionType", READ, NOTIFY = changed)]
+        #[qproperty(i32, subject_rate, cxx_name = "subjectRate", READ, NOTIFY = changed)]
+        #[qproperty(bool, collection_pending, cxx_name = "collectionPending", READ, NOTIFY = changed)]
         type Bangumi = super::BangumiRust;
 
         #[qsignal]
@@ -85,6 +88,14 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "toggleEpisodeWatched"]
         fn toggle_episode_watched(self: Pin<&mut Self>, episode_id: i32, watched: bool);
+
+        #[qinvokable]
+        #[cxx_name = "setSubjectCollection"]
+        fn set_subject_collection(self: Pin<&mut Self>, collection_type: i32);
+
+        #[qinvokable]
+        #[cxx_name = "setSubjectRating"]
+        fn set_subject_rating(self: Pin<&mut Self>, rate: i32);
 
         #[qinvokable]
         #[cxx_name = "loginWithToken"]
@@ -145,6 +156,11 @@ pub struct BangumiRust {
     episode_watched_total: i32,
     episode_state_pending_id: i32,
     episode_state_previous: i32,
+    subject_collection_type: i32,
+    subject_rate: i32,
+    collection_pending: bool,
+    collection_previous_type: i32,
+    collection_previous_rate: i32,
     events: Arc<Mutex<Vec<Event>>>,
     sender: Sender<Command>,
     search_generation: u64,
@@ -241,6 +257,11 @@ impl Default for BangumiRust {
             episode_watched_total: 0,
             episode_state_pending_id: 0,
             episode_state_previous: 0,
+            subject_collection_type: 0,
+            subject_rate: 0,
+            collection_pending: false,
+            collection_previous_type: 0,
+            collection_previous_rate: 0,
             events,
             sender,
             search_generation: 0,
@@ -284,6 +305,14 @@ impl BangumiRust {
         self.episode_state_previous = 0;
     }
 
+    fn clear_subject_collection(&mut self) {
+        self.subject_collection_type = 0;
+        self.subject_rate = 0;
+        self.collection_pending = false;
+        self.collection_previous_type = 0;
+        self.collection_previous_rate = 0;
+    }
+
     fn reload_episode_states(&mut self) {
         self.clear_episode_states();
         if self.subject_id <= 0 {
@@ -293,6 +322,21 @@ impl BangumiRust {
         let generation = self.episode_states_generation;
         self.enqueue(Command::EpisodeStates {
             id: self.subject_id,
+            generation,
+        });
+    }
+
+    fn refresh_collections(&mut self) {
+        if !self.logged_in {
+            return;
+        }
+        self.collections_generation = self.collections_generation.wrapping_add(1);
+        let generation = self.collections_generation;
+        self.collections_offset = 0;
+        self.collections_has_more = false;
+        self.enqueue(Command::Collections {
+            collection_type: self.collection_type,
+            offset: 0,
             generation,
         });
     }
@@ -355,6 +399,7 @@ impl BangumiRust {
             self.collections_offset = 0;
             self.collections_has_more = false;
             self.clear_episode_states();
+            self.clear_subject_collection();
             self.status = QString::from(if expired {
                 "登录已过期，请重新登录"
             } else {
@@ -476,6 +521,7 @@ impl qobject::Bangumi {
         rust.subject_generation = rust.subject_generation.wrapping_add(1);
         let generation = rust.subject_generation;
         rust.subject_id = id;
+        rust.clear_subject_collection();
         rust.subject_view = None;
         rust.subject_json = QString::from("null");
         rust.error = QString::default();
@@ -547,6 +593,80 @@ impl qobject::Bangumi {
             id,
             episode_id,
             watched,
+            generation,
+        });
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    pub fn set_subject_collection(mut self: Pin<&mut Self>, collection_type: i32) {
+        let mut rust = self.as_mut().rust_mut();
+        if !(1..=5).contains(&collection_type) || rust.subject_id <= 0 {
+            return;
+        }
+        if !rust.logged_in {
+            rust.error = QString::from("请先登录 Bangumi");
+            drop(rust);
+            self.as_mut().notify();
+            return;
+        }
+        if rust.collection_pending || rust.subject_collection_type == collection_type {
+            return;
+        }
+        rust.collection_previous_type = rust.subject_collection_type;
+        rust.collection_previous_rate = rust.subject_rate;
+        rust.subject_collection_type = collection_type;
+        rust.collection_pending = true;
+        rust.error = QString::default();
+        rust.status = QString::from("正在更新收藏…");
+        let id = rust.subject_id;
+        let generation = rust.subject_generation;
+        rust.enqueue(Command::SetCollection {
+            id,
+            collection_type: Some(collection_type),
+            rate: None,
+            generation,
+        });
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    pub fn set_subject_rating(mut self: Pin<&mut Self>, rate: i32) {
+        let mut rust = self.as_mut().rust_mut();
+        if !(0..=10).contains(&rate) {
+            return;
+        }
+        if !rust.logged_in {
+            rust.error = QString::from("请先登录 Bangumi");
+            drop(rust);
+            self.as_mut().notify();
+            return;
+        }
+        if rust.subject_collection_type <= 0 {
+            rust.error = QString::from("先加入收藏再评分");
+            drop(rust);
+            self.as_mut().notify();
+            return;
+        }
+        if rust.collection_pending || rust.subject_rate == rate {
+            return;
+        }
+        rust.collection_previous_type = rust.subject_collection_type;
+        rust.collection_previous_rate = rust.subject_rate;
+        rust.subject_rate = rate;
+        rust.collection_pending = true;
+        rust.error = QString::default();
+        rust.status = QString::from(if rate > 0 {
+            "正在保存评分…"
+        } else {
+            "正在清除评分…"
+        });
+        let id = rust.subject_id;
+        let generation = rust.subject_generation;
+        rust.enqueue(Command::SetCollection {
+            id,
+            collection_type: None,
+            rate: Some(rate),
             generation,
         });
         drop(rust);
@@ -824,11 +944,17 @@ impl qobject::Bangumi {
                     states,
                     collected,
                     watched_total,
+                    collection_type,
+                    rate,
                     final_event,
                 } => {
                     if generation == rust.episode_states_generation && id == rust.subject_id {
                         rust.episode_states_collected = collected;
                         rust.episode_watched_total = watched_total;
+                        if !rust.collection_pending {
+                            rust.subject_collection_type = collection_type;
+                            rust.subject_rate = rate;
+                        }
                         if rust.episode_state_pending_id == 0 {
                             rust.episode_states.clear();
                             if let Some(states) = states {
@@ -892,6 +1018,43 @@ impl qobject::Bangumi {
                             }
                         }
                         rust.episode_state_previous = 0;
+                    }
+                    if final_event {
+                        rust.finish_one();
+                    }
+                }
+                Event::CollectionUpdated {
+                    id,
+                    collection_type,
+                    rate,
+                    generation,
+                    error,
+                    final_event,
+                } => {
+                    if id == rust.subject_id && generation == rust.subject_generation {
+                        rust.collection_pending = false;
+                        if let Some(error) = error {
+                            rust.subject_collection_type = rust.collection_previous_type;
+                            rust.subject_rate = rust.collection_previous_rate;
+                            rust.error = QString::from(error.as_str());
+                            rust.status = QString::from("更新收藏失败");
+                        } else if let Some(collection_type) = collection_type {
+                            rust.subject_collection_type = collection_type;
+                            rust.status = QString::from("收藏状态已更新");
+                            if rust.collection_previous_type == 0 {
+                                rust.reload_episode_states();
+                            }
+                            rust.refresh_collections();
+                        } else if let Some(rate) = rate {
+                            rust.subject_rate = rate;
+                            rust.status = QString::from(if rate > 0 {
+                                "评分已保存"
+                            } else {
+                                "评分已清除"
+                            });
+                        }
+                        rust.collection_previous_type = 0;
+                        rust.collection_previous_rate = 0;
                     }
                     if final_event {
                         rust.finish_one();

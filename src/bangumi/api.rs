@@ -236,6 +236,29 @@ impl BangumiClient {
         expect_empty(self.request(self.agent.patch(&url), token).send_json(&body))
     }
 
+    pub fn update_collection(
+        &self,
+        subject_id: i32,
+        collection_type: Option<i32>,
+        rate: Option<i32>,
+        token: Option<&str>,
+    ) -> Result<(), ApiError> {
+        #[derive(Serialize)]
+        struct Body {
+            #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+            collection_type: Option<i32>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            rate: Option<i32>,
+        }
+
+        let url = format!("{}/v0/users/-/collections/{}", self.api_base, subject_id);
+        let body = Body {
+            collection_type,
+            rate,
+        };
+        expect_empty(self.request(self.agent.post(&url), token).send_json(&body))
+    }
+
     pub fn me(&self, token: &str) -> Result<User, ApiError> {
         let url = format!("{}/v0/me", self.api_base);
         decode(self.request(self.agent.get(&url), Some(token)).call())
@@ -611,5 +634,39 @@ mod tests {
             .user_collection("tester", 42, Some("token"))
             .expect("collection lookup");
         assert!(collection.is_none());
+    }
+
+    #[test]
+    fn update_collection_sends_partial_type() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(POST)
+                .path("/v0/users/-/collections/42")
+                .header("authorization", "Bearer token")
+                .json_body(serde_json::json!({"type": 2}));
+            then.status(204);
+        });
+
+        client(&server)
+            .update_collection(42, Some(2), None, Some("token"))
+            .expect("update collection");
+        mock.assert();
+    }
+
+    #[test]
+    fn update_collection_sends_partial_rate() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(POST)
+                .path("/v0/users/-/collections/42")
+                .header("authorization", "Bearer token")
+                .json_body(serde_json::json!({"rate": 8}));
+            then.status(204);
+        });
+
+        client(&server)
+            .update_collection(42, None, Some(8), Some("token"))
+            .expect("update rating");
+        mock.assert();
     }
 }
