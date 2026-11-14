@@ -241,6 +241,7 @@ impl BangumiClient {
         subject_id: i32,
         collection_type: Option<i32>,
         rate: Option<i32>,
+        comment: Option<&str>,
         token: Option<&str>,
     ) -> Result<(), ApiError> {
         #[derive(Serialize)]
@@ -249,12 +250,15 @@ impl BangumiClient {
             collection_type: Option<i32>,
             #[serde(skip_serializing_if = "Option::is_none")]
             rate: Option<i32>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            comment: Option<String>,
         }
 
         let url = format!("{}/v0/users/-/collections/{}", self.api_base, subject_id);
         let body = Body {
             collection_type,
             rate,
+            comment: comment.map(str::to_owned),
         };
         expect_empty(self.request(self.agent.post(&url), token).send_json(&body))
     }
@@ -648,7 +652,7 @@ mod tests {
         });
 
         client(&server)
-            .update_collection(42, Some(2), None, Some("token"))
+            .update_collection(42, Some(2), None, None, Some("token"))
             .expect("update collection");
         mock.assert();
     }
@@ -665,8 +669,25 @@ mod tests {
         });
 
         client(&server)
-            .update_collection(42, None, Some(8), Some("token"))
+            .update_collection(42, None, Some(8), None, Some("token"))
             .expect("update rating");
+        mock.assert();
+    }
+
+    #[test]
+    fn update_collection_sends_partial_comment() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(POST)
+                .path("/v0/users/-/collections/42")
+                .header("authorization", "Bearer token")
+                .json_body(serde_json::json!({"comment": "很好看"}));
+            then.status(204);
+        });
+
+        client(&server)
+            .update_collection(42, None, None, Some("很好看"), Some("token"))
+            .expect("update comment");
         mock.assert();
     }
 }

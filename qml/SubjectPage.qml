@@ -20,6 +20,8 @@ Item {
     property string lastSubjectJson: ""
     property string lastEpisodesJson: ""
     property string lastEpisodeStatesJson: ""
+    property string commentDraft: ""
+    property string lastComment: ""
     signal back()
     signal playRequested()
 
@@ -127,6 +129,19 @@ Item {
             lastEpisodeStatesJson = bangumi.episodeStatesJson
             refreshEpisodeStates()
         }
+        if (bangumi.subjectComment !== lastComment) {
+            lastComment = bangumi.subjectComment
+            commentDraft = bangumi.subjectComment
+            if (commentField)
+                commentField.text = bangumi.subjectComment
+        }
+    }
+
+    function saveComment() {
+        var text = commentDraft.trim()
+        if (text === bangumi.subjectComment)
+            return
+        bangumi.setSubjectComment(text)
     }
 
     function openEpisode(item) {
@@ -168,6 +183,8 @@ Item {
         lastSubjectJson = bangumi.subjectJson
         lastEpisodesJson = bangumi.episodesJson
         lastEpisodeStatesJson = bangumi.episodeStatesJson
+        lastComment = bangumi.subjectComment
+        commentDraft = bangumi.subjectComment
         refreshSubject()
         refreshEpisodes()
         refreshEpisodeStates()
@@ -426,6 +443,41 @@ Item {
                                     theme: page.theme
                                     enabled: !bangumi.collectionPending
                                     onClicked: bangumi.setSubjectRating(0)
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: theme.gapXs
+                                visible: bangumi.loggedIn && bangumi.subjectCollectionType > 0
+
+                                Label {
+                                    text: "短评"
+                                    color: theme.textMuted
+                                    font.pixelSize: theme.fontMeta
+                                    Layout.rightMargin: theme.gapXs
+                                }
+
+                                TextField {
+                                    id: commentField
+                                    Layout.fillWidth: true
+                                    text: page.commentDraft
+                                    placeholderText: "写点短评（最多 380 字）"
+                                    maximumLength: 380
+                                    selectByMouse: true
+                                    enabled: !bangumi.collectionPending
+                                    Accessible.name: "短评"
+                                    onTextEdited: page.commentDraft = text
+                                    onAccepted: page.saveComment()
+                                }
+
+                                KFlatButton {
+                                    text: "保存"
+                                    Accessible.name: "保存短评"
+                                    theme: page.theme
+                                    enabled: !bangumi.collectionPending
+                                             && page.commentDraft.trim() !== bangumi.subjectComment
+                                    onClicked: page.saveComment()
                                 }
                             }
                         }

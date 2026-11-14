@@ -221,6 +221,8 @@ pub struct UserCollection {
     pub subject_type: i32,
     #[serde(default)]
     pub rate: i32,
+    #[serde(default)]
+    pub comment: Option<String>,
     #[serde(default, rename = "type")]
     pub collection_type: i32,
     #[serde(default)]

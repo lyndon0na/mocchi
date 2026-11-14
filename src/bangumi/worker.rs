@@ -56,6 +56,7 @@ pub enum Command {
         id: i32,
         collection_type: Option<i32>,
         rate: Option<i32>,
+        comment: Option<String>,
         generation: u64,
     },
     Shutdown,
@@ -116,6 +117,7 @@ pub enum Event {
         watched_total: i32,
         collection_type: i32,
         rate: i32,
+        comment: String,
         final_event: bool,
     },
     EpisodeWatched {
@@ -130,6 +132,7 @@ pub enum Event {
         id: i32,
         collection_type: Option<i32>,
         rate: Option<i32>,
+        comment: Option<String>,
         generation: u64,
         error: Option<String>,
         final_event: bool,
@@ -468,6 +471,7 @@ impl Worker {
                 watched_total: 0,
                 collection_type: 0,
                 rate: 0,
+                comment: String::new(),
                 final_event: true,
             });
             return;
@@ -484,6 +488,7 @@ impl Worker {
                     watched_total: 0,
                     collection_type: 0,
                     rate: 0,
+                    comment: String::new(),
                     final_event: true,
                 });
             }
@@ -491,6 +496,7 @@ impl Worker {
                 let watched_total = collection.ep_status;
                 let collection_type = collection.collection_type;
                 let rate = collection.rate;
+                let comment = collection.comment.unwrap_or_default();
                 let states = self.with_auth(|api, token| {
                     let mut states = Vec::new();
                     let mut offset = 0;
@@ -518,6 +524,7 @@ impl Worker {
                         watched_total,
                         collection_type,
                         rate,
+                        comment: comment.clone(),
                         final_event: true,
                     }),
                     Err(error) => {
@@ -537,6 +544,7 @@ impl Worker {
                             watched_total,
                             collection_type,
                             rate,
+                            comment,
                             final_event: true,
                         });
                     }
@@ -559,6 +567,7 @@ impl Worker {
                     watched_total: 0,
                     collection_type: 0,
                     rate: 0,
+                    comment: String::new(),
                     final_event: true,
                 });
             }
@@ -598,10 +607,12 @@ impl Worker {
         id: i32,
         collection_type: Option<i32>,
         rate: Option<i32>,
+        comment: Option<String>,
         generation: u64,
     ) {
-        let result =
-            self.with_auth(|api, token| api.update_collection(id, collection_type, rate, token));
+        let result = self.with_auth(|api, token| {
+            api.update_collection(id, collection_type, rate, comment.as_deref(), token)
+        });
         let error = match result {
             Ok(()) => None,
             Err(error) => {
@@ -620,6 +631,7 @@ impl Worker {
             id,
             collection_type,
             rate,
+            comment,
             generation,
             error,
             final_event: true,
@@ -684,8 +696,9 @@ fn run(receiver: Receiver<Command>, events: Arc<Mutex<Vec<Event>>>) {
                 id,
                 collection_type,
                 rate,
+                comment,
                 generation,
-            } => worker.set_collection(id, collection_type, rate, generation),
+            } => worker.set_collection(id, collection_type, rate, comment, generation),
             Command::Shutdown => break,
         }
     }

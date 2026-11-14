@@ -56,6 +56,7 @@ pub mod qobject {
         #[qproperty(i32, episode_state_pending_id, cxx_name = "episodeStatePendingId", READ, NOTIFY = changed)]
         #[qproperty(i32, subject_collection_type, cxx_name = "subjectCollectionType", READ, NOTIFY = changed)]
         #[qproperty(i32, subject_rate, cxx_name = "subjectRate", READ, NOTIFY = changed)]
+        #[qproperty(QString, subject_comment, cxx_name = "subjectComment", READ, NOTIFY = changed)]
         #[qproperty(bool, collection_pending, cxx_name = "collectionPending", READ, NOTIFY = changed)]
         type Bangumi = super::BangumiRust;
 
@@ -96,6 +97,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "setSubjectRating"]
         fn set_subject_rating(self: Pin<&mut Self>, rate: i32);
+
+        #[qinvokable]
+        #[cxx_name = "setSubjectComment"]
+        fn set_subject_comment(self: Pin<&mut Self>, comment: QString);
 
         #[qinvokable]
         #[cxx_name = "loginWithToken"]
@@ -158,9 +163,11 @@ pub struct BangumiRust {
     episode_state_previous: i32,
     subject_collection_type: i32,
     subject_rate: i32,
+    subject_comment: QString,
     collection_pending: bool,
     collection_previous_type: i32,
     collection_previous_rate: i32,
+    collection_previous_comment: QString,
     events: Arc<Mutex<Vec<Event>>>,
     sender: Sender<Command>,
     search_generation: u64,
@@ -259,9 +266,11 @@ impl Default for BangumiRust {
             episode_state_previous: 0,
             subject_collection_type: 0,
             subject_rate: 0,
+            subject_comment: QString::default(),
             collection_pending: false,
             collection_previous_type: 0,
             collection_previous_rate: 0,
+            collection_previous_comment: QString::default(),
             events,
             sender,
             search_generation: 0,
@@ -615,6 +624,7 @@ impl qobject::Bangumi {
         }
         rust.collection_previous_type = rust.subject_collection_type;
         rust.collection_previous_rate = rust.subject_rate;
+        rust.collection_previous_comment = rust.subject_comment.clone();
         rust.subject_collection_type = collection_type;
         rust.collection_pending = true;
         rust.error = QString::default();
@@ -625,6 +635,7 @@ impl qobject::Bangumi {
             id,
             collection_type: Some(collection_type),
             rate: None,
+            comment: None,
             generation,
         });
         drop(rust);
@@ -653,6 +664,7 @@ impl qobject::Bangumi {
         }
         rust.collection_previous_type = rust.subject_collection_type;
         rust.collection_previous_rate = rust.subject_rate;
+        rust.collection_previous_comment = rust.subject_comment.clone();
         rust.subject_rate = rate;
         rust.collection_pending = true;
         rust.error = QString::default();
@@ -667,6 +679,56 @@ impl qobject::Bangumi {
             id,
             collection_type: None,
             rate: Some(rate),
+            comment: None,
+            generation,
+        });
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    pub fn set_subject_comment(mut self: Pin<&mut Self>, comment: QString) {
+        let comment = comment.to_string();
+        let comment = comment.trim();
+        let mut rust = self.as_mut().rust_mut();
+        if !rust.logged_in {
+            rust.error = QString::from("请先登录 Bangumi");
+            drop(rust);
+            self.as_mut().notify();
+            return;
+        }
+        if rust.subject_collection_type <= 0 {
+            rust.error = QString::from("先加入收藏再写短评");
+            drop(rust);
+            self.as_mut().notify();
+            return;
+        }
+        if comment.chars().count() > 380 {
+            rust.error = QString::from("短评最多 380 字");
+            drop(rust);
+            self.as_mut().notify();
+            return;
+        }
+        if rust.collection_pending || rust.subject_comment == QString::from(comment) {
+            return;
+        }
+        rust.collection_previous_type = rust.subject_collection_type;
+        rust.collection_previous_rate = rust.subject_rate;
+        rust.collection_previous_comment = rust.subject_comment.clone();
+        rust.subject_comment = QString::from(comment);
+        rust.collection_pending = true;
+        rust.error = QString::default();
+        rust.status = QString::from(if comment.is_empty() {
+            "正在清除短评…"
+        } else {
+            "正在保存短评…"
+        });
+        let id = rust.subject_id;
+        let generation = rust.subject_generation;
+        rust.enqueue(Command::SetCollection {
+            id,
+            collection_type: None,
+            rate: None,
+            comment: Some(comment.to_owned()),
             generation,
         });
         drop(rust);
@@ -946,6 +1008,7 @@ impl qobject::Bangumi {
                     watched_total,
                     collection_type,
                     rate,
+                    comment,
                     final_event,
                 } => {
                     if generation == rust.episode_states_generation && id == rust.subject_id {
@@ -954,6 +1017,7 @@ impl qobject::Bangumi {
                         if !rust.collection_pending {
                             rust.subject_collection_type = collection_type;
                             rust.subject_rate = rate;
+                            rust.subject_comment = QString::from(comment);
                         }
                         if rust.episode_state_pending_id == 0 {
                             rust.episode_states.clear();
@@ -1027,6 +1091,7 @@ impl qobject::Bangumi {
                     id,
                     collection_type,
                     rate,
+                    comment,
                     generation,
                     error,
                     final_event,
@@ -1036,6 +1101,7 @@ impl qobject::Bangumi {
                         if let Some(error) = error {
                             rust.subject_collection_type = rust.collection_previous_type;
                             rust.subject_rate = rust.collection_previous_rate;
+                            rust.subject_comment = rust.collection_previous_comment.clone();
                             rust.error = QString::from(error.as_str());
                             rust.status = QString::from("更新收藏失败");
                         } else if let Some(collection_type) = collection_type {
@@ -1052,9 +1118,17 @@ impl qobject::Bangumi {
                             } else {
                                 "评分已清除"
                             });
+                        } else if let Some(comment) = comment {
+                            rust.subject_comment = QString::from(comment.as_str());
+                            rust.status = QString::from(if comment.is_empty() {
+                                "短评已清除"
+                            } else {
+                                "短评已保存"
+                            });
                         }
                         rust.collection_previous_type = 0;
                         rust.collection_previous_rate = 0;
+                        rust.collection_previous_comment = QString::default();
                     }
                     if final_event {
                         rust.finish_one();
