@@ -39,6 +39,8 @@ pub mod qobject {
         #[qproperty(bool, bt_active, cxx_name = "btActive", READ, NOTIFY = changed)]
         #[qproperty(f64, bt_progress, cxx_name = "btProgress", READ, NOTIFY = changed)]
         #[qproperty(QString, bt_status, cxx_name = "btStatus", READ, NOTIFY = changed)]
+        #[qproperty(i32, context_subject_id, cxx_name = "contextSubjectId", READ, NOTIFY = changed)]
+        #[qproperty(f64, context_episode, cxx_name = "contextEpisode", READ, NOTIFY = changed)]
         type Player = super::PlayerRust;
 
         #[qsignal]
@@ -55,6 +57,26 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "openMagnet"]
         fn open_magnet(self: Pin<&mut Self>, magnet: QString);
+
+        #[qinvokable]
+        #[cxx_name = "openMagnetWithContext"]
+        fn open_magnet_with_context(
+            self: Pin<&mut Self>,
+            magnet: QString,
+            title: QString,
+            subject_id: i32,
+            episode: f64,
+        );
+
+        #[qinvokable]
+        #[cxx_name = "openTorrent"]
+        fn open_torrent(
+            self: Pin<&mut Self>,
+            url: QString,
+            title: QString,
+            subject_id: i32,
+            episode: f64,
+        );
 
         #[qinvokable]
         #[cxx_name = "togglePause"]
@@ -117,6 +139,8 @@ pub struct PlayerRust {
     bt_subtitle_slot: Option<SubtitleSlot>,
     bt_speed: u64,
     bt_note: String,
+    context_subject_id: i32,
+    context_episode: f64,
     events: Arc<Mutex<Vec<(u64, StartEvent)>>>,
     embed_generation: u64,
     initial_path: String,
@@ -147,10 +171,21 @@ impl Default for PlayerRust {
             bt_subtitle_slot: None,
             bt_speed: 0,
             bt_note: String::new(),
+            context_subject_id: 0,
+            context_episode: 0.0,
             events: Arc::new(Mutex::new(Vec::new())),
             embed_generation: 0,
             initial_path: std::env::args().nth(1).unwrap_or_default(),
         }
+    }
+}
+
+fn normal_title(title: QString) -> String {
+    let title = title.to_string();
+    if title.trim().is_empty() {
+        "BT 磁力".to_owned()
+    } else {
+        title
     }
 }
 
@@ -300,7 +335,10 @@ impl qobject::Player {
         if path.is_empty() {
             return;
         }
-        if path.starts_with("magnet:") {
+        if path.starts_with("magnet:")
+            || path.starts_with("http://")
+            || path.starts_with("https://")
+        {
             self.as_mut().open_magnet(QString::from(path.as_str()));
             return;
         }
@@ -312,10 +350,42 @@ impl qobject::Player {
     }
 
     pub fn open_magnet(mut self: Pin<&mut Self>, magnet: QString) {
-        let magnet = magnet.to_string();
-        let magnet = magnet.trim().to_owned();
-        if magnet.is_empty() {
-            self.as_mut().rust_mut().error = QString::from("没有磁力链接");
+        self.as_mut()
+            .open_bt_source(magnet.to_string(), "BT 磁力".to_owned(), 0, 0.0);
+    }
+
+    pub fn open_magnet_with_context(
+        mut self: Pin<&mut Self>,
+        magnet: QString,
+        title: QString,
+        subject_id: i32,
+        episode: f64,
+    ) {
+        self.as_mut()
+            .open_bt_source(magnet.to_string(), normal_title(title), subject_id, episode);
+    }
+
+    pub fn open_torrent(
+        mut self: Pin<&mut Self>,
+        url: QString,
+        title: QString,
+        subject_id: i32,
+        episode: f64,
+    ) {
+        self.as_mut()
+            .open_bt_source(url.to_string(), normal_title(title), subject_id, episode);
+    }
+
+    fn open_bt_source(
+        mut self: Pin<&mut Self>,
+        source: String,
+        title: String,
+        subject_id: i32,
+        episode: f64,
+    ) {
+        let source = source.trim().to_owned();
+        if source.is_empty() {
+            self.as_mut().rust_mut().error = QString::from("没有种子地址");
             self.as_mut().notify();
             return;
         }
@@ -341,13 +411,15 @@ impl qobject::Player {
         let slot: SubtitleSlot = Arc::new(Mutex::new(None));
         let bt_events = Arc::new(Mutex::new(Vec::new()));
         let events = Arc::clone(&bt_events);
-        let session = BtSession::start(&magnet, config, move |event| {
+        let session = BtSession::start(&source, config, move |event| {
             push_bt_event(&events, event);
         });
 
         {
             let mut rust = self.as_mut().rust_mut();
-            rust.title = QString::from("BT 磁力");
+            rust.title = QString::from(title.as_str());
+            rust.context_subject_id = subject_id;
+            rust.context_episode = episode;
             rust.playing = false;
             rust.paused = false;
             rust.position = 0.0;

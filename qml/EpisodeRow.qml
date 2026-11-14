@@ -8,12 +8,20 @@ Rectangle {
     property var item: ({})
     property var theme
 
+    signal activated(var item)
+
     implicitHeight: 58
     radius: theme.radiusControl
     color: hover.hovered ? theme.hover : "transparent"
 
     HoverHandler {
         id: hover
+        cursorShape: Qt.PointingHandCursor
+    }
+
+    MouseArea {
+        anchors.fill: parent
+        onClicked: row.activated(row.item)
     }
 
     RowLayout {

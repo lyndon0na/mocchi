@@ -68,16 +68,18 @@ pub struct Session {
 
 impl Session {
     pub fn start(
-        magnet: &str,
+        source: &str,
         config: Config,
         notify: impl Fn(Event) + Send + Sync + 'static,
     ) -> Result<Self, String> {
-        let magnet = magnet.trim().to_owned();
-        let lower = magnet.to_ascii_lowercase();
-        if !lower.starts_with("magnet:?") {
-            return Err("请粘贴 magnet:? 开头的磁力链接".to_owned());
+        let source = source.trim().to_owned();
+        let lower = source.to_ascii_lowercase();
+        let is_magnet = lower.starts_with("magnet:?");
+        let is_torrent_url = lower.starts_with("http://") || lower.starts_with("https://");
+        if !is_magnet && !is_torrent_url {
+            return Err("请粘贴磁力链接或 http(s) 种子地址".to_owned());
         }
-        if !lower.contains("xt=urn:btih:") {
+        if is_magnet && !lower.contains("xt=urn:btih:") {
             return Err("磁力链接缺少 btih 信息哈希".to_owned());
         }
         config.prepare()?;
@@ -87,7 +89,7 @@ impl Session {
         let notify = Arc::new(notify);
         std::thread::Builder::new()
             .name("ani-qt-bt".to_owned())
-            .spawn(move || run(magnet, config, thread_stop, notify))
+            .spawn(move || run(source, config, thread_stop, notify))
             .map_err(|err| format!("无法启动 BT 后台线程：{err}"))?;
         Ok(Self { stop })
     }
@@ -104,12 +106,12 @@ impl Drop for Session {
 }
 
 fn run(
-    magnet: String,
+    source: String,
     config: Config,
     stop: Arc<StopToken>,
     notify: Arc<dyn Fn(Event) + Send + Sync>,
 ) {
-    let result = run_inner(&magnet, config, Arc::clone(&stop), Arc::clone(&notify));
+    let result = run_inner(&source, config, Arc::clone(&stop), Arc::clone(&notify));
     if let Err(reason) = result {
         if !stop.is_stopped() {
             notify(Event::Failed(reason));
@@ -119,7 +121,7 @@ fn run(
 }
 
 fn run_inner(
-    magnet: &str,
+    source: &str,
     config: Config,
     stop: Arc<StopToken>,
     notify: Arc<dyn Fn(Event) + Send + Sync>,
@@ -151,13 +153,13 @@ fn run_inner(
 
         let added = tokio::select! {
             result = session.add_torrent(
-                AddTorrent::from_url(magnet),
+                AddTorrent::from_url(source),
                 Some(AddTorrentOptions {
                     paused: true,
                     overwrite: true,
                     ..AddTorrentOptions::default()
                 }),
-            ) => result.map_err(|err| format!("添加磁力失败：{err}"))?,
+            ) => result.map_err(|err| format!("添加种子失败：{err}"))?,
             _ = wait_stopped(&stop) => {
                 session.stop().await;
                 return Ok(());
@@ -399,10 +401,10 @@ mod tests {
 
     #[test]
     fn rejects_non_magnet_input_without_spawning() {
-        let err = Session::start("https://example.com/video.mkv", config(), |_| {})
+        let err = Session::start("ftp://example.com/video.mkv", config(), |_| {})
             .err()
             .unwrap();
-        assert!(err.contains("magnet:?"));
+        assert!(err.contains("磁力") && err.contains("种子"));
     }
 
     #[test]

@@ -4,6 +4,7 @@ mod cxxqt_object;
 mod player;
 mod session;
 mod settings;
+mod source_bridge;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 

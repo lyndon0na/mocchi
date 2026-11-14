@@ -7,6 +7,11 @@ Dialog {
 
     property var backend
     property var theme
+    property string contextTitle: ""
+    property int contextSubjectId: 0
+    property int contextEpisode: 0
+
+    signal playRequested()
 
     title: "BT 磁力播放"
     modal: true
@@ -69,8 +74,13 @@ Dialog {
     function start() {
         if (magnetField.text.trim().length === 0)
             return
-        backend.openMagnet(magnetField.text)
+        if (contextTitle.length > 0)
+            backend.openMagnetWithContext(magnetField.text, contextTitle,
+                                          contextSubjectId, contextEpisode)
+        else
+            backend.openMagnet(magnetField.text)
         magnetField.clear()
         dialog.close()
+        dialog.playRequested()
     }
 }

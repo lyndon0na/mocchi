@@ -7,6 +7,8 @@ Item {
 
     property var bangumi
     property var theme
+    property var source
+    property var backend
     property int subjectId: 0
     property var subject: null
     property var episodes: []
@@ -17,6 +19,7 @@ Item {
     property string lastSubjectJson: ""
     property string lastEpisodesJson: ""
     signal back()
+    signal playRequested()
 
     readonly property var tabs: [
         { label: "本篇", value: 0 },
@@ -107,6 +110,30 @@ Item {
         }
     }
 
+    function openEpisode(item) {
+        if (!item)
+            return
+        var number = item.ep > 0 ? Math.round(item.ep) : Math.round(item.sort || 0)
+        episodeDialog.subjectId = subjectId
+        episodeDialog.subjectTitle = subject ? subject.title : ""
+        episodeDialog.episodeNumber = number
+        episodeDialog.episodeType = item.ep_type
+        episodeDialog.episodeLabel = item.type_label === "本篇"
+            ? "第 " + item.number + " 集"
+            : item.type_label + " " + item.number
+        var titles = []
+        if (subject) {
+            if (subject.title)
+                titles.push(subject.title)
+            if (subject.name && titles.indexOf(subject.name) < 0)
+                titles.push(subject.name)
+            if (subject.name_cn && titles.indexOf(subject.name_cn) < 0)
+                titles.push(subject.name_cn)
+        }
+        episodeDialog.titles = titles
+        episodeDialog.open()
+    }
+
     onSubjectIdChanged: load()
     onActiveTypeChanged: refreshShown()
 
@@ -132,9 +159,9 @@ Item {
         RowLayout {
             Layout.fillWidth: true
 
-            Button {
+            KFlatButton {
                 text: "← 返回"
-                flat: true
+                theme: page.theme
                 onClicked: page.back()
             }
 
@@ -391,6 +418,7 @@ Item {
                                 width: content.width
                                 item: modelData
                                 theme: page.theme
+                                onActivated: function (item) { page.openEpisode(item) }
                             }
                         }
                     }
@@ -419,5 +447,13 @@ Item {
                 }
             }
         }
+    }
+
+    EpisodeDialog {
+        id: episodeDialog
+        source: page.source
+        backend: page.backend
+        theme: page.theme
+        onPlayRequested: page.playRequested()
     }
 }

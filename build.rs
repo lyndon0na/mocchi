@@ -3,11 +3,13 @@ use cxx_qt_build::{CxxQtBuilder, QmlModule};
 const QML_FILES: &[&str] = &[
     "qml/main.qml",
     "qml/KTheme.qml",
+    "qml/KFlatButton.qml",
     "qml/PlayerPage.qml",
     "qml/Sidebar.qml",
     "qml/LibraryPage.qml",
     "qml/SearchPage.qml",
     "qml/SubjectPage.qml",
+    "qml/EpisodeDialog.qml",
     "qml/LoginDialog.qml",
     "qml/BtDialog.qml",
     "qml/SubjectCard.qml",
@@ -68,7 +70,11 @@ fn main() {
     }
 
     let mut builder = CxxQtBuilder::new_qml_module(module)
-        .files(["src/cxxqt_object.rs", "src/bangumi_bridge.rs"])
+        .files([
+            "src/cxxqt_object.rs",
+            "src/bangumi_bridge.rs",
+            "src/source_bridge.rs",
+        ])
         .qt_module("Quick")
         .qt_module("Qml");
     for file in CPP_FILES {

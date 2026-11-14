@@ -1,10 +1,11 @@
 # ani-bt
 
-ani-qt 的按需 BT 片源：磁力 → 选视频 → 只下需要的文件 → 本地 HTTP Range 串流。
+ani-qt 的按需 BT 片源：磁力或 `.torrent` URL → 选视频 → 只下需要的文件 →
+本地 HTTP Range 串流。
 
 ```text
 磁力链接
-  → librqbit 解析元数据（paused）
+  → librqbit 解析磁力 / 下载 `.torrent` 元数据（paused）
   → 选最大且非 sample 的视频
   → only_files = 视频 + 匹配字幕
   → 本地 127.0.0.1 随机令牌 URL

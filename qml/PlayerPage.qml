@@ -233,14 +233,15 @@ Item {
             anchors.rightMargin: page.theme.gapMd
             spacing: page.theme.gapSm
 
-            Button {
-                text: "← 番剧库"
-                flat: true
+            KFlatButton {
+                text: "← 返回"
+                theme: page.theme
                 onClicked: page.back()
             }
 
             Label {
                 text: page.backend.title.length > 0 ? page.backend.title : "播放器"
+                color: page.theme.textPrimary
                 elide: Text.ElideRight
                 font.pixelSize: page.theme.fontSection
                 font.bold: true

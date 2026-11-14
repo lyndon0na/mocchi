@@ -29,9 +29,9 @@ Rectangle {
             elide: Text.ElideRight
         }
 
-        Button {
+        KFlatButton {
             text: "关闭"
-            flat: true
+            theme: banner.theme
             onClicked: banner.dismissed()
         }
     }

@@ -6,7 +6,8 @@ Linux 原生番剧客户端：Bangumi 管理番剧，BT 与 PikPak 秒传提供�
 技术栈与 kichi 一致：Rust + cxx-qt/QML + 进程内 libmpv + Wayland 原生 subsurface。
 
 当前已完成播放器骨架（M0/M2）、Bangumi 番剧管理（M1，只读）、PikPak 底层
-crate（M3）与 BT 按需串流（M4）。PikPak 还没有接到界面；BT 已有手动磁力入口。
+crate（M3）与 BT 按需串流（M4）。PikPak 还没有接到界面；番剧详情已经能按集
+搜索 AniBT 片源并直接播放。
 
 ## 现在能做什么
 
@@ -16,6 +17,7 @@ crate（M3）与 BT 按需串流（M4）。PikPak 还没有接到界面；BT 已
 - 全屏、快捷键、控制条自动隐藏、播完停在最后一帧并可重播
 - Bangumi 番剧搜索、我的收藏 / 在看、详情与剧集列表
 - 公开搜索无需登录；登录后读取自己的收藏，token 只写入系统钥匙串
+- 番剧详情点某一集 → 自动搜 AniBT 片源，候选按字幕组 / 分辨率 / 字幕排序
 - 粘贴磁力链接，按需下载当前视频与匹配字幕，通过本地 Range 串流播放
 - KDE Plasma Wayland 真机验证过；X11 未支持
 
@@ -26,6 +28,10 @@ PikPak 底层库 `ani-pikpak` 已能完成「磁力解析 → 秒传 → 文件�
 BT 由独立 crate `ani-bt` 负责：librqbit 只下载选中的视频与字幕，本地 HTTP
 服务只绑定 `127.0.0.1` 并带随机令牌，mpv 通过 Range 请求按播放位置补 piece。
 用法与边界见 [`ani-bt/README.md`](ani-bt/README.md)。
+
+片源搜索由 `ani-source` 负责：番剧详情点某一集，会按 Bangumi ID + 集数查
+AniBT 公开 RSS，空结果时回退到整季合集和标题搜索。用法与边界见
+[`ani-source/README.md`](ani-source/README.md)。
 
 快捷键：`空格` 播放/暂停 · `←` `→` 快退/快进 10 秒 · `F` 全屏 · `Esc` 退出全屏 · `M` 静音
 
@@ -49,6 +55,7 @@ cargo build
 
 ```sh
 cargo test -p ani-pikpak
+cargo test -p ani-source
 ```
 
 调试用环境变量：
@@ -62,6 +69,7 @@ cargo test -p ani-pikpak
 - `ANI_BT_CACHE_DIR`：BT 与字幕缓存根目录（默认 `~/.cache/ani-qt`）
 - `ANI_BT_DOWNLOAD_DIR`：种子文件落盘目录（默认 `<cache>/bt`）
 - `ANI_SUB_LANG`：外挂字幕语言偏好，逗号分隔（默认中文优先）
+- `ANI_SOURCE_ANIBT_BASE`：覆盖 AniBT 地址（测试时指向本地 mock）
 
 ### Bangumi 登录
 
@@ -79,8 +87,8 @@ M1 只读：收藏状态修改、评分、看到第几集暂不回写。
 
 ### BT 播放
 
-播放页顶栏点「BT 磁力」，粘贴 `magnet:?xt=urn:btih:…` 即可。也可以直接从
-命令行启动：
+播放页顶栏点「BT 磁力」，粘贴 `magnet:?xt=urn:btih:…` 或 `http(s)://…torrent`
+即可；选集面板里的候选会直接走 `.torrent` URL。也可以直接从命令行启动：
 
 ```sh
 ./target/debug/ani-qt 'magnet:?xt=urn:btih:...'
@@ -94,6 +102,16 @@ M4 的行为边界：
   `forced` 会排在完整对话字幕之后。
 - 磁力没有 peer / tracker 时会停在「获取种子信息」，可以点「停止」退出。
 - 缓存不会自动清理；需要时删除 `~/.cache/ani-qt/bt` 与 `~/.cache/ani-qt/subs`。
+
+### 选集与片源搜索
+
+番剧详情里点任意一集，会打开片源面板：
+
+- 本篇按 Bangumi ID + 集数查 AniBT 公开 RSS；没有单集会回退到包含该集的合集，
+  再空则按标题搜索。
+- SP / OP / ED 暂不自动搜源，仍可用「本地文件」或「粘贴磁力」。
+- 候选按中文字幕、内封、1080p、单集大小排序；点一行直接用 BT 播放。
+- 搜索失败时面板会保留手动入口，不会把整个详情页卡住。
 
 安装桌面文件（消除启动时 `App info not found for 'io.ani.AniQt'` 的 portal 警告）：
 
@@ -132,7 +150,8 @@ install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/io.ani
 - M2：播放器体验完善（已完成，早期编号保留）
 - M3：`ani-pikpak` 独立 crate（auth / http / resource / media 秒传取链，已完成；单测不碰真实账号）
 - M4：librqbit BT + 本地流 + 字幕匹配（已完成）
-- M5：打包（.desktop、AppImage）、设置页
+- M5：PikPak 接入、设置页、观看进度
+- M6：打包（.desktop、AppImage）
 
 ## 验证边界
 

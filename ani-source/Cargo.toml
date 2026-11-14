@@ -1,0 +1,15 @@
+[package]
+name = "ani-source"
+description = "ani-qt 的番剧片源搜索：AniBT RSS → 候选种子"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+percent-encoding = "2"
+roxmltree = "0.21"
+serde = { version = "1", features = ["derive"] }
+ureq = "3"
+
+[dev-dependencies]
+httpmock = "0.9"

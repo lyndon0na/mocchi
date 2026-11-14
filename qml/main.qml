@@ -17,8 +17,10 @@ ApplicationWindow {
     title: root.playerMode && backend.title.length > 0
         ? backend.title + " · ani-qt"
         : "ani-qt · " + root.sectionTitle
-    // 视频是 Qt 窗口下面的原生 wl_subsurface；播放页必须透明。
-    color: root.playerMode ? "transparent" : theme.surface
+    // 视频是 Qt 窗口下面的原生 wl_subsurface；窗口始终保持透明，
+    // 非播放页由下面这层 QML 背景负责不透明，避免退出播放时切换
+    // 窗口 alpha 造成一帧闪烁。
+    color: "transparent"
 
     palette.window: theme.surface
     palette.windowText: theme.textPrimary
@@ -43,16 +45,32 @@ ApplicationWindow {
         id: bangumi
     }
 
+    Source {
+        id: source
+    }
+
     // 0 番剧库 / 1 搜索 / 2 详情 / 3 播放器
     property int route: 0
     property int previousRoute: 0
+    property int detailReturnRoute: 0
     readonly property bool playerMode: route === 3
 
     function navigate(index) {
+        if (index === 3 && route !== 3)
+            previousRoute = route
         route = index
     }
 
+    function enterPlayer() {
+        if (route !== 3) {
+            previousRoute = route
+            route = 3
+        }
+    }
+
     function openSubject(id) {
+        if (route !== 2)
+            detailReturnRoute = route
         previousRoute = route
         subjectPage.subjectId = id
         route = 2
@@ -60,6 +78,10 @@ ApplicationWindow {
 
     function goBack() {
         route = previousRoute
+    }
+
+    function backFromDetail() {
+        route = detailReturnRoute
     }
 
     function toggleFullscreen() {
@@ -71,14 +93,27 @@ ApplicationWindow {
 
     onRouteChanged: {
         if (route !== 3 && backend.hasVideo) {
-            backend.stop()
-            root.visibility = Window.Windowed
+            if (root.visibility === Window.FullScreen)
+                root.visibility = Window.Windowed
+            stopVideoTimer.restart()
         }
     }
 
-    Item {
+    // 等非播放页先画出不透明背景，再拆视频 surface；避免退出时
+    // 合成器短暂看到窗口底层。
+    Timer {
+        id: stopVideoTimer
+        interval: 90
+        onTriggered: {
+            if (!root.playerMode)
+                backend.stop()
+        }
+    }
+
+    Rectangle {
         anchors.fill: parent
         visible: !root.playerMode
+        color: theme.surface
 
         RowLayout {
             anchors.fill: parent
@@ -119,7 +154,10 @@ ApplicationWindow {
                     id: subjectPage
                     bangumi: bangumi
                     theme: theme
-                    onBack: root.goBack()
+                    source: source
+                    backend: backend
+                    onBack: root.backFromDetail()
+                    onPlayRequested: root.enterPlayer()
                 }
             }
         }
@@ -132,7 +170,7 @@ ApplicationWindow {
         backend: backend
         theme: theme
         isFullscreen: root.visibility === Window.FullScreen
-        onBack: root.navigate(0)
+        onBack: root.goBack()
         onToggleFullscreen: root.toggleFullscreen()
     }
 
@@ -146,12 +184,16 @@ ApplicationWindow {
         interval: 80
         repeat: true
         running: true
-        onTriggered: bangumi.tick()
+        onTriggered: {
+            bangumi.tick()
+            source.tick()
+        }
     }
 
     onClosing: function (close) {
         backend.shutdown()
         bangumi.shutdown()
+        source.shutdown()
     }
 
     Component.onCompleted: {
@@ -160,4 +202,5 @@ ApplicationWindow {
         if (Qt.application.arguments.length > 1)
             root.route = 3
     }
+
 }
