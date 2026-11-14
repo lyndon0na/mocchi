@@ -4,6 +4,7 @@
 //! 分别由 `auth`、`resource`、`media` 解释。
 
 use std::time::Duration;
+use std::time::Instant;
 
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -60,6 +61,9 @@ impl HttpClient {
         access: Option<&str>,
         captcha: Option<&str>,
     ) -> Result<T> {
+        let started = Instant::now();
+        let action = action_for(method.as_str(), url);
+        eprintln!("[ani-pikpak] {action}");
         let response = match method {
             HttpMethod::Get => self.authorized(self.agent.get(url), access, captcha).call(),
             HttpMethod::Post => {
@@ -69,7 +73,16 @@ impl HttpClient {
                     .send_json(body)
             }
         };
-        decode_json(response)
+        let result = decode_json(response);
+        eprintln!(
+            "[ani-pikpak] {action} → {}（{} ms）",
+            match &result {
+                Ok(_) => "ok".to_owned(),
+                Err(error) => error.to_string(),
+            },
+            started.elapsed().as_millis()
+        );
+        result
     }
 
     pub(crate) fn call_form<T: DeserializeOwned>(
@@ -78,12 +91,24 @@ impl HttpClient {
         fields: &[(&str, &str)],
         captcha: Option<&str>,
     ) -> Result<T> {
+        let started = Instant::now();
+        let action = action_for("POST", url);
+        eprintln!("[ani-pikpak] {action}");
         let body = form_encode(fields);
         let response = self
             .authorized(self.agent.post(url), None, captcha)
             .header("Content-Type", "application/x-www-form-urlencoded")
             .send(body.as_bytes());
-        decode_json(response)
+        let result = decode_json(response);
+        eprintln!(
+            "[ani-pikpak] {action} → {}（{} ms）",
+            match &result {
+                Ok(_) => "ok".to_owned(),
+                Err(error) => error.to_string(),
+            },
+            started.elapsed().as_millis()
+        );
+        result
     }
 
     /// 发出请求但忽略成功响应体（部分写接口成功时返回空体）。
@@ -95,6 +120,9 @@ impl HttpClient {
         access: Option<&str>,
         captcha: Option<&str>,
     ) -> Result<()> {
+        let started = Instant::now();
+        let action = action_for(method.as_str(), url);
+        eprintln!("[ani-pikpak] {action}");
         let response = match method {
             HttpMethod::Get => self.authorized(self.agent.get(url), access, captcha).call(),
             HttpMethod::Post => {
@@ -104,14 +132,32 @@ impl HttpClient {
                     .send_json(body)
             }
         };
-        let mut response =
-            response.map_err(|error| Error::Network(network_error_message(&error)))?;
+        let mut response = match response {
+            Ok(response) => response,
+            Err(cause) => {
+                let error = Error::Network(network_error_message(&cause));
+                eprintln!(
+                    "[ani-pikpak] {action} → {error}（{} ms）",
+                    started.elapsed().as_millis()
+                );
+                return Err(error);
+            }
+        };
         let status = response.status().as_u16();
         if (200..300).contains(&status) {
+            eprintln!(
+                "[ani-pikpak] {action} → {status}（{} ms）",
+                started.elapsed().as_millis()
+            );
             return Ok(());
         }
         let text = response.body_mut().read_to_string().unwrap_or_default();
-        Err(api_error(status, &text))
+        let error = api_error(status, &text);
+        eprintln!(
+            "[ani-pikpak] {action} → {error}（{} ms）",
+            started.elapsed().as_millis()
+        );
+        Err(error)
     }
 
     fn authorized<B>(
@@ -215,7 +261,7 @@ fn network_error_message(error: &ureq::Error) -> String {
 }
 
 /// 完整百分号转义；refresh token 里可能出现 `+`、`/`、`=`。
-fn percent_encode(text: &str) -> String {
+pub(crate) fn percent_encode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {
         match byte {

@@ -2,6 +2,7 @@
 
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::QString;
@@ -9,10 +10,14 @@ use cxx_qt_lib::QString;
 use ani_bt::{Config as BtConfig, Event as BtEvent, Session as BtSession};
 
 use crate::history::{HistoryStore, PlaybackMeta, SourceKind, END_MARGIN_SECONDS};
+use crate::pikpak::worker::{self, Command as PikPakCommand, PlaybackEvent};
 use crate::player::embed;
 use crate::player::subtitles::{SubtitleAssets, SubtitleSlot};
 use crate::player::{EndReason, PlaybackExtras, StartEvent};
 use crate::session::download::Cancel;
+
+/// 取链阶段长时间没有进展就回退 BT，避免界面无限停在加载状态。
+const PIKPAK_RESOLVE_TIMEOUT: Duration = Duration::from_secs(75);
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -40,6 +45,8 @@ pub mod qobject {
         #[qproperty(bool, bt_active, cxx_name = "btActive", READ, NOTIFY = changed)]
         #[qproperty(f64, bt_progress, cxx_name = "btProgress", READ, NOTIFY = changed)]
         #[qproperty(QString, bt_status, cxx_name = "btStatus", READ, NOTIFY = changed)]
+        #[qproperty(bool, resolving, READ, NOTIFY = changed)]
+        #[qproperty(QString, resolve_status, cxx_name = "resolveStatus", READ, NOTIFY = changed)]
         #[qproperty(i32, context_subject_id, cxx_name = "contextSubjectId", READ, NOTIFY = changed)]
         #[qproperty(f64, context_episode, cxx_name = "contextEpisode", READ, NOTIFY = changed)]
         #[qproperty(QString, continue_json, cxx_name = "continueJson", READ, NOTIFY = changed)]
@@ -94,6 +101,22 @@ pub mod qobject {
         fn open_torrent(
             self: Pin<&mut Self>,
             url: QString,
+            title: QString,
+            subject_id: i32,
+            episode: f64,
+            episode_type: i32,
+            subject_title: QString,
+            episode_label: QString,
+            cover: QString,
+        );
+
+        #[qinvokable]
+        #[cxx_name = "openRelease"]
+        fn open_release(
+            self: Pin<&mut Self>,
+            infohash: QString,
+            torrent_url: QString,
+            prefer_pikpak: bool,
             title: QString,
             subject_id: i32,
             episode: f64,
@@ -172,6 +195,12 @@ pub struct PlayerRust {
     bt_subtitle_slot: Option<SubtitleSlot>,
     bt_speed: u64,
     bt_note: String,
+    resolving: bool,
+    resolve_status: QString,
+    resolve_deadline: Option<Instant>,
+    pikpak_events: Arc<Mutex<Vec<PlaybackEvent>>>,
+    pikpak_generation: u64,
+    playback_source: String,
     context_subject_id: i32,
     context_episode: f64,
     continue_json: QString,
@@ -209,6 +238,12 @@ impl Default for PlayerRust {
             bt_subtitle_slot: None,
             bt_speed: 0,
             bt_note: String::new(),
+            resolving: false,
+            resolve_status: QString::default(),
+            resolve_deadline: None,
+            pikpak_events: worker::service().playback_events(),
+            pikpak_generation: 0,
+            playback_source: String::new(),
             context_subject_id: 0,
             context_episode: 0.0,
             continue_json,
@@ -283,10 +318,34 @@ impl PlaybackContext {
 fn normal_title(title: QString) -> String {
     let title = title.to_string();
     if title.trim().is_empty() {
-        "BT 磁力".to_owned()
+        "磁力播放".to_owned()
     } else {
         title
     }
+}
+
+fn is_magnet(source: &str) -> bool {
+    let lower = source.trim().to_ascii_lowercase();
+    lower.starts_with("magnet:?") && lower.contains("xt=urn:btih:")
+}
+
+fn magnet_for_infohash(infohash: &str) -> Option<String> {
+    let hash = infohash.trim();
+    if hash.len() == 40 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Some(format!("magnet:?xt=urn:btih:{}", hash.to_ascii_lowercase()))
+    } else {
+        None
+    }
+}
+
+fn episode_number(episode: f64) -> Option<u32> {
+    if episode.is_finite() && episode >= 1.0 {
+        let value = episode.round();
+        if value <= f64::from(u32::MAX) {
+            return Some(value as u32);
+        }
+    }
+    None
 }
 
 fn file_title(path: &str) -> String {
@@ -365,6 +424,14 @@ impl PlayerRust {
         let position = (self.position.max(0.0).floor() as u64).min(last_second);
         let near_end = position.saturating_add(END_MARGIN_SECONDS) >= duration;
         self.record_progress(position, duration, completed || near_end)
+    }
+
+    fn cancel_pikpak(&mut self) {
+        worker::service().cancel_playback();
+        self.pikpak_generation = 0;
+        self.resolving = false;
+        self.resolve_status = QString::default();
+        self.resolve_deadline = None;
     }
 }
 
@@ -460,6 +527,8 @@ impl qobject::Player {
             let mut rust = self.as_mut().rust_mut();
             rust.flush_progress(false);
             rust.current = None;
+            rust.cancel_pikpak();
+            rust.playback_source.clear();
         }
         embed::stop();
         self.as_mut().stop_bt();
@@ -531,11 +600,21 @@ impl qobject::Player {
         if path.is_empty() {
             return;
         }
-        if path.starts_with("magnet:")
-            || path.starts_with("http://")
-            || path.starts_with("https://")
-        {
+        if path.starts_with("magnet:") {
             self.as_mut().open_magnet(QString::from(path.as_str()));
+            return;
+        }
+        if path.starts_with("http://") || path.starts_with("https://") {
+            self.as_mut().open_torrent(
+                QString::from(path.as_str()),
+                QString::from("BT 种子"),
+                0,
+                0.0,
+                0,
+                QString::default(),
+                QString::default(),
+                QString::default(),
+            );
             return;
         }
         let subtitle = std::env::args().nth(2).unwrap_or_default();
@@ -547,9 +626,9 @@ impl qobject::Player {
 
     pub fn open_magnet(mut self: Pin<&mut Self>, magnet: QString) {
         let source = magnet.to_string();
-        let context = PlaybackContext::new(
+        let mut context = PlaybackContext::new(
             source.clone(),
-            "BT 磁力".to_owned(),
+            "磁力播放".to_owned(),
             0,
             0.0,
             0,
@@ -558,7 +637,8 @@ impl qobject::Player {
             String::new(),
             String::new(),
         );
-        self.as_mut().open_bt_with_context(source, context);
+        context.meta.source_kind = Some(SourceKind::PikPak);
+        self.as_mut().open_playback_source(source, context, true);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -574,7 +654,7 @@ impl qobject::Player {
         cover: QString,
     ) {
         let source = magnet.to_string();
-        let context = PlaybackContext::new(
+        let mut context = PlaybackContext::new(
             source.clone(),
             normal_title(title),
             subject_id,
@@ -585,7 +665,45 @@ impl qobject::Player {
             cover.to_string(),
             String::new(),
         );
-        self.as_mut().open_bt_with_context(source, context);
+        context.meta.source_kind = Some(SourceKind::PikPak);
+        self.as_mut().open_playback_source(source, context, true);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_release(
+        mut self: Pin<&mut Self>,
+        infohash: QString,
+        torrent_url: QString,
+        prefer_pikpak: bool,
+        title: QString,
+        subject_id: i32,
+        episode: f64,
+        episode_type: i32,
+        subject_title: QString,
+        episode_label: QString,
+        cover: QString,
+    ) {
+        let torrent = torrent_url.to_string();
+        let source = magnet_for_infohash(&infohash.to_string()).unwrap_or_else(|| torrent.clone());
+        let mut context = PlaybackContext::new(
+            source.clone(),
+            normal_title(title),
+            subject_id,
+            episode,
+            episode_type,
+            subject_title.to_string(),
+            episode_label.to_string(),
+            cover.to_string(),
+            String::new(),
+        );
+        let is_pikpak_source = is_magnet(&source);
+        context.meta.source_kind = if is_pikpak_source {
+            Some(SourceKind::PikPak)
+        } else {
+            Some(SourceKind::Torrent)
+        };
+        self.as_mut()
+            .open_playback_source(source, context, prefer_pikpak && is_pikpak_source);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -601,7 +719,7 @@ impl qobject::Player {
         cover: QString,
     ) {
         let source = url.to_string();
-        let context = PlaybackContext::new(
+        let mut context = PlaybackContext::new(
             source.clone(),
             normal_title(title),
             subject_id,
@@ -612,10 +730,108 @@ impl qobject::Player {
             cover.to_string(),
             String::new(),
         );
+        context.meta.source_kind = Some(SourceKind::Torrent);
         self.as_mut().open_bt_with_context(source, context);
     }
 
+    fn open_playback_source(
+        mut self: Pin<&mut Self>,
+        source: String,
+        context: PlaybackContext,
+        prefer_pikpak: bool,
+    ) {
+        let source = source.trim().to_owned();
+        if source.is_empty() {
+            self.as_mut().rust_mut().error = QString::from("没有种子地址");
+            self.as_mut().notify();
+            return;
+        }
+        if !prefer_pikpak || !is_magnet(&source) {
+            let mut context = context;
+            context.meta.source_kind = Some(SourceKind::from_source(&source));
+            self.as_mut().open_bt_with_context(source, context);
+            return;
+        }
+        if let Err(reason) = embed::available() {
+            {
+                let mut rust = self.as_mut().rust_mut();
+                rust.error = QString::from(format!("内嵌播放不可用：{reason}").as_str());
+                rust.status = QString::from("播放失败");
+            }
+            self.as_mut().notify();
+            return;
+        }
+
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.flush_progress(false);
+            rust.current = None;
+            rust.cancel_pikpak();
+        }
+        embed::stop();
+        self.as_mut().stop_bt();
+
+        let title = context.meta.title.clone();
+        let subject_id = context.meta.subject_id;
+        let episode = context.meta.episode;
+        let generation = worker::service().begin_playback();
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.embed_generation = rust.embed_generation.wrapping_add(1);
+            rust.current = Some(context);
+            rust.pikpak_generation = generation;
+            rust.resolving = true;
+            rust.resolve_status = QString::from("正在通过 PikPak 秒传取链…");
+            rust.resolve_deadline = Some(Instant::now() + PIKPAK_RESOLVE_TIMEOUT);
+            rust.playback_source = "PikPak".to_owned();
+            rust.title = QString::from(title.as_str());
+            rust.context_subject_id = subject_id;
+            rust.context_episode = episode;
+            rust.playing = false;
+            rust.paused = false;
+            rust.position = 0.0;
+            rust.duration = 0.0;
+            rust.buffering = true;
+            rust.has_video = false;
+            rust.ended = false;
+            rust.error = QString::default();
+            rust.bt_active = false;
+            rust.bt_progress = 0.0;
+            rust.bt_status = QString::default();
+            rust.status = QString::from("正在通过 PikPak 秒传取链…");
+        }
+        self.as_mut().notify();
+
+        let command = PikPakCommand::ResolvePlayback {
+            generation,
+            magnet: source,
+            episode: episode_number(episode),
+        };
+        if worker::service().sender().send(command).is_err() {
+            let fallback = { self.as_mut().rust_mut().current.take() };
+            if let Some(context) = fallback {
+                let source = context.meta.source.clone();
+                self.as_mut().open_bt_with_context_note(
+                    source,
+                    context,
+                    Some("PikPak 后台服务已停止，已回退 BT".to_owned()),
+                );
+            }
+        }
+    }
+
     fn open_bt_with_context(mut self: Pin<&mut Self>, source: String, context: PlaybackContext) {
+        self.as_mut()
+            .open_bt_with_context_note(source, context, None);
+    }
+
+    fn open_bt_with_context_note(
+        mut self: Pin<&mut Self>,
+        source: String,
+        context: PlaybackContext,
+        note: Option<String>,
+    ) {
+        worker::service().cancel_playback();
         let source = source.trim().to_owned();
         if source.is_empty() {
             self.as_mut().rust_mut().error = QString::from("没有种子地址");
@@ -636,6 +852,9 @@ impl qobject::Player {
             let mut rust = self.as_mut().rust_mut();
             rust.flush_progress(false);
             rust.current = None;
+            rust.pikpak_generation = 0;
+            rust.resolving = false;
+            rust.resolve_status = QString::default();
         }
         embed::stop();
         self.as_mut().stop_bt();
@@ -670,18 +889,26 @@ impl qobject::Player {
             rust.has_video = false;
             rust.ended = false;
             rust.error = QString::default();
+            rust.playback_source = "BT".to_owned();
             rust.bt_progress = 0.0;
-            rust.bt_status = QString::from("正在获取种子信息…");
+            rust.bt_note = note.unwrap_or_default();
+            rust.bt_status = QString::from(
+                if rust.bt_note.is_empty() {
+                    "正在获取种子信息…".to_owned()
+                } else {
+                    format!("正在获取种子信息… · {}", rust.bt_note)
+                }
+                .as_str(),
+            );
             rust.bt_tags = tags;
             rust.bt_speed = 0;
-            rust.bt_note.clear();
             rust.bt_events = bt_events;
             match session {
                 Ok(session) => {
                     rust.bt = Some(session);
                     rust.bt_active = true;
                     rust.bt_subtitle_slot = Some(slot);
-                    rust.status = QString::from("正在获取种子信息…");
+                    rust.status = rust.bt_status.clone();
                 }
                 Err(reason) => {
                     rust.current = None;
@@ -734,6 +961,8 @@ impl qobject::Player {
             let ended = rust.ended;
             rust.flush_progress(ended);
             rust.current = None;
+            rust.cancel_pikpak();
+            rust.playback_source.clear();
         }
         embed::stop();
         self.as_mut().stop_bt();
@@ -760,6 +989,7 @@ impl qobject::Player {
             let ended = rust.ended;
             rust.flush_progress(ended);
             rust.current = None;
+            rust.cancel_pikpak();
         }
         embed::shutdown_all();
         self.as_mut().stop_bt();
@@ -781,7 +1011,11 @@ impl qobject::Player {
                 self.as_mut()
                     .open_local(item.source, item.subtitle, Some(context));
             }
-            SourceKind::Magnet | SourceKind::Torrent => {
+            SourceKind::Magnet | SourceKind::PikPak => {
+                self.as_mut()
+                    .open_playback_source(item.source, context, true);
+            }
+            SourceKind::Torrent => {
                 self.as_mut().open_bt_with_context(item.source, context);
             }
         }
@@ -811,14 +1045,29 @@ impl qobject::Player {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             std::mem::take(&mut *queue)
         };
+        let pikpak_events = {
+            let mut queue = self
+                .pikpak_events
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::take(&mut *queue)
+        };
         let start_events = Arc::clone(&self.events);
 
         let mut changed = false;
+        let mut fallback: Option<(String, PlaybackContext, Option<String>)> = None;
         let mut rust = self.as_mut().rust_mut();
         for event in bt_events {
             match event {
                 BtEvent::Resolving => {
-                    rust.bt_status = QString::from("正在获取种子信息…");
+                    rust.bt_status = QString::from(
+                        if rust.bt_note.is_empty() {
+                            "正在获取种子信息…".to_owned()
+                        } else {
+                            format!("正在获取种子信息… · {}", rust.bt_note)
+                        }
+                        .as_str(),
+                    );
                     changed = true;
                 }
                 BtEvent::Streaming {
@@ -872,6 +1121,7 @@ impl qobject::Player {
                             rust.has_video = true;
                             rust.buffering = true;
                             rust.ended = false;
+                            rust.playback_source = "BT".to_owned();
                             rust.status = QString::from("BT 播放中");
                             rust.bt_note = if subtitle_count > 0 {
                                 format!("{subtitle_count} 条字幕待挂载")
@@ -957,6 +1207,104 @@ impl qobject::Player {
                 }
             }
         }
+        for event in pikpak_events {
+            match event {
+                PlaybackEvent::Stage { generation, text }
+                    if generation == rust.pikpak_generation =>
+                {
+                    rust.resolving = true;
+                    rust.resolve_status = QString::from(text.as_str());
+                    rust.resolve_deadline = Some(Instant::now() + PIKPAK_RESOLVE_TIMEOUT);
+                    rust.status = QString::from(text.as_str());
+                    changed = true;
+                }
+                PlaybackEvent::Ready {
+                    generation,
+                    url,
+                    label,
+                    file_name,
+                } if generation == rust.pikpak_generation => {
+                    rust.resolving = false;
+                    rust.resolve_status = QString::default();
+                    rust.resolve_deadline = None;
+                    rust.pikpak_generation = 0;
+                    let display_title = rust
+                        .current
+                        .as_ref()
+                        .map(|context| context.meta.title.clone())
+                        .filter(|title| !title.trim().is_empty())
+                        .unwrap_or(file_name);
+                    let resume = rust
+                        .current
+                        .as_ref()
+                        .map(|context| context.key())
+                        .and_then(|key| rust.history.resume_for(&key));
+                    let settings = embed::SessionSettings::new(
+                        rust.volume,
+                        rust.muted,
+                        rust.speed,
+                        embed::SubtitleStyle::default(),
+                        String::new(),
+                        String::new(),
+                        Vec::new(),
+                    );
+                    let notify = {
+                        let events = Arc::clone(&start_events);
+                        let generation = rust.embed_generation;
+                        move |event| push_event(&events, generation, event)
+                    };
+                    eprintln!("[ani-qt] PikPak 已就绪：{}（{}）", display_title, label);
+                    match embed::start(
+                        &url,
+                        &display_title,
+                        Arc::new(Cancel::default()),
+                        PlaybackExtras {
+                            resume,
+                            ..PlaybackExtras::default()
+                        },
+                        settings,
+                        notify,
+                    ) {
+                        Ok(_) => {
+                            rust.title = QString::from(display_title.as_str());
+                            rust.has_video = true;
+                            rust.buffering = true;
+                            rust.ended = false;
+                            rust.playback_source = "PikPak".to_owned();
+                            rust.status = QString::from("PikPak 播放中");
+                            rust.error = QString::default();
+                        }
+                        Err(reason) => {
+                            rust.has_video = false;
+                            rust.buffering = false;
+                            rust.status = QString::from("PikPak 播放失败");
+                            rust.error = QString::from(reason.as_str());
+                            rust.current = None;
+                        }
+                    }
+                    changed = true;
+                }
+                PlaybackEvent::Fallback { generation, reason }
+                    if generation == rust.pikpak_generation =>
+                {
+                    eprintln!("[ani-qt] PikPak 事件：请求回退（{reason:?}）");
+                    rust.resolving = false;
+                    rust.resolve_status = QString::default();
+                    rust.resolve_deadline = None;
+                    rust.pikpak_generation = 0;
+                    if let Some(context) = rust.current.clone() {
+                        let source = context.meta.source.clone();
+                        rust.current = None;
+                        rust.has_video = false;
+                        rust.buffering = false;
+                        rust.status = QString::from("PikPak 不可用，正在回退 BT…");
+                        fallback = Some((source, context, reason));
+                        changed = true;
+                    }
+                }
+                _ => {}
+            }
+        }
         for (generation, event) in events {
             if generation != rust.embed_generation {
                 continue;
@@ -966,7 +1314,14 @@ impl qobject::Player {
                     rust.playing = true;
                     rust.paused = false;
                     rust.buffering = false;
-                    rust.status = QString::from("播放中");
+                    rust.status = QString::from(
+                        if rust.playback_source.is_empty() {
+                            "播放中".to_owned()
+                        } else {
+                            format!("{} 播放中", rust.playback_source)
+                        }
+                        .as_str(),
+                    );
                     if let Some(note) = subtitle_note {
                         rust.error = QString::from(note.as_str());
                     }
@@ -1014,6 +1369,32 @@ impl qobject::Player {
             }
         }
 
+        if rust.resolving
+            && fallback.is_none()
+            && rust
+                .resolve_deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            eprintln!("[ani-qt] PikPak 看门狗：取链超时，回退 BT");
+            rust.resolving = false;
+            rust.resolve_status = QString::default();
+            rust.resolve_deadline = None;
+            rust.pikpak_generation = 0;
+            if let Some(context) = rust.current.clone() {
+                let source = context.meta.source.clone();
+                rust.current = None;
+                rust.has_video = false;
+                rust.buffering = false;
+                rust.status = QString::from("PikPak 取链超时，正在回退 BT…");
+                fallback = Some((
+                    source,
+                    context,
+                    Some("PikPak 取链超时，已回退 BT".to_owned()),
+                ));
+                changed = true;
+            }
+        }
+
         if rust.has_video {
             let position = embed::position().unwrap_or(0.0);
             let duration = embed::duration().unwrap_or(0.0);
@@ -1055,8 +1436,10 @@ impl qobject::Player {
                 rust.ended = ended;
                 rust.status = if ended {
                     QString::from("播放结束")
-                } else {
+                } else if rust.playback_source.is_empty() {
                     QString::from("播放中")
+                } else {
+                    QString::from(format!("{} 播放中", rust.playback_source).as_str())
                 };
                 if ended {
                     rust.paused = true;
@@ -1065,6 +1448,10 @@ impl qobject::Player {
             }
         }
         drop(rust);
+        if let Some((source, context, note)) = fallback {
+            self.as_mut()
+                .open_bt_with_context_note(source, context, note);
+        }
         if changed {
             self.as_mut().notify();
         }

@@ -127,7 +127,7 @@ Item {
 
         Text {
             anchors.centerIn: parent
-            visible: !page.backend.hasVideo && !page.backend.btActive
+            visible: !page.backend.hasVideo && !page.backend.btActive && !page.backend.resolving
             text: "打开一个本地视频\n\n空格 播放 / 暂停　　← → 快退 / 快进 10 秒\nF 全屏　　M 静音"
             color: page.theme.videoTextMuted
             font.pixelSize: page.theme.fontSection
@@ -138,7 +138,7 @@ Item {
         Column {
             anchors.centerIn: parent
             spacing: page.theme.gapMd
-            visible: page.backend.btActive && !page.backend.hasVideo
+            visible: (page.backend.btActive || page.backend.resolving) && !page.backend.hasVideo
 
             BusyIndicator {
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -151,11 +151,14 @@ Item {
                 from: 0
                 to: 1
                 value: page.backend.btProgress
+                visible: page.backend.btActive
             }
 
             Label {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: page.backend.btStatus
+                text: page.backend.resolving
+                    ? page.backend.resolveStatus
+                    : page.backend.btStatus
                 color: page.theme.videoTextSecondary
                 font.pixelSize: page.theme.fontBody
             }
@@ -251,7 +254,9 @@ Item {
             Label {
                 text: page.backend.ended
                     ? page.backend.status
-                    : (page.backend.btActive ? page.backend.btStatus : page.backend.status)
+                    : (page.backend.resolving
+                        ? page.backend.resolveStatus
+                        : (page.backend.btActive ? page.backend.btStatus : page.backend.status))
                 color: page.theme.textMuted
                 font.pixelSize: page.theme.fontMeta
                 visible: page.backend.error.length === 0
@@ -378,6 +383,7 @@ Item {
                 Button {
                     text: "停止"
                     enabled: page.backend.hasVideo || page.backend.btActive
+                        || page.backend.resolving
                     onClicked: page.backend.stop()
                 }
             }

@@ -25,6 +25,8 @@ pub const END_MARGIN_SECONDS: u64 = 20;
 pub enum SourceKind {
     Local,
     Magnet,
+    #[serde(rename = "pikpak")]
+    PikPak,
     Torrent,
 }
 
@@ -104,7 +106,7 @@ impl PlaybackMeta {
         } else {
             match self.source_kind.unwrap_or(SourceKind::Local) {
                 SourceKind::Local => local_key(&self.source),
-                SourceKind::Magnet | SourceKind::Torrent => source_key(
+                SourceKind::Magnet | SourceKind::PikPak | SourceKind::Torrent => source_key(
                     self.source_kind.unwrap_or(SourceKind::Torrent),
                     &self.source,
                 ),
@@ -366,7 +368,8 @@ fn local_key(path: &str) -> String {
 
 fn source_key(kind: SourceKind, source: &str) -> String {
     let prefix = match kind {
-        SourceKind::Magnet => "magnet",
+        // 磁力的本地 BT 与 PikPak 秒传共用一条记录，换播放方式仍能续播。
+        SourceKind::Magnet | SourceKind::PikPak => "magnet",
         SourceKind::Torrent => "torrent",
         SourceKind::Local => "local",
     };
@@ -519,5 +522,23 @@ mod tests {
         assert_eq!(json[0]["progress"], 0.25);
         assert_eq!(json[0]["episode_label"], "第 1 集");
         assert!(json[0].get("source").is_none(), "来源不应透给 QML");
+    }
+
+    #[test]
+    fn pikpak_source_keeps_the_magnet_and_is_visible_to_qml() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut store = HistoryStore::at(dir.path().join("playback.json"));
+        let mut item = meta("magnet:?xt=urn:btih:pikpak");
+        item.source_kind = Some(SourceKind::PikPak);
+        // 与本地 BT 共用 magnet 键，回退 BT 后仍能接着看。
+        assert!(item.key().starts_with("magnet:"));
+        let mut bt = item.clone();
+        bt.source_kind = Some(SourceKind::Magnet);
+        assert_eq!(bt.key(), item.key());
+        assert!(store.record(&item, 30, 120, false));
+
+        let json: serde_json::Value =
+            serde_json::from_str(&store.active_json()).expect("continue json");
+        assert_eq!(json[0]["source_kind"], "pikpak");
     }
 }

@@ -17,7 +17,7 @@ Dialog {
 
     signal playRequested()
 
-    title: "BT 磁力播放"
+    title: "磁力播放"
     modal: true
     width: 560
     padding: theme.gapLg
@@ -34,7 +34,7 @@ Dialog {
 
         Label {
             Layout.fillWidth: true
-            text: "粘贴磁力链接后，只下载当前视频和匹配的外挂字幕，再由本地串流播放。"
+            text: "粘贴磁力链接后，优先通过 PikPak 秒传获取播放直链；未登录、没有缓存或取链失败时自动回退 BT。"
             color: dialog.theme.textSecondary
             font.pixelSize: dialog.theme.fontBody
             wrapMode: Text.Wrap
@@ -50,7 +50,7 @@ Dialog {
 
         Label {
             Layout.fillWidth: true
-            text: "批量合集会自动选择最大的非 sample 视频；字幕按集数和语言偏好匹配。"
+            text: "BT 回退只下载当前视频和匹配的外挂字幕；PikPak 直链不含外挂字幕。"
             color: dialog.theme.textMuted
             font.pixelSize: dialog.theme.fontMeta
             wrapMode: Text.Wrap

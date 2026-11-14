@@ -328,7 +328,10 @@ Dialog {
     function play(release) {
         if (!backend || !release)
             return
-        backend.openTorrent(release.torrent_url, playTitle, subjectId, episodeNumber,
+        // 外挂字幕候选继续走 BT，避免 PikPak 直链静默丢掉字幕文件。
+        var preferPikPak = release.subtitle !== "EXTERNAL"
+        backend.openRelease(release.infohash || "", release.torrent_url || "",
+                            preferPikPak, playTitle, subjectId, episodeNumber,
                             episodeType, subjectTitle, episodeLabel, subjectCover)
         close()
         playRequested()

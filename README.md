@@ -6,8 +6,8 @@ Linux 原生番剧客户端：Bangumi 管理番剧，BT 与 PikPak 秒传提供�
 技术栈与 kichi 一致：Rust + cxx-qt/QML + 进程内 libmpv + Wayland 原生 subsurface。
 
 当前已完成播放器骨架（M0/M2）、Bangumi 番剧管理（M1，只读）、PikPak 底层
-crate（M3）、BT 按需串流（M4）与设置页 / PikPak 账号会话（M5-1）。PikPak
-秒传取链还没有接到播放入口；番剧详情已经能按集搜索 AniBT 片源并直接播放。
+crate（M3）、BT 按需串流（M4）、设置页 / PikPak 账号会话（M5-1）与 PikPak
+秒传取链接入播放（M5-2）。
 
 ## 现在能做什么
 
@@ -18,7 +18,7 @@ crate（M3）、BT 按需串流（M4）与设置页 / PikPak 账号会话（M5-1
 - Bangumi 番剧搜索、我的收藏 / 在看、详情与剧集列表
 - 公开搜索无需登录；登录后读取自己的收藏，token 只写入系统钥匙串
 - 番剧详情点某一集 → 自动搜 AniBT 片源，候选按字幕组 / 分辨率 / 字幕排序
-- 粘贴磁力链接，按需下载当前视频与匹配字幕，通过本地 Range 串流播放
+- 粘贴磁力链接或选集候选项，优先走 PikPak 秒传取链，失败自动回退 BT
 - 播放位置每 5 秒与退出时保存；再次打开同一集会从上次位置继续
 - 番剧库顶部「继续观看」按最近观看排序，可直接恢复播放
 - 设置页集中管理 Bangumi 与 PikPak 账号
@@ -26,9 +26,9 @@ crate（M3）、BT 按需串流（M4）与设置页 / PikPak 账号会话（M5-1
 - 界面配色跟随系统浅色 / 深色模式，运行中切换即时生效
 - KDE Plasma Wayland 真机验证过；X11 未支持
 
-PikPak 底层库 `ani-pikpak` 已能完成「磁力解析 → 秒传 → 文件详情 → 播放直链」，
-M5-1 已补上设置页与账号会话（登录、钥匙串持久化、启动恢复、退出），秒传取链
-还没有接到播放入口。用法与边界见 [`ani-pikpak/README.md`](ani-pikpak/README.md)。
+PikPak 底层库 `ani-pikpak` 负责「磁力解析 → 秒传 → 文件详情 → 播放直链」；
+视频播放器在登录后优先使用这条路径，未登录、没有缓存、取链失败或需要人机
+验证时自动回退 BT。用法与边界见 [`ani-pikpak/README.md`](ani-pikpak/README.md)。
 
 BT 由独立 crate `ani-bt` 负责：librqbit 只下载选中的视频与字幕，本地 HTTP
 服务只绑定 `127.0.0.1` 并带随机令牌，mpv 通过 Range 请求按播放位置补 piece。
@@ -112,12 +112,32 @@ M1 只读：收藏状态修改、评分、看到第几集暂不回写。
   `0600`；删除后重新生成可能重新触发人机验证。
 - 启动时只恢复本地会话，access token 临近过期才主动刷新；refresh token 被拒
   会清除本地会话并提示重新登录，网络失败则保留本地会话等下次重试。
-- M5-1 只做账号会话；磁力秒传、取链和播放入口留给 M5-2。
+- 播放取链也可能刷新令牌，刷新结果会同步回钥匙串，避免重启后继续使用旧
+  refresh token。
+- 秒传文件统一放进 PikPak 根目录下自动创建 / 复用的 `tmp` 目录；取不到这个
+  目录时不会退回根目录，而是直接回退 BT。`tmp` 不会自动清理。
+
+### PikPak 优先与 BT 回退
+
+磁力播放和番剧选集都先尝试 PikPak：
+
+1. 解析磁力文件清单，按当前集数和文件大小选视频；批量合集优先匹配当前集。
+2. 在根目录找到或创建 `tmp`，把选中的视频秒传进去；`tmp` 里已有同名文件时
+   直接复用，不重复秒传。
+3. 取文件详情里的可用档位，交给内嵌播放器。
+
+以下情况自动回退 BT，并在播放页显示原因：未登录、磁力里没有可播放视频、
+PikPak 没有缓存 / 没有 GCID、没有可用播放档位、人机验证、网络失败、登录失效。
+回退不弹错误框；登录失效会同时清除本地会话。
+
+PikPak 只取视频直链，不带种子里分外挂字幕。因此选集候选声明为
+`EXTERNAL` 时直接走 BT，避免静默丢字幕；手动磁力仍优先 PikPak。
 
 ### BT 播放
 
-播放页顶栏点「BT 磁力」，粘贴 `magnet:?xt=urn:btih:…` 或 `http(s)://…torrent`
-即可；选集面板里的候选会直接走 `.torrent` URL。也可以直接从命令行启动：
+播放页顶栏点「磁力播放」，粘贴 `magnet:?xt=urn:btih:…` 或 `http(s)://…torrent`
+即可。磁力优先 PikPak，失败回退 BT；`.torrent` URL 直接走 BT。也可以直接从
+命令行启动：
 
 ```sh
 ./target/debug/ani-qt 'magnet:?xt=urn:btih:...'
@@ -139,7 +159,8 @@ M4 的行为边界：
 - 本篇按 Bangumi ID + 集数查 AniBT 公开 RSS；没有单集会回退到包含该集的合集，
   再空则按标题搜索。
 - SP / OP / ED 暂不自动搜源，仍可用「本地文件」或「粘贴磁力」。
-- 候选按中文字幕、内封、1080p、单集大小排序；点一行直接用 BT 播放。
+- 候选按中文字幕、内封、1080p、单集大小排序；点一行优先 PikPak 秒传，
+  外挂字幕候选和 PikPak 失败时回退 BT。
 - 搜索失败时面板会保留手动入口，不会把整个详情页卡住。
 
 ### 观看进度与继续观看
@@ -147,6 +168,7 @@ M4 的行为边界：
 - 进度只保存在本机，不同步 Bangumi；换设备或删除历史文件后不会恢复。
 - 按番剧 ID + 集数记录，同一集换字幕组 / 片源仍沿用上次位置；没有番剧
   上下文的本地文件按路径记录，磁力按链接记录。
+- PikPak 播放保存原始磁力而不是临时直链；续播会重新取链，失败再回退 BT。
 - 少于 5 秒不建记录；距离片尾不足 20 秒、自然播完或手动停在片尾附近会标成
   完成，不再出现在「继续观看」里，也不会自动跳到片尾。
 - 「继续观看」卡片右侧悬停可移除；历史文件权限为 `0600`，路径和来源不会
@@ -177,7 +199,7 @@ install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/io.ani
 
 ## 片源边界
 
-- **PikPak 只做秒传取链**：磁力 → `resource/list` 拿 GCID → 秒传 → `file_detail` 拿播放直链 → 交给播放器。
+- **PikPak 只做秒传取链**：磁力 → `resource/list` 拿 GCID → 秒传到根目录 `tmp` → `file_detail` 拿播放直链 → 交给播放器。
   不做网盘浏览、离线任务、下载管理、任务轮询、配额页，也不深度整合。
 - **BT 用 librqbit**：按 piece 优先级只下需要的片段，本地 HTTP 流交给同一个 mpv。
 - v1 先手动磁力，RSS 自动搜源后置。
@@ -192,7 +214,7 @@ install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/io.ani
 - P0：AniBT 选集搜源与播放闭环（已完成）
 - P1：本地观看进度与继续观看（已完成）
 - M5-1：设置页骨架 + PikPak 账号会话（已完成）
-- M5-2：PikPak 秒传取链接入播放
+- M5-2：PikPak 秒传取链接入播放（已完成）
 - M6：打包（.desktop、AppImage）
 
 ## 验证边界
@@ -202,6 +224,8 @@ install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/io.ani
   取链仍需本人账号手动验证。
 - PikPak 会话测试只使用 `httpmock` 与临时目录，不访问真实账号；真实登录、
   人机验证和钥匙串读写仍需本人账号手动验收。
+- PikPak 播放取链测试用 `httpmock` 覆盖 `tmp` 目录、磁力解析、秒传与文件详情；
+  真实缓存命中、签名直链和回退 BT 仍需本人账号 / 网络手动验收。
 - `cargo test -p ani-bt` 覆盖选片、集数 / 字幕排序、Range 解析，以及本地回环
   种子串流；不访问 tracker、DHT 或外网，真实磁力播放仍需本人网络环境手动验收。
 - QML 可以用 `QT_QPA_PLATFORM=offscreen` 加 `ANI_BANGUMI_DISABLE_AUTH=1` 做加载检查。

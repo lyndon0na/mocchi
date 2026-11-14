@@ -86,6 +86,7 @@ dependencies = [
  "libc",
  "libmpv2",
  "libmpv2-sys",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",

@@ -37,8 +37,12 @@ pub struct PlaybackProgress {
 
 #[derive(Debug, Clone)]
 pub enum StartEvent {
-    Ready { subtitle_note: Option<String> },
-    Progress { progress: PlaybackProgress },
+    Ready {
+        subtitle_note: Option<String>,
+    },
+    Progress {
+        progress: PlaybackProgress,
+    },
     Stopped {
         progress: Option<PlaybackProgress>,
         end: EndReason,
@@ -62,6 +66,9 @@ pub fn unavailable_hint() -> String {
     )
 }
 
-pub fn sleep_cancellable(cancel: &std::sync::Arc<crate::session::download::Cancel>, delay: Duration) -> bool {
+pub fn sleep_cancellable(
+    cancel: &std::sync::Arc<crate::session::download::Cancel>,
+    delay: Duration,
+) -> bool {
     crate::session::download::sleep_cancellable(cancel, delay)
 }

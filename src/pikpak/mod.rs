@@ -1,6 +1,7 @@
-//! PikPak 账号会话：设备 id、令牌持久化、登录与恢复。
+//! PikPak 账号会话与播放取链编排：设备 id、令牌、登录与恢复。
 //!
-//! 只负责账号层；磁力秒传与取链仍由 `ani-pikpak` crate 完成。
+//! 底层登录、磁力解析、秒传与文件详情由 `ani-pikpak` crate 完成。
 
+pub mod playback;
 pub mod session;
 pub mod worker;

@@ -1,11 +1,13 @@
 # ani-pikpak
 
-PikPak 的窄 Rust 封装，只服务番剧播放需要的四步：
+PikPak 的窄 Rust 封装，只服务番剧播放需要的步骤：
 
 ```text
 磁力链接
   → POST /drive/v1/resource/list  拿文件清单与 GCID
-  → POST /drive/v1/files          秒传
+  → GET  /drive/v1/files          找到或新建 tmp 目录
+  → GET  /drive/v1/files          查 tmp 内同名文件，命中则复用
+  → POST /drive/v1/files          未命中才秒传到 tmp
   → GET  /drive/v1/files/{id}     文件详情与 medias
   → playable_url()                交给播放器的临时直链
 ```
@@ -35,9 +37,11 @@ let client = PikPakClient::sign_in(
 let listing = client.list_magnet_resources(
     "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
 )?;
+// 根目录下的 tmp 已存在就复用，不存在就新建；后续秒传都放进去。
+let tmp_folder = client.ensure_folder("", "tmp")?;
 for file in listing.files.iter().filter(|file| file.available()) {
     if let InstantSave::Saved { file_id: Some(id) } =
-        client.instant_save_file("", file)?
+        client.instant_save_file(&tmp_folder, file)?
     {
         let detail = client.file_detail(&id)?;
         if let Some(url) = detail.playable_url() {
@@ -77,6 +81,10 @@ let client = PikPakClient::from_tokens(
 
 ## 取链规则
 
+- `ensure_folder("", "tmp")` 只认 `drive#folder`：同名目录复用一个；新建时
+  对比创建前后的列表，只认这次新出现的目录；拿不到 id 就报错，不猜。
+- 秒传统一写入根目录 `tmp`，不污染根目录；crate 不负责清理这个目录。
+- `find_file_id` 可在秒传前检查同名文件；调用方复用它即可避免重复秒传。
 - `medias[]` 里隐藏或需要额外配额的档位标记为不可用；
 - medias 存在但没有可用档位时**不会**回退到下载直链，避免绕过官方播放权限；
 - 只有 medias 缺失或为空时，才用 `web_content_link` /

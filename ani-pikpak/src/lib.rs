@@ -7,6 +7,7 @@
 
 mod captcha;
 pub mod config;
+mod drive;
 pub mod error;
 mod http;
 

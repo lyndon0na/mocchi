@@ -68,8 +68,9 @@ pub struct PikPakRust {
 
 impl Default for PikPakRust {
     fn default() -> Self {
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let sender = worker::spawn(Arc::clone(&events));
+        let service = worker::service();
+        let events = service.account_events();
+        let sender = service.sender();
         Self {
             logged_in: false,
             username: QString::default(),

@@ -325,10 +325,45 @@ impl PikPakSessionManager {
         })
     }
 
-    /// 已登录客户端，供后续磁力秒传 / 取链接入使用。
-    #[allow(dead_code)]
+    /// 已登录客户端，供磁力秒传 / 取链接入使用。
     pub fn client(&self) -> Option<&PikPakClient> {
         self.client.as_ref()
+    }
+
+    /// 把客户端内部刷新后的令牌同步回本地会话与钥匙串。
+    ///
+    /// 播放请求也会触发 access token 刷新；如果只更新客户端内存，重启后会
+    /// 继续使用旧 refresh token，官方一旦轮换就会把会话判成失效。
+    pub fn sync_tokens(&mut self) -> Result<bool, SessionError> {
+        let tokens = match &self.client {
+            Some(client) => client.tokens(),
+            None => return Ok(false),
+        };
+        let changed = match self.session.as_mut() {
+            Some(session) => {
+                if session.access_token == tokens.access_token
+                    && session.refresh_token == tokens.refresh_token
+                    && session.expires_at == tokens.expires_at
+                {
+                    false
+                } else {
+                    session.apply_tokens(tokens);
+                    true
+                }
+            }
+            None => false,
+        };
+        if changed {
+            if let Some(session) = &self.session {
+                self.persist(session)?;
+            }
+        }
+        Ok(changed)
+    }
+
+    /// 清除本地会话与钥匙串；播放请求确认令牌失效后调用。
+    pub fn expire(&mut self) -> Result<(), SessionError> {
+        self.logout()
     }
 
     fn persist(&self, session: &StoredSession) -> Result<(), SessionError> {

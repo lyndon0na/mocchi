@@ -32,6 +32,8 @@ Rectangle {
             return card.item.episode_label
         if (card.item.source_kind === "magnet")
             return "磁力播放"
+        if (card.item.source_kind === "pikpak")
+            return "PikPak 秒传"
         if (card.item.source_kind === "torrent")
             return "BT 片源"
         return "本地视频"
