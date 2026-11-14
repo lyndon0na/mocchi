@@ -55,7 +55,9 @@ AppImage 或二进制包时，使用 `cargo-about` 或等价的许可证扫描�
 第三方许可证清单，并放入 `usr/share/licenses/kichi/`。
 
 内嵌播放直接依赖的主要 crate：`libmpv2`（LGPL-2.1，libmpv 绑定）与
-`wl-proxy`（MIT OR Apache-2.0，进程内 Wayland 代理）。
+`wl-proxy`（MIT OR Apache-2.0，进程内 Wayland 代理）。BT 播放直接依赖
+`librqbit`（Apache-2.0）、`axum` / `tokio` / `tokio-util`（MIT）与
+`regex`（MIT OR Apache-2.0）；完整清单仍以 `Cargo.lock` 与各 crate 元数据为准。
 
 ## 内嵌播放的运行时组件
 

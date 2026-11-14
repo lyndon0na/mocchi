@@ -63,6 +63,12 @@ Item {
         }
     }
 
+    BtDialog {
+        id: btDialog
+        backend: page.backend
+        theme: page.theme
+    }
+
     Shortcut {
         sequence: "Space"
         enabled: page.active
@@ -121,12 +127,38 @@ Item {
 
         Text {
             anchors.centerIn: parent
-            visible: !page.backend.hasVideo
+            visible: !page.backend.hasVideo && !page.backend.btActive
             text: "打开一个本地视频\n\n空格 播放 / 暂停　　← → 快退 / 快进 10 秒\nF 全屏　　M 静音"
             color: page.theme.textMuted
             font.pixelSize: page.theme.fontSection
             horizontalAlignment: Text.AlignHCenter
             lineHeight: 1.6
+        }
+
+        Column {
+            anchors.centerIn: parent
+            spacing: page.theme.gapMd
+            visible: page.backend.btActive && !page.backend.hasVideo
+
+            BusyIndicator {
+                anchors.horizontalCenter: parent.horizontalCenter
+                running: parent.visible
+            }
+
+            ProgressBar {
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 260
+                from: 0
+                to: 1
+                value: page.backend.btProgress
+            }
+
+            Label {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: page.backend.btStatus
+                color: page.theme.textSecondary
+                font.pixelSize: page.theme.fontBody
+            }
         }
 
         BusyIndicator {
@@ -216,10 +248,14 @@ Item {
             }
 
             Label {
-                text: page.backend.status
+                text: page.backend.ended
+                    ? page.backend.status
+                    : (page.backend.btActive ? page.backend.btStatus : page.backend.status)
                 color: page.theme.textMuted
                 font.pixelSize: page.theme.fontMeta
                 visible: page.backend.error.length === 0
+                elide: Text.ElideRight
+                Layout.maximumWidth: 360
             }
 
             Label {
@@ -234,6 +270,11 @@ Item {
             Button {
                 text: "打开视频"
                 onClicked: videoDialog.open()
+            }
+
+            Button {
+                text: "BT 磁力"
+                onClicked: btDialog.open()
             }
 
             Button {
@@ -335,7 +376,7 @@ Item {
 
                 Button {
                     text: "停止"
-                    enabled: page.backend.hasVideo
+                    enabled: page.backend.hasVideo || page.backend.btActive
                     onClicked: page.backend.stop()
                 }
             }

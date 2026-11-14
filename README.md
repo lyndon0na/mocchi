@@ -5,8 +5,8 @@
 Linux 原生番剧客户端：Bangumi 管理番剧，BT 与 PikPak 秒传提供片源。
 技术栈与 kichi 一致：Rust + cxx-qt/QML + 进程内 libmpv + Wayland 原生 subsurface。
 
-当前已完成播放器骨架（M0/M2）、Bangumi 番剧管理（M1，只读）与 PikPak 底层
-crate（M3）。PikPak 还没有接到界面，BT 也尚未开始。
+当前已完成播放器骨架（M0/M2）、Bangumi 番剧管理（M1，只读）、PikPak 底层
+crate（M3）与 BT 按需串流（M4）。PikPak 还没有接到界面；BT 已有手动磁力入口。
 
 ## 现在能做什么
 
@@ -16,11 +16,16 @@ crate（M3）。PikPak 还没有接到界面，BT 也尚未开始。
 - 全屏、快捷键、控制条自动隐藏、播完停在最后一帧并可重播
 - Bangumi 番剧搜索、我的收藏 / 在看、详情与剧集列表
 - 公开搜索无需登录；登录后读取自己的收藏，token 只写入系统钥匙串
+- 粘贴磁力链接，按需下载当前视频与匹配字幕，通过本地 Range 串流播放
 - KDE Plasma Wayland 真机验证过；X11 未支持
 
 PikPak 底层库 `ani-pikpak` 已能完成「磁力解析 → 秒传 → 文件详情 → 播放直链」，
 但还没有设置页、账号持久化和界面入口。用法与边界见
 [`ani-pikpak/README.md`](ani-pikpak/README.md)。
+
+BT 由独立 crate `ani-bt` 负责：librqbit 只下载选中的视频与字幕，本地 HTTP
+服务只绑定 `127.0.0.1` 并带随机令牌，mpv 通过 Range 请求按播放位置补 piece。
+用法与边界见 [`ani-bt/README.md`](ani-bt/README.md)。
 
 快捷键：`空格` 播放/暂停 · `←` `→` 快退/快进 10 秒 · `F` 全屏 · `Esc` 退出全屏 · `M` 静音
 
@@ -54,6 +59,9 @@ cargo test -p ani-pikpak
 - `ANI_BANGUMI_OAUTH`：覆盖 OAuth 地址（测试时指向本地 mock）
 - `ANI_BANGUMI_UA`：覆盖请求 User-Agent
 - `ANI_BANGUMI_DISABLE_AUTH=1`：跳过 keyring 会话恢复，用于 offscreen / 截图检查
+- `ANI_BT_CACHE_DIR`：BT 与字幕缓存根目录（默认 `~/.cache/ani-qt`）
+- `ANI_BT_DOWNLOAD_DIR`：种子文件落盘目录（默认 `<cache>/bt`）
+- `ANI_SUB_LANG`：外挂字幕语言偏好，逗号分隔（默认中文优先）
 
 ### Bangumi 登录
 
@@ -68,6 +76,24 @@ ANI_BANGUMI_CLIENT_ID=... ANI_BANGUMI_CLIENT_SECRET=... ./target/debug/ani-qt
 没有 OAuth 凭据时，可以在登录窗口粘贴个人 Access Token。两种登录方式的 token 都只保存在系统钥匙串（Secret Service / KWallet）；钥匙串不可用时登录会失败并提示原因，不会回退到明文文件。
 
 M1 只读：收藏状态修改、评分、看到第几集暂不回写。
+
+### BT 播放
+
+播放页顶栏点「BT 磁力」，粘贴 `magnet:?xt=urn:btih:…` 即可。也可以直接从
+命令行启动：
+
+```sh
+./target/debug/ani-qt 'magnet:?xt=urn:btih:...'
+```
+
+M4 的行为边界：
+
+- 自动选择种子里最大的非 sample 视频；批量合集暂时不弹剧集选择器。
+- 只下载选中的视频与匹配字幕，不会整包缓存，也不做下载管理。
+- 字幕按同名文件、集数、目录和 `ANI_SUB_LANG` 排序；`signs` / `song` /
+  `forced` 会排在完整对话字幕之后。
+- 磁力没有 peer / tracker 时会停在「获取种子信息」，可以点「停止」退出。
+- 缓存不会自动清理；需要时删除 `~/.cache/ani-qt/bt` 与 `~/.cache/ani-qt/subs`。
 
 安装桌面文件（消除启动时 `App info not found for 'io.ani.AniQt'` 的 portal 警告）：
 
@@ -96,7 +122,7 @@ install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/io.ani
 
 - **PikPak 只做秒传取链**：磁力 → `resource/list` 拿 GCID → 秒传 → `file_detail` 拿播放直链 → 交给播放器。
   不做网盘浏览、离线任务、下载管理、任务轮询、配额页，也不深度整合。
-- **BT 用 librqbit**（后续）：按 piece 优先级只下需要的片段，本地 HTTP 流交给同一个 mpv。
+- **BT 用 librqbit**：按 piece 优先级只下需要的片段，本地 HTTP 流交给同一个 mpv。
 - v1 先手动磁力，RSS 自动搜源后置。
 
 ## 路线
@@ -105,7 +131,7 @@ install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/io.ani
 - M1：Bangumi 番剧库 / 搜索 / 收藏 / 详情与剧集（只读）
 - M2：播放器体验完善（已完成，早期编号保留）
 - M3：`ani-pikpak` 独立 crate（auth / http / resource / media 秒传取链，已完成；单测不碰真实账号）
-- M4：librqbit BT + 本地流 + 字幕匹配
+- M4：librqbit BT + 本地流 + 字幕匹配（已完成）
 - M5：打包（.desktop、AppImage）、设置页
 
 ## 验证边界
@@ -113,5 +139,7 @@ install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/io.ani
 - `cargo test` 中的 Bangumi 测试只使用 mock / 录制响应，不使用真实账号或 token。
 - `cargo test -p ani-pikpak` 只使用 `httpmock`，不访问 PikPak；真实登录、秒传与
   取链仍需本人账号手动验证。
+- `cargo test -p ani-bt` 覆盖选片、集数 / 字幕排序、Range 解析，以及本地回环
+  种子串流；不访问 tracker、DHT 或外网，真实磁力播放仍需本人网络环境手动验收。
 - QML 可以用 `QT_QPA_PLATFORM=offscreen` 加 `ANI_BANGUMI_DISABLE_AUTH=1` 做加载检查。
 - 真实 OAuth、我的收藏和 KDE Wayland 播放仍需本人账号与真机手动验证；mock 结果不算真机验收。

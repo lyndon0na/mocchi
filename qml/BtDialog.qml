@@ -1,0 +1,76 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+Dialog {
+    id: dialog
+
+    property var backend
+    property var theme
+
+    title: "BT 磁力播放"
+    modal: true
+    width: 560
+    padding: theme.gapLg
+    standardButtons: Dialog.NoButton
+
+    background: Rectangle {
+        color: dialog.theme.surfaceRaised
+        radius: dialog.theme.radiusSurface
+        border.color: dialog.theme.hairline
+    }
+
+    contentItem: ColumnLayout {
+        spacing: dialog.theme.gapMd
+
+        Label {
+            Layout.fillWidth: true
+            text: "粘贴磁力链接后，只下载当前视频和匹配的外挂字幕，再由本地串流播放。"
+            color: dialog.theme.textSecondary
+            font.pixelSize: dialog.theme.fontBody
+            wrapMode: Text.Wrap
+        }
+
+        TextField {
+            id: magnetField
+            Layout.fillWidth: true
+            placeholderText: "magnet:?xt=urn:btih:…"
+            selectByMouse: true
+            onAccepted: dialog.start()
+        }
+
+        Label {
+            Layout.fillWidth: true
+            text: "批量合集会自动选择最大的非 sample 视频；字幕按集数和语言偏好匹配。"
+            color: dialog.theme.textMuted
+            font.pixelSize: dialog.theme.fontMeta
+            wrapMode: Text.Wrap
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: dialog.theme.gapSm
+
+            Item { Layout.fillWidth: true }
+
+            Button {
+                text: "取消"
+                onClicked: dialog.close()
+            }
+
+            Button {
+                text: "开始播放"
+                enabled: magnetField.text.trim().length > 0
+                onClicked: dialog.start()
+            }
+        }
+    }
+
+    function start() {
+        if (magnetField.text.trim().length === 0)
+            return
+        backend.openMagnet(magnetField.text)
+        magnetField.clear()
+        dialog.close()
+    }
+}

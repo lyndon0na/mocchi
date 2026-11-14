@@ -6,8 +6,10 @@ use std::sync::{Arc, Mutex};
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::QString;
 
+use ani_bt::{Config as BtConfig, Event as BtEvent, Session as BtSession};
+
 use crate::player::embed;
-use crate::player::subtitles::SubtitleAssets;
+use crate::player::subtitles::{SubtitleAssets, SubtitleSlot};
 use crate::player::{PlaybackExtras, StartEvent};
 use crate::session::download::Cancel;
 
@@ -34,6 +36,9 @@ pub mod qobject {
         #[qproperty(bool, muted, READ, NOTIFY = changed)]
         #[qproperty(f64, speed, READ, NOTIFY = changed)]
         #[qproperty(bool, ended, READ, NOTIFY = changed)]
+        #[qproperty(bool, bt_active, cxx_name = "btActive", READ, NOTIFY = changed)]
+        #[qproperty(f64, bt_progress, cxx_name = "btProgress", READ, NOTIFY = changed)]
+        #[qproperty(QString, bt_status, cxx_name = "btStatus", READ, NOTIFY = changed)]
         type Player = super::PlayerRust;
 
         #[qsignal]
@@ -46,6 +51,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "openInitial"]
         fn open_initial(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "openMagnet"]
+        fn open_magnet(self: Pin<&mut Self>, magnet: QString);
 
         #[qinvokable]
         #[cxx_name = "togglePause"]
@@ -81,7 +90,7 @@ pub mod qobject {
 
         #[qinvokable]
         #[cxx_name = "shutdown"]
-        fn shutdown(self: &Self);
+        fn shutdown(self: Pin<&mut Self>);
     }
 }
 
@@ -99,7 +108,17 @@ pub struct PlayerRust {
     muted: bool,
     speed: f64,
     ended: bool,
-    events: Arc<Mutex<Vec<StartEvent>>>,
+    bt_active: bool,
+    bt_progress: f64,
+    bt_status: QString,
+    bt: Option<BtSession>,
+    bt_events: Arc<Mutex<Vec<BtEvent>>>,
+    bt_tags: Vec<String>,
+    bt_subtitle_slot: Option<SubtitleSlot>,
+    bt_speed: u64,
+    bt_note: String,
+    events: Arc<Mutex<Vec<(u64, StartEvent)>>>,
+    embed_generation: u64,
     initial_path: String,
 }
 
@@ -119,7 +138,17 @@ impl Default for PlayerRust {
             muted: false,
             speed: 1.0,
             ended: false,
+            bt_active: false,
+            bt_progress: 0.0,
+            bt_status: QString::default(),
+            bt: None,
+            bt_events: Arc::new(Mutex::new(Vec::new())),
+            bt_tags: ani_bt::default_subtitle_tags(),
+            bt_subtitle_slot: None,
+            bt_speed: 0,
+            bt_note: String::new(),
             events: Arc::new(Mutex::new(Vec::new())),
+            embed_generation: 0,
             initial_path: std::env::args().nth(1).unwrap_or_default(),
         }
     }
@@ -135,15 +164,65 @@ fn file_title(path: &str) -> String {
         .to_owned()
 }
 
-fn push_event(events: &Arc<Mutex<Vec<StartEvent>>>, event: StartEvent) {
+fn push_event(events: &Arc<Mutex<Vec<(u64, StartEvent)>>>, generation: u64, event: StartEvent) {
+    if let Ok(mut queue) = events.lock() {
+        queue.push((generation, event));
+    }
+}
+
+fn push_bt_event(events: &Arc<Mutex<Vec<BtEvent>>>, event: BtEvent) {
     if let Ok(mut queue) = events.lock() {
         queue.push(event);
     }
 }
 
+fn speed_text(bytes_per_second: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    let value = bytes_per_second as f64;
+    if value >= MIB {
+        format!("{:.1} MiB/s", value / MIB)
+    } else if value >= KIB {
+        format!("{:.0} KiB/s", value / KIB)
+    } else {
+        format!("{} B/s", bytes_per_second)
+    }
+}
+
+fn bt_status_text(progress: f64, bytes_per_second: u64, note: &str) -> String {
+    let mut text = format!("BT 缓存 {:.0}%", progress * 100.0);
+    if bytes_per_second > 0 {
+        text.push_str(" · ");
+        text.push_str(&speed_text(bytes_per_second));
+    }
+    if !note.is_empty() {
+        text.push_str(" · ");
+        text.push_str(note);
+    }
+    text
+}
+
 impl qobject::Player {
     fn notify(mut self: Pin<&mut Self>) {
         self.as_mut().changed();
+    }
+
+    fn stop_bt(mut self: Pin<&mut Self>) {
+        let mut rust = self.as_mut().rust_mut();
+        if let Some(session) = rust.bt.take() {
+            session.stop();
+        }
+        rust.bt_active = false;
+        rust.bt_progress = 0.0;
+        rust.bt_status = QString::default();
+        rust.bt_subtitle_slot = None;
+        rust.bt_speed = 0;
+        rust.bt_note.clear();
+        let events = std::mem::replace(&mut rust.bt_events, Arc::new(Mutex::new(Vec::new())));
+        let locked = events.lock();
+        if let Ok(mut queue) = locked {
+            queue.clear();
+        }
     }
 
     pub fn open_file(mut self: Pin<&mut Self>, path: QString, subtitle_path: QString) {
@@ -156,6 +235,11 @@ impl qobject::Player {
         }
 
         let title = file_title(&path);
+        let generation = {
+            let mut rust = self.as_mut().rust_mut();
+            rust.embed_generation = rust.embed_generation.wrapping_add(1);
+            rust.embed_generation
+        };
         let events = Arc::clone(&self.events);
         let subtitles = if subtitle_path.trim().is_empty() {
             None
@@ -173,6 +257,7 @@ impl qobject::Player {
         );
 
         embed::stop();
+        self.as_mut().stop_bt();
         {
             let mut rust = self.as_mut().rust_mut();
             rust.status = QString::from("正在打开…");
@@ -197,7 +282,7 @@ impl qobject::Player {
                 ..PlaybackExtras::default()
             },
             settings,
-            move |event| push_event(&events, event),
+            move |event| push_event(&events, generation, event),
         );
         if let Err(reason) = result {
             let mut rust = self.as_mut().rust_mut();
@@ -215,9 +300,84 @@ impl qobject::Player {
         if path.is_empty() {
             return;
         }
+        if path.starts_with("magnet:") {
+            self.as_mut().open_magnet(QString::from(path.as_str()));
+            return;
+        }
         let subtitle = std::env::args().nth(2).unwrap_or_default();
-        self.as_mut()
-            .open_file(QString::from(path.as_str()), QString::from(subtitle.as_str()));
+        self.as_mut().open_file(
+            QString::from(path.as_str()),
+            QString::from(subtitle.as_str()),
+        );
+    }
+
+    pub fn open_magnet(mut self: Pin<&mut Self>, magnet: QString) {
+        let magnet = magnet.to_string();
+        let magnet = magnet.trim().to_owned();
+        if magnet.is_empty() {
+            self.as_mut().rust_mut().error = QString::from("没有磁力链接");
+            self.as_mut().notify();
+            return;
+        }
+        if let Err(reason) = embed::available() {
+            {
+                let mut rust = self.as_mut().rust_mut();
+                rust.error = QString::from(format!("内嵌播放不可用：{reason}").as_str());
+                rust.status = QString::from("BT 播放失败");
+            }
+            self.as_mut().notify();
+            return;
+        }
+
+        embed::stop();
+        self.as_mut().stop_bt();
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.embed_generation = rust.embed_generation.wrapping_add(1);
+        }
+
+        let config = BtConfig::from_env();
+        let tags = config.subtitle_tags.clone();
+        let slot: SubtitleSlot = Arc::new(Mutex::new(None));
+        let bt_events = Arc::new(Mutex::new(Vec::new()));
+        let events = Arc::clone(&bt_events);
+        let session = BtSession::start(&magnet, config, move |event| {
+            push_bt_event(&events, event);
+        });
+
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.title = QString::from("BT 磁力");
+            rust.playing = false;
+            rust.paused = false;
+            rust.position = 0.0;
+            rust.duration = 0.0;
+            rust.buffering = true;
+            rust.has_video = false;
+            rust.ended = false;
+            rust.error = QString::default();
+            rust.bt_progress = 0.0;
+            rust.bt_status = QString::from("正在获取种子信息…");
+            rust.bt_tags = tags;
+            rust.bt_speed = 0;
+            rust.bt_note.clear();
+            rust.bt_events = bt_events;
+            match session {
+                Ok(session) => {
+                    rust.bt = Some(session);
+                    rust.bt_active = true;
+                    rust.bt_subtitle_slot = Some(slot);
+                    rust.status = QString::from("正在获取种子信息…");
+                }
+                Err(reason) => {
+                    rust.bt_active = false;
+                    rust.buffering = false;
+                    rust.status = QString::from("BT 播放失败");
+                    rust.error = QString::from(reason.as_str());
+                }
+            }
+        }
+        self.as_mut().notify();
     }
 
     pub fn toggle_pause(&self) {
@@ -255,6 +415,7 @@ impl qobject::Player {
 
     pub fn stop(mut self: Pin<&mut Self>) {
         embed::stop();
+        self.as_mut().stop_bt();
         {
             let mut rust = self.as_mut().rust_mut();
             rust.playing = false;
@@ -272,8 +433,9 @@ impl qobject::Player {
         embed::set_paused(false);
     }
 
-    pub fn shutdown(&self) {
+    pub fn shutdown(mut self: Pin<&mut Self>) {
         embed::shutdown_all();
+        self.as_mut().stop_bt();
     }
 
     pub fn tick(mut self: Pin<&mut Self>) {
@@ -284,10 +446,154 @@ impl qobject::Player {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             std::mem::take(&mut *queue)
         };
+        let bt_events = {
+            let mut queue = self
+                .bt_events
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::take(&mut *queue)
+        };
+        let start_events = Arc::clone(&self.events);
 
         let mut changed = false;
         let mut rust = self.as_mut().rust_mut();
-        for event in events {
+        for event in bt_events {
+            match event {
+                BtEvent::Resolving => {
+                    rust.bt_status = QString::from("正在获取种子信息…");
+                    changed = true;
+                }
+                BtEvent::Streaming {
+                    url,
+                    title,
+                    video_bytes,
+                    subtitle_count,
+                } => {
+                    let display_title = title.clone();
+                    let late = rust
+                        .bt_subtitle_slot
+                        .clone()
+                        .map(|slot| crate::player::subtitles::LateSubtitles { slot });
+                    let settings = embed::SessionSettings::new(
+                        rust.volume,
+                        rust.muted,
+                        rust.speed,
+                        embed::SubtitleStyle::default(),
+                        String::new(),
+                        String::new(),
+                        rust.bt_tags.clone(),
+                    );
+                    let notify = {
+                        let events = Arc::clone(&start_events);
+                        let generation = rust.embed_generation;
+                        move |event| push_event(&events, generation, event)
+                    };
+                    eprintln!(
+                        "[ani-qt] BT 已就绪：{}（{} 字节，{} 条字幕）",
+                        display_title, video_bytes, subtitle_count
+                    );
+                    match embed::start(
+                        &url,
+                        &title,
+                        Arc::new(Cancel::default()),
+                        PlaybackExtras {
+                            late,
+                            ..PlaybackExtras::default()
+                        },
+                        settings,
+                        notify,
+                    ) {
+                        Ok(_) => {
+                            rust.title = QString::from(display_title.as_str());
+                            rust.has_video = true;
+                            rust.buffering = true;
+                            rust.ended = false;
+                            rust.status = QString::from("BT 播放中");
+                            rust.bt_note = if subtitle_count > 0 {
+                                format!("{subtitle_count} 条字幕待挂载")
+                            } else {
+                                String::new()
+                            };
+                            rust.bt_status = QString::from(
+                                bt_status_text(rust.bt_progress, rust.bt_speed, &rust.bt_note)
+                                    .as_str(),
+                            );
+                        }
+                        Err(reason) => {
+                            if let Some(session) = rust.bt.take() {
+                                session.stop();
+                            }
+                            rust.bt_active = false;
+                            rust.has_video = false;
+                            rust.buffering = false;
+                            rust.status = QString::from("BT 播放失败");
+                            rust.error = QString::from(reason.as_str());
+                        }
+                    }
+                    changed = true;
+                }
+                BtEvent::Subtitles { paths, note } => {
+                    let count = paths.len();
+                    if count > 0 {
+                        if let Some(slot) = &rust.bt_subtitle_slot {
+                            if let Ok(mut guard) = slot.lock() {
+                                *guard = Some(SubtitleAssets::from_paths(paths));
+                            }
+                        }
+                    }
+                    rust.bt_note = match note {
+                        Some(note) => note,
+                        None if count > 0 => format!("已挂载 {count} 条外挂字幕"),
+                        None => String::new(),
+                    };
+                    rust.bt_status = QString::from(
+                        bt_status_text(rust.bt_progress, rust.bt_speed, &rust.bt_note).as_str(),
+                    );
+                    changed = true;
+                }
+                BtEvent::Progress {
+                    bytes,
+                    total_bytes,
+                    bytes_per_second,
+                } => {
+                    rust.bt_progress = if total_bytes > 0 {
+                        (bytes as f64 / total_bytes as f64).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    rust.bt_speed = bytes_per_second;
+                    rust.bt_status = QString::from(
+                        bt_status_text(rust.bt_progress, rust.bt_speed, &rust.bt_note).as_str(),
+                    );
+                    changed = true;
+                }
+                BtEvent::Failed(reason) => {
+                    if let Some(session) = rust.bt.take() {
+                        session.stop();
+                    }
+                    rust.bt_active = false;
+                    rust.status = QString::from("BT 播放失败");
+                    rust.error = QString::from(reason.as_str());
+                    if !rust.has_video {
+                        rust.buffering = false;
+                    }
+                    changed = true;
+                }
+                BtEvent::Stopped => {
+                    if rust.bt_active {
+                        rust.bt_active = false;
+                        if !rust.has_video {
+                            rust.buffering = false;
+                        }
+                        changed = true;
+                    }
+                }
+            }
+        }
+        for (generation, event) in events {
+            if generation != rust.embed_generation {
+                continue;
+            }
             match event {
                 StartEvent::Ready { subtitle_note } => {
                     rust.playing = true;
@@ -300,19 +606,27 @@ impl qobject::Player {
                     changed = true;
                 }
                 StartEvent::Failed(reason) => {
+                    if let Some(session) = rust.bt.take() {
+                        session.stop();
+                    }
                     rust.playing = false;
                     rust.paused = false;
                     rust.buffering = false;
                     rust.has_video = false;
+                    rust.bt_active = false;
                     rust.error = QString::from(reason.as_str());
                     rust.status = QString::from("播放失败");
                     changed = true;
                 }
                 StartEvent::Stopped { .. } => {
+                    if let Some(session) = rust.bt.take() {
+                        session.stop();
+                    }
                     rust.playing = false;
                     rust.paused = false;
                     rust.buffering = false;
                     rust.has_video = false;
+                    rust.bt_active = false;
                     rust.status = QString::from("已停止");
                     changed = true;
                 }

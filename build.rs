@@ -9,6 +9,7 @@ const QML_FILES: &[&str] = &[
     "qml/SearchPage.qml",
     "qml/SubjectPage.qml",
     "qml/LoginDialog.qml",
+    "qml/BtDialog.qml",
     "qml/SubjectCard.qml",
     "qml/EpisodeRow.qml",
     "qml/StatusView.qml",
