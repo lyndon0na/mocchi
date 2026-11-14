@@ -77,6 +77,7 @@ Item {
         || backend.paused
         || backend.ended
         || seekSlider.pressed
+        || volumeControl.expanded
         || volumeSlider.pressed
         || topBar.hovered
         || bottomBar.hovered
@@ -101,6 +102,16 @@ Item {
     function showChrome() {
         chromeVisible = true
         hideTimer.restart()
+    }
+
+    // 滚轮调音量：一格 5%，触控板的小增量也至少走一格，避免滚不动。
+    function stepVolume(delta) {
+        if (!backend.hasVideo || delta === 0)
+            return
+        var steps = Math.sign(delta) * Math.max(1, Math.round(Math.abs(delta) / 120))
+        var next = Math.round(backend.volume + steps * 5)
+        backend.setVolume(Math.max(0, Math.min(100, next)))
+        showChrome()
     }
 
     function clockText(seconds) {
@@ -132,10 +143,10 @@ Item {
     component ChromeToolButton: ToolButton {
         id: control
 
-        property int glyphSize: 16
+        property int glyphSize: 21
 
-        implicitWidth: 30
-        implicitHeight: 30
+        implicitWidth: 39
+        implicitHeight: 39
         padding: 0
         icon.width: glyphSize
         icon.height: glyphSize
@@ -171,7 +182,7 @@ Item {
     component ChromeSlider: Slider {
         id: control
 
-        implicitHeight: 26
+        implicitHeight: 34
         leftPadding: 0
         rightPadding: 0
 
@@ -179,7 +190,7 @@ Item {
             x: control.leftPadding
             y: control.topPadding + (control.availableHeight - height) / 2
             width: control.availableWidth
-            height: 3
+            height: 4
             radius: height / 2
             color: page.theme.chromeTrack
 
@@ -194,7 +205,51 @@ Item {
         handle: Rectangle {
             x: control.leftPadding + control.visualPosition * (control.availableWidth - width)
             y: control.topPadding + (control.availableHeight - height) / 2
-            width: control.pressed || control.hovered ? 12 : 8
+            width: control.pressed || control.hovered ? 16 : 10
+            height: width
+            radius: width / 2
+            color: page.theme.chromeText
+            opacity: control.enabled ? 1 : 0.35
+
+            Behavior on width {
+                NumberAnimation { duration: page.theme.motionFast }
+            }
+        }
+    }
+
+    component ChromeVolumeSlider: Slider {
+        id: control
+
+        orientation: Qt.Vertical
+        implicitWidth: 29
+        implicitHeight: 156
+        leftPadding: 0
+        rightPadding: 0
+        topPadding: 0
+        bottomPadding: 0
+
+        background: Rectangle {
+            x: (control.availableWidth - width) / 2
+            y: control.topPadding
+            width: 4
+            height: control.availableHeight
+            radius: width / 2
+            color: page.theme.chromeTrack
+
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: parent.height * control.position
+                radius: parent.radius
+                color: page.theme.chromeText
+            }
+        }
+
+        handle: Rectangle {
+            x: (control.availableWidth - width) / 2
+            y: control.topPadding + control.visualPosition
+               * (control.availableHeight - height)
+            width: control.pressed || control.hovered ? 18 : 13
             height: width
             radius: width / 2
             color: page.theme.chromeText
@@ -312,6 +367,82 @@ Item {
             Behavior on color {
                 ColorAnimation { duration: page.theme.motionFast }
             }
+        }
+    }
+
+    // 播放器菜单统一压在视频上，和控制条共用同一层深色玻璃，
+    // 不跟随系统浅色窗口表面，否则浅色主题会弹出亮色面板。
+    component PlayerMenu: Menu {
+        topPadding: page.theme.gapXs
+        bottomPadding: page.theme.gapXs
+        leftPadding: page.theme.gapXs
+        rightPadding: page.theme.gapXs
+
+        background: Rectangle {
+            implicitWidth: 184
+            implicitHeight: 36
+            color: page.theme.chrome
+            radius: page.theme.radiusSurface
+            border.width: 1
+            border.color: page.theme.chromeHairline
+        }
+    }
+
+    component PlayerMenuItem: MenuItem {
+        id: control
+
+        padding: page.theme.gapSm
+        spacing: page.theme.gapSm
+
+        contentItem: IconLabel {
+            spacing: control.spacing
+            display: control.display
+            icon.name: control.icon.name
+            icon.source: control.icon.source
+            icon.width: 20
+            icon.height: 20
+            icon.color: control.enabled ? page.theme.chromeText : page.theme.chromeTextMuted
+            text: control.text
+            font: control.font
+            color: control.enabled ? page.theme.chromeText : page.theme.chromeTextMuted
+            mirrored: control.mirrored
+            alignment: Qt.AlignLeft | Qt.AlignVCenter
+            leftPadding: control.checkable ? control.indicator.width + control.spacing : 0
+        }
+
+        indicator: Text {
+            x: control.mirrored ? control.width - width - control.rightPadding : control.leftPadding
+            y: control.topPadding + (control.availableHeight - height) / 2
+            visible: control.checkable && control.checked
+            text: "✓"
+            color: page.theme.chromeText
+            font.pixelSize: 15
+        }
+
+        background: Rectangle {
+            implicitWidth: 184
+            implicitHeight: 30
+            radius: page.theme.radiusControl
+            color: control.down
+                ? page.theme.chromePressed
+                : (control.highlighted ? page.theme.chromeHover : "transparent")
+
+            Behavior on color {
+                ColorAnimation { duration: page.theme.motionFast }
+            }
+        }
+    }
+
+    component PlayerMenuSeparator: MenuSeparator {
+        id: control
+
+        topPadding: page.theme.gapXs
+        bottomPadding: page.theme.gapXs
+
+        contentItem: Rectangle {
+            implicitWidth: 184
+            implicitHeight: 1
+            color: page.theme.chromeHairline
         }
     }
 
@@ -669,6 +800,7 @@ Item {
         } else {
             page.cancelNext()
             page.chromeVisible = true
+            volumeControl.expanded = false
             hideTimer.stop()
         }
     }
@@ -687,9 +819,9 @@ Item {
     ChromeToolButton {
         id: centerPlayButton
         anchors.centerIn: parent
-        width: 64
-        height: 64
-        glyphSize: 28
+        width: 83
+        height: 83
+        glyphSize: 36
         icon.name: page.backend.ended ? "view-refresh" : "media-playback-start"
         visible: page.backend.hasVideo && (page.backend.paused || page.backend.ended)
         opacity: page.chromeVisible ? 1 : 0
@@ -720,7 +852,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        height: 48
+        height: 56
         color: "transparent"
         opacity: page.chromeVisible ? 1 : 0
         visible: opacity > 0
@@ -805,7 +937,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        height: 72
+        height: 84
         color: "transparent"
         opacity: page.chromeVisible ? 1 : 0
         visible: opacity > 0
@@ -834,14 +966,14 @@ Item {
 
         RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: 12
-            anchors.rightMargin: 12
+            anchors.leftMargin: 14
+            anchors.rightMargin: 14
             spacing: 2
 
             ChromeToolButton {
-                implicitWidth: 38
-                implicitHeight: 38
-                glyphSize: 22
+                implicitWidth: 49
+                implicitHeight: 49
+                glyphSize: 29
                 icon.name: page.backend.ended
                     ? "media-playback-start"
                     : (page.backend.paused ? "media-playback-start" : "media-playback-pause")
@@ -862,10 +994,10 @@ Item {
             }
 
             Label {
-                Layout.leftMargin: 6
+                Layout.leftMargin: 8
                 text: page.clockText(page.backend.position)
                 color: page.theme.chromeText
-                font.pixelSize: 12
+                font.pixelSize: 16
                 font.features: ({ "tnum": 1 })
             }
 
@@ -882,30 +1014,116 @@ Item {
             Label {
                 text: page.clockText(page.backend.duration)
                 color: page.theme.chromeTextMuted
-                font.pixelSize: 12
+                font.pixelSize: 16
                 font.features: ({ "tnum": 1 })
             }
 
-            ChromeToolButton {
-                icon.name: page.backend.muted ? "audio-volume-muted" : "audio-volume-high"
-                Accessible.name: page.backend.muted ? "取消静音" : "静音"
-                enabled: page.backend.hasVideo
-                onClicked: page.backend.toggleMute()
-            }
+            // 音量：平时只留一个图标，悬浮才展开竖直滑条；两者都能用滚轮调。
+            Item {
+                id: volumeControl
 
-            ChromeSlider {
-                id: volumeSlider
-                Layout.preferredWidth: 76
-                from: 0
-                to: 100
-                Accessible.name: "音量"
-                enabled: page.backend.hasVideo
-                onMoved: page.backend.setVolume(Math.round(value))
+                implicitWidth: 39
+                implicitHeight: 39
+                property bool expanded: false
+
+                function showPanel() {
+                    volumeCloseTimer.stop()
+                    expanded = true
+                }
+
+                function hidePanelSoon() {
+                    if (!muteHover.hovered && !volumePanelHover.hovered && !volumeSlider.pressed)
+                        volumeCloseTimer.restart()
+                }
+
+                ChromeToolButton {
+                    id: muteButton
+
+                    anchors.fill: parent
+                    icon.name: page.backend.muted ? "audio-volume-muted" : "audio-volume-high"
+                    Accessible.name: page.backend.muted ? "取消静音" : "静音"
+                    enabled: page.backend.hasVideo
+                    onClicked: page.backend.toggleMute()
+
+                    HoverHandler {
+                        id: muteHover
+                        enabled: page.backend.hasVideo
+                        onHoveredChanged: hovered
+                            ? volumeControl.showPanel()
+                            : volumeControl.hidePanelSoon()
+                    }
+
+                    WheelHandler {
+                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                        onWheel: function(event) {
+                            event.accepted = true
+                            page.stepVolume(event.angleDelta.y)
+                        }
+                    }
+                }
+
+                Rectangle {
+                    id: volumePanel
+
+                    width: 57
+                    height: 192
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.bottom: parent.top
+                    anchors.bottomMargin: 3
+                    radius: page.theme.radiusSurface
+                    color: page.theme.chrome
+                    border.width: 1
+                    border.color: page.theme.chromeHairline
+                    visible: opacity > 0
+                    opacity: volumeControl.expanded ? 1 : 0
+
+                    Behavior on opacity {
+                        NumberAnimation { duration: page.theme.motionFast }
+                    }
+
+                    HoverHandler {
+                        id: volumePanelHover
+                        onHoveredChanged: hovered
+                            ? volumeControl.showPanel()
+                            : volumeControl.hidePanelSoon()
+                    }
+
+                    WheelHandler {
+                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                        onWheel: function(event) {
+                            event.accepted = true
+                            page.stepVolume(event.angleDelta.y)
+                        }
+                    }
+
+                    ChromeVolumeSlider {
+                        id: volumeSlider
+
+                        anchors.fill: parent
+                        anchors.topMargin: 18
+                        anchors.bottomMargin: 18
+                        anchors.leftMargin: 13
+                        anchors.rightMargin: 13
+                        from: 0
+                        to: 100
+                        Accessible.name: "音量"
+                        enabled: page.backend.hasVideo
+                        onMoved: page.backend.setVolume(Math.round(value))
+                    }
+                }
+
+                Timer {
+                    id: volumeCloseTimer
+                    interval: 260
+                    onTriggered: if (!muteHover.hovered && !volumePanelHover.hovered
+                                     && !volumeSlider.pressed)
+                        volumeControl.expanded = false
+                }
             }
 
             ChromeToolButton {
                 id: speedButton
-                implicitWidth: 48
+                implicitWidth: 62
                 text: page.speedLabel(page.backend.speed)
                 display: AbstractButton.TextOnly
                 enabled: page.backend.hasVideo
@@ -914,7 +1132,7 @@ Item {
                 contentItem: Text {
                     text: speedButton.text
                     color: page.theme.chromeText
-                    font.pixelSize: 11
+                    font.pixelSize: 14
                     font.weight: Font.DemiBold
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
@@ -923,7 +1141,7 @@ Item {
 
             ChromeToolButton {
                 id: anime4kButton
-                implicitWidth: 52
+                implicitWidth: 68
                 text: page.backend.anime4k === 0
                     ? "超分"
                     : "超分·" + page.anime4kLetter(page.backend.anime4k)
@@ -935,7 +1153,7 @@ Item {
                 contentItem: Text {
                     text: anime4kButton.text
                     color: page.theme.chromeText
-                    font.pixelSize: 11
+                    font.pixelSize: 14
                     font.weight: Font.DemiBold
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
@@ -1028,7 +1246,7 @@ Item {
         when: !volumeSlider.pressed
     }
 
-    Menu {
+    PlayerMenu {
         id: sourceMenu
         parent: page
 
@@ -1038,27 +1256,27 @@ Item {
             y = anchor.y + sourceButton.height
         }
 
-        MenuItem {
+        PlayerMenuItem {
             text: "换下一个源"
             enabled: page.backend.canTryNextSource
             onTriggered: page.backend.playNextSource()
         }
 
-        MenuSeparator {}
-
         Repeater {
             model: page.sources
 
-            delegate: MenuItem {
+            delegate: PlayerMenuItem {
                 required property var modelData
 
-                text: (modelData.active ? "✓ " : "") + modelData.label
+                text: modelData.label
+                checkable: true
+                checked: modelData.active
                 onTriggered: page.backend.playSource(modelData.index)
             }
         }
     }
 
-    Menu {
+    PlayerMenu {
         id: moreMenu
         parent: page
 
@@ -1068,28 +1286,28 @@ Item {
             y = anchor.y + moreButton.height
         }
 
-        MenuItem {
+        PlayerMenuItem {
             text: "打开视频"
             icon.name: "folder-open"
             onTriggered: videoDialog.open()
         }
 
-        MenuItem {
+        PlayerMenuItem {
             text: "磁力链接"
             icon.name: "insert-link"
             onTriggered: btDialog.open()
         }
 
-        MenuItem {
+        PlayerMenuItem {
             text: "载入字幕"
             icon.name: "add-subtitle"
             enabled: page.backend.hasVideo
             onTriggered: subtitleDialog.open()
         }
 
-        MenuSeparator {}
+        PlayerMenuSeparator {}
 
-        MenuItem {
+        PlayerMenuItem {
             text: "停止播放"
             icon.name: "media-playback-stop"
             enabled: page.backend.hasVideo || page.backend.btActive || page.backend.resolving
@@ -1097,7 +1315,7 @@ Item {
         }
     }
 
-    Menu {
+    PlayerMenu {
         id: speedMenu
         parent: page
 
@@ -1111,7 +1329,7 @@ Item {
         Repeater {
             model: [0.75, 1.0, 1.25, 1.5, 2.0]
 
-            delegate: MenuItem {
+            delegate: PlayerMenuItem {
                 required property var modelData
 
                 text: page.speedLabel(modelData)
@@ -1122,7 +1340,7 @@ Item {
         }
     }
 
-    Menu {
+    PlayerMenu {
         id: anime4kMenu
         parent: page
 
@@ -1141,7 +1359,7 @@ Item {
                 { "mode": 3, "label": "C · 轻量" }
             ]
 
-            delegate: MenuItem {
+            delegate: PlayerMenuItem {
                 required property var modelData
 
                 text: modelData.label
