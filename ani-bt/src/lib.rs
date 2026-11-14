@@ -27,3 +27,15 @@ pub struct Entry {
     pub path: std::path::PathBuf,
     pub len: u64,
 }
+
+/// 种子里的一个可播放视频，用于合集选集。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoFile {
+    /// librqbit 的文件 id。
+    pub index: usize,
+    /// 种子内的相对路径。
+    pub path: std::path::PathBuf,
+    pub len: u64,
+    /// 从文件名解析出的集数；识别不到时为 `None`。
+    pub episode: Option<u32>,
+}

@@ -69,6 +69,12 @@ Item {
         theme: page.theme
     }
 
+    BtEpisodeDialog {
+        id: btEpisodeDialog
+        backend: page.backend
+        theme: page.theme
+    }
+
     Shortcut {
         sequence: "Space"
         enabled: page.active

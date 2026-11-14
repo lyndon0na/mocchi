@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use librqbit::{
@@ -11,9 +11,9 @@ use librqbit::{
 use tokio::io::AsyncReadExt;
 
 use crate::config::Config;
-use crate::select::{safe_file_name, select, video_title};
+use crate::select::{auto_video, safe_file_name, selection, video_files, video_title};
 use crate::server::StreamServer;
-use crate::Entry;
+use crate::{Entry, VideoFile};
 
 const SUBTITLE_DOWNLOAD_LIMIT: u64 = 16 * 1024 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
@@ -39,6 +39,12 @@ impl StopToken {
 pub enum Event {
     /// 已添加磁力，正在等种子元数据。
     Resolving,
+    /// 合集里有多个视频，需要调用方选择要播放的文件。
+    Candidates {
+        videos: Vec<VideoFile>,
+        /// 当前播放上下文里的集数，界面可用来高亮推荐项。
+        episode_hint: Option<u32>,
+    },
     /// 本地串流已经可用，可以交给播放器。
     Streaming {
         url: String,
@@ -64,12 +70,19 @@ pub enum Event {
 /// BT 会话句柄。`stop` 只置位，不等后台线程收尾。
 pub struct Session {
     stop: Arc<StopToken>,
+    choice: Arc<Choice>,
+}
+
+#[derive(Debug, Default)]
+struct Choice {
+    selected: Mutex<Option<usize>>,
 }
 
 impl Session {
     pub fn start(
         source: &str,
         config: Config,
+        episode: Option<u32>,
         notify: impl Fn(Event) + Send + Sync + 'static,
     ) -> Result<Self, String> {
         let source = source.trim().to_owned();
@@ -86,16 +99,35 @@ impl Session {
 
         let stop = Arc::new(StopToken::default());
         let thread_stop = Arc::clone(&stop);
+        let choice = Arc::new(Choice::default());
+        let thread_choice = Arc::clone(&choice);
         let notify = Arc::new(notify);
         std::thread::Builder::new()
             .name("ani-qt-bt".to_owned())
-            .spawn(move || run(source, config, thread_stop, notify))
+            .spawn(move || run(source, config, episode, thread_stop, thread_choice, notify))
             .map_err(|err| format!("无法启动 BT 后台线程：{err}"))?;
-        Ok(Self { stop })
+        Ok(Self { stop, choice })
     }
 
     pub fn stop(&self) {
         self.stop.stop();
+    }
+
+    /// 在收到 [`Event::Candidates`] 后选择要播放的文件。
+    pub fn choose_file(&self, index: usize) -> Result<(), String> {
+        if self.stop.is_stopped() {
+            return Err("BT 会话已经停止".to_owned());
+        }
+        let mut selected = self
+            .choice
+            .selected
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if selected.is_some() {
+            return Err("已经选择过视频".to_owned());
+        }
+        *selected = Some(index);
+        Ok(())
     }
 }
 
@@ -108,10 +140,19 @@ impl Drop for Session {
 fn run(
     source: String,
     config: Config,
+    episode: Option<u32>,
     stop: Arc<StopToken>,
+    choice: Arc<Choice>,
     notify: Arc<dyn Fn(Event) + Send + Sync>,
 ) {
-    let result = run_inner(&source, config, Arc::clone(&stop), Arc::clone(&notify));
+    let result = run_inner(
+        &source,
+        config,
+        episode,
+        Arc::clone(&stop),
+        Arc::clone(&choice),
+        Arc::clone(&notify),
+    );
     if let Err(reason) = result {
         if !stop.is_stopped() {
             notify(Event::Failed(reason));
@@ -123,7 +164,9 @@ fn run(
 fn run_inner(
     source: &str,
     config: Config,
+    episode: Option<u32>,
     stop: Arc<StopToken>,
+    choice: Arc<Choice>,
     notify: Arc<dyn Fn(Event) + Send + Sync>,
 ) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -197,7 +240,28 @@ fn run_inner(
                     .collect::<Vec<_>>()
             })
             .map_err(|err| format!("读取种子文件列表失败：{err}"))?;
-        let selection = select(&entries, &config.subtitle_tags)?;
+        let candidates = video_files(&entries);
+        if candidates.is_empty() {
+            return Err("种子里没有可播放的视频文件".to_owned());
+        }
+        let video = match auto_video(&candidates, episode) {
+            Some(video) => video,
+            None => {
+                notify(Event::Candidates {
+                    videos: candidates.clone(),
+                    episode_hint: episode,
+                });
+                let Some(index) = wait_for_choice(&stop, &choice).await else {
+                    session.stop().await;
+                    return Ok(());
+                };
+                candidates
+                    .into_iter()
+                    .find(|video| video.index == index)
+                    .ok_or_else(|| "所选文件不在种子中".to_owned())?
+            }
+        };
+        let selection = selection(&entries, &config.subtitle_tags, video.index)?;
         let only_files: HashSet<usize> = std::iter::once(selection.video.index)
             .chain(selection.subtitles.iter().map(|entry| entry.index))
             .collect();
@@ -386,6 +450,22 @@ async fn wait_stopped(stop: &StopToken) {
     }
 }
 
+async fn wait_for_choice(stop: &StopToken, choice: &Choice) -> Option<usize> {
+    loop {
+        if stop.is_stopped() {
+            return None;
+        }
+        let selected = *choice
+            .selected
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if selected.is_some() {
+            return selected;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,7 +481,7 @@ mod tests {
 
     #[test]
     fn rejects_non_magnet_input_without_spawning() {
-        let err = Session::start("ftp://example.com/video.mkv", config(), |_| {})
+        let err = Session::start("ftp://example.com/video.mkv", config(), None, |_| {})
             .err()
             .unwrap();
         assert!(err.contains("磁力") && err.contains("种子"));
@@ -409,9 +489,23 @@ mod tests {
 
     #[test]
     fn rejects_magnet_without_btih() {
-        let err = Session::start("magnet:?dn=missing-hash", config(), |_| {})
+        let err = Session::start("magnet:?dn=missing-hash", config(), None, |_| {})
             .err()
             .unwrap();
         assert!(err.contains("btih"));
+    }
+
+    #[tokio::test]
+    async fn a_choice_is_observed_and_stop_ends_the_wait() {
+        let stop = StopToken::default();
+        let choice = Choice::default();
+        *choice
+            .selected
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(4);
+        assert_eq!(wait_for_choice(&stop, &choice).await, Some(4));
+
+        stop.stop();
+        assert_eq!(wait_for_choice(&stop, &choice).await, None);
     }
 }

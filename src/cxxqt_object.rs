@@ -45,6 +45,9 @@ pub mod qobject {
         #[qproperty(bool, bt_active, cxx_name = "btActive", READ, NOTIFY = changed)]
         #[qproperty(f64, bt_progress, cxx_name = "btProgress", READ, NOTIFY = changed)]
         #[qproperty(QString, bt_status, cxx_name = "btStatus", READ, NOTIFY = changed)]
+        #[qproperty(QString, bt_picker_json, cxx_name = "btPickerJson", READ, NOTIFY = changed)]
+        #[qproperty(f64, bt_picker_hint, cxx_name = "btPickerHint", READ, NOTIFY = changed)]
+        #[qproperty(bool, bt_picker_visible, cxx_name = "btPickerVisible", READ, NOTIFY = changed)]
         #[qproperty(bool, resolving, READ, NOTIFY = changed)]
         #[qproperty(QString, resolve_status, cxx_name = "resolveStatus", READ, NOTIFY = changed)]
         #[qproperty(i32, context_subject_id, cxx_name = "contextSubjectId", READ, NOTIFY = changed)]
@@ -159,6 +162,10 @@ pub mod qobject {
         fn stop(self: Pin<&mut Self>);
 
         #[qinvokable]
+        #[cxx_name = "chooseBtFile"]
+        fn choose_bt_file(self: Pin<&mut Self>, index: i32);
+
+        #[qinvokable]
         #[cxx_name = "replay"]
         fn replay(self: &Self);
 
@@ -189,6 +196,9 @@ pub struct PlayerRust {
     bt_active: bool,
     bt_progress: f64,
     bt_status: QString,
+    bt_picker_json: QString,
+    bt_picker_hint: f64,
+    bt_picker_visible: bool,
     bt: Option<BtSession>,
     bt_events: Arc<Mutex<Vec<BtEvent>>>,
     bt_tags: Vec<String>,
@@ -232,6 +242,9 @@ impl Default for PlayerRust {
             bt_active: false,
             bt_progress: 0.0,
             bt_status: QString::default(),
+            bt_picker_json: QString::default(),
+            bt_picker_hint: 0.0,
+            bt_picker_visible: false,
             bt: None,
             bt_events: Arc::new(Mutex::new(Vec::new())),
             bt_tags: ani_bt::default_subtitle_tags(),
@@ -448,6 +461,9 @@ impl qobject::Player {
         rust.bt_active = false;
         rust.bt_progress = 0.0;
         rust.bt_status = QString::default();
+        rust.bt_picker_json = QString::default();
+        rust.bt_picker_hint = 0.0;
+        rust.bt_picker_visible = false;
         rust.bt_subtitle_slot = None;
         rust.bt_speed = 0;
         rust.bt_note.clear();
@@ -861,6 +877,7 @@ impl qobject::Player {
         let title = context.meta.title.clone();
         let subject_id = context.meta.subject_id;
         let episode = context.meta.episode;
+        let episode_hint = episode_number(context.meta.episode);
         {
             let mut rust = self.as_mut().rust_mut();
             rust.embed_generation = rust.embed_generation.wrapping_add(1);
@@ -872,7 +889,7 @@ impl qobject::Player {
         let slot: SubtitleSlot = Arc::new(Mutex::new(None));
         let bt_events = Arc::new(Mutex::new(Vec::new()));
         let events = Arc::clone(&bt_events);
-        let session = BtSession::start(&source, config, move |event| {
+        let session = BtSession::start(&source, config, episode_hint, move |event| {
             push_bt_event(&events, event);
         });
 
@@ -891,6 +908,9 @@ impl qobject::Player {
             rust.error = QString::default();
             rust.playback_source = "BT".to_owned();
             rust.bt_progress = 0.0;
+            rust.bt_picker_json = QString::default();
+            rust.bt_picker_hint = 0.0;
+            rust.bt_picker_visible = false;
             rust.bt_note = note.unwrap_or_default();
             rust.bt_status = QString::from(
                 if rust.bt_note.is_empty() {
@@ -974,6 +994,35 @@ impl qobject::Player {
             rust.has_video = false;
             rust.ended = false;
             rust.status = QString::from("已停止");
+        }
+        self.as_mut().notify();
+    }
+
+    pub fn choose_bt_file(mut self: Pin<&mut Self>, index: i32) {
+        if index < 0 {
+            return;
+        }
+        {
+            let mut rust = self.as_mut().rust_mut();
+            let result = rust
+                .bt
+                .as_ref()
+                .ok_or_else(|| "BT 会话已经结束".to_owned())
+                .and_then(|session| session.choose_file(index as usize));
+            match result {
+                Ok(()) => {
+                    rust.bt_picker_json = QString::default();
+                    rust.bt_picker_hint = 0.0;
+                    rust.bt_picker_visible = false;
+                    rust.bt_status = QString::from("正在准备所选视频…");
+                    rust.bt_note.clear();
+                    rust.error = QString::default();
+                }
+                Err(reason) => {
+                    rust.bt_status = QString::from(reason.as_str());
+                    rust.error = QString::from(reason.as_str());
+                }
+            }
         }
         self.as_mut().notify();
     }
@@ -1070,6 +1119,45 @@ impl qobject::Player {
                     );
                     changed = true;
                 }
+                BtEvent::Candidates {
+                    videos,
+                    episode_hint,
+                } => {
+                    let payload = videos
+                        .iter()
+                        .map(|video| {
+                            serde_json::json!({
+                                "index": video.index,
+                                "name": video
+                                    .path
+                                    .file_name()
+                                    .map(|name| name.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| {
+                                        video.path.to_string_lossy().into_owned()
+                                    }),
+                                "episode": video.episode,
+                                "bytes": video.len,
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    rust.bt_picker_json = QString::from(
+                        serde_json::to_string(&payload)
+                            .unwrap_or_else(|_| "[]".to_owned())
+                            .as_str(),
+                    );
+                    rust.bt_picker_hint = episode_hint.map(f64::from).unwrap_or(0.0);
+                    rust.bt_picker_visible = true;
+                    rust.bt_status = QString::from(
+                        if rust.bt_note.is_empty() {
+                            "请选择要播放的集数".to_owned()
+                        } else {
+                            format!("请选择要播放的集数 · {}", rust.bt_note)
+                        }
+                        .as_str(),
+                    );
+                    rust.error = QString::default();
+                    changed = true;
+                }
                 BtEvent::Streaming {
                     url,
                     title,
@@ -1123,6 +1211,9 @@ impl qobject::Player {
                             rust.ended = false;
                             rust.playback_source = "BT".to_owned();
                             rust.status = QString::from("BT 播放中");
+                            rust.bt_picker_json = QString::default();
+                            rust.bt_picker_hint = 0.0;
+                            rust.bt_picker_visible = false;
                             rust.bt_note = if subtitle_count > 0 {
                                 format!("{subtitle_count} 条字幕待挂载")
                             } else {
@@ -1187,6 +1278,9 @@ impl qobject::Player {
                         session.stop();
                     }
                     rust.bt_active = false;
+                    rust.bt_picker_json = QString::default();
+                    rust.bt_picker_hint = 0.0;
+                    rust.bt_picker_visible = false;
                     rust.status = QString::from("BT 播放失败");
                     rust.error = QString::from(reason.as_str());
                     if !rust.has_video {
@@ -1198,6 +1292,9 @@ impl qobject::Player {
                 BtEvent::Stopped => {
                     if rust.bt_active {
                         rust.bt_active = false;
+                        rust.bt_picker_json = QString::default();
+                        rust.bt_picker_hint = 0.0;
+                        rust.bt_picker_visible = false;
                         if !rust.has_video {
                             rust.buffering = false;
                             rust.current = None;
@@ -1336,6 +1433,9 @@ impl qobject::Player {
                     rust.buffering = false;
                     rust.has_video = false;
                     rust.bt_active = false;
+                    rust.bt_picker_json = QString::default();
+                    rust.bt_picker_hint = 0.0;
+                    rust.bt_picker_visible = false;
                     rust.current = None;
                     rust.error = QString::from(reason.as_str());
                     rust.status = QString::from("播放失败");
@@ -1356,6 +1456,9 @@ impl qobject::Player {
                     rust.buffering = false;
                     rust.has_video = false;
                     rust.bt_active = false;
+                    rust.bt_picker_json = QString::default();
+                    rust.bt_picker_hint = 0.0;
+                    rust.bt_picker_visible = false;
                     rust.current = None;
                     rust.status = QString::from("已停止");
                     changed = true;

@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
-use crate::Entry;
+use crate::{Entry, VideoFile};
 
 const VIDEO_EXTS: &[&str] = &[
     "mkv", "mp4", "webm", "avi", "mov", "ts", "m2ts", "m4v", "flv", "wmv",
@@ -18,11 +18,8 @@ pub(crate) struct Selection {
     pub subtitles: Vec<Entry>,
 }
 
-pub(crate) fn select(entries: &[Entry], tags: &[String]) -> Result<Selection, String> {
-    if entries.is_empty() {
-        return Err("种子里没有文件".to_owned());
-    }
-
+/// 列出可播放视频，按集数升序；识别不到集数的排在最后，同集数按大小降序。
+pub(crate) fn video_files(entries: &[Entry]) -> Vec<VideoFile> {
     let mut videos: Vec<&Entry> = entries
         .iter()
         .filter(|entry| is_video(entry) && entry.len > 0 && !ignored_video(&entry.path))
@@ -33,12 +30,54 @@ pub(crate) fn select(entries: &[Entry], tags: &[String]) -> Result<Selection, St
             .filter(|entry| is_video(entry) && entry.len > 0)
             .collect();
     }
-    let video = videos
+    let mut files: Vec<VideoFile> = videos
         .into_iter()
-        .max_by_key(|entry| entry.len)
-        .ok_or_else(|| "种子里没有可播放的视频文件".to_owned())?
-        .clone();
+        .map(|entry| VideoFile {
+            index: entry.index,
+            path: entry.path.clone(),
+            len: entry.len,
+            episode: episode_number(&entry.path),
+        })
+        .collect();
+    files.sort_by(|left, right| match (left.episode, right.episode) {
+        (Some(left_episode), Some(right_episode)) => left_episode
+            .cmp(&right_episode)
+            .then_with(|| right.len.cmp(&left.len)),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => right.len.cmp(&left.len),
+    });
+    files
+}
 
+/// 有集数上下文时优先选对应集；只有一个视频时直接用它。
+pub(crate) fn auto_video(videos: &[VideoFile], episode: Option<u32>) -> Option<VideoFile> {
+    if let Some(episode) = episode {
+        if let Some(video) = videos
+            .iter()
+            .filter(|video| video.episode == Some(episode))
+            .max_by_key(|video| video.len)
+        {
+            return Some(video.clone());
+        }
+    }
+    if videos.len() == 1 {
+        return videos.first().cloned();
+    }
+    None
+}
+
+/// 按用户选中的文件生成播放选择；字幕跟随这个视频重新匹配。
+pub(crate) fn selection(
+    entries: &[Entry],
+    tags: &[String],
+    video_index: usize,
+) -> Result<Selection, String> {
+    let video = entries
+        .iter()
+        .find(|entry| entry.index == video_index && is_video(entry) && entry.len > 0)
+        .cloned()
+        .ok_or_else(|| "所选文件不是可播放视频".to_owned())?;
     let subtitle_entries: Vec<&Entry> = entries
         .iter()
         .filter(|entry| is_subtitle(entry) && entry.len > 0)
@@ -325,15 +364,45 @@ mod tests {
     }
 
     #[test]
-    fn largest_non_sample_video_is_selected() {
+    fn requested_episode_wins_in_a_batch() {
         let entries = vec![
             entry(0, "Show/Sample/sample.mkv", 900 * 1024 * 1024),
             entry(1, "Show/Show - 03.mkv", 300 * 1024 * 1024),
             entry(2, "Show/Show - 04.mkv", 700 * 1024 * 1024),
             entry(3, "Show/readme.txt", 10),
         ];
-        let selection = select(&entries, &tags()).unwrap();
-        assert_eq!(selection.video.index, 2);
+        let videos = video_files(&entries);
+        assert_eq!(auto_video(&videos, Some(3)).unwrap().index, 1);
+        assert_eq!(auto_video(&videos, Some(4)).unwrap().index, 2);
+    }
+
+    #[test]
+    fn same_episode_prefers_the_larger_version() {
+        let entries = vec![
+            entry(0, "Show/Show - 03.720p.mkv", 300),
+            entry(1, "Show/Show - 03.1080p.mkv", 700),
+        ];
+        let videos = video_files(&entries);
+        assert_eq!(auto_video(&videos, Some(3)).unwrap().index, 1);
+    }
+
+    #[test]
+    fn a_missing_episode_asks_for_a_choice_instead_of_guessing() {
+        let entries = vec![
+            entry(0, "Show/Show - 01.mkv", 300),
+            entry(1, "Show/Show - 02.mkv", 700),
+        ];
+        let videos = video_files(&entries);
+        assert!(auto_video(&videos, Some(3)).is_none());
+        assert!(auto_video(&videos, None).is_none());
+    }
+
+    #[test]
+    fn a_single_video_plays_without_a_choice() {
+        let entries = vec![entry(0, "Show/Show.mkv", 700)];
+        let videos = video_files(&entries);
+        assert_eq!(auto_video(&videos, None).unwrap().index, 0);
+        assert_eq!(auto_video(&videos, Some(3)).unwrap().index, 0);
     }
 
     #[test]
@@ -342,16 +411,15 @@ mod tests {
             entry(0, "Show/Sample/sample.mkv", 900 * 1024 * 1024),
             entry(1, "Show/Show - 03.mp4", 200 * 1024 * 1024),
         ];
-        assert_eq!(select(&entries, &tags()).unwrap().video.index, 1);
+        let videos = video_files(&entries);
+        assert_eq!(videos.len(), 1);
+        assert_eq!(videos[0].index, 1);
     }
 
     #[test]
     fn no_video_reports_a_readable_error() {
         let entries = vec![entry(0, "Show/readme.txt", 10)];
-        assert_eq!(
-            select(&entries, &tags()).unwrap_err(),
-            "种子里没有可播放的视频文件"
-        );
+        assert!(video_files(&entries).is_empty());
     }
 
     #[test]
@@ -363,7 +431,7 @@ mod tests {
             entry(3, "Show/Show - 03.chs.ass", 100),
             entry(4, "Show/Show - 03.forced.chs.ass", 100),
         ];
-        let selection = select(&entries, &tags()).unwrap();
+        let selection = selection(&entries, &tags(), 0).unwrap();
         let names: Vec<String> = selection
             .subtitles
             .iter()
@@ -392,7 +460,7 @@ mod tests {
             entry(0, "Show/Show - 03.mkv", 700),
             entry(1, "Show/Subs/Show - 03.chs.ass", 100),
         ];
-        let selection = select(&entries, &tags()).unwrap();
+        let selection = selection(&entries, &tags(), 0).unwrap();
         assert_eq!(selection.subtitles.len(), 1);
         assert_eq!(selection.subtitles[0].index, 1);
     }
@@ -403,7 +471,10 @@ mod tests {
             entry(0, "Show/Show - 03.mkv", 700),
             entry(1, "Show/Show - 04.chs.ass", 100),
         ];
-        assert!(select(&entries, &tags()).unwrap().subtitles.is_empty());
+        assert!(selection(&entries, &tags(), 0)
+            .unwrap()
+            .subtitles
+            .is_empty());
     }
 
     #[test]
@@ -412,7 +483,7 @@ mod tests {
             entry(0, "Movie/Movie.mkv", 700),
             entry(1, "Movie/sub.ass", 100),
         ];
-        assert_eq!(select(&entries, &tags()).unwrap().subtitles.len(), 1);
+        assert_eq!(selection(&entries, &tags(), 0).unwrap().subtitles.len(), 1);
     }
 
     #[test]
