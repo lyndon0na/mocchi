@@ -914,9 +914,9 @@ impl qobject::Player {
             rust.bt_note = note.unwrap_or_default();
             rust.bt_status = QString::from(
                 if rust.bt_note.is_empty() {
-                    "正在获取种子信息…".to_owned()
+                    "正在准备 BT…".to_owned()
                 } else {
-                    format!("正在获取种子信息… · {}", rust.bt_note)
+                    format!("正在准备 BT… · {}", rust.bt_note)
                 }
                 .as_str(),
             );

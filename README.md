@@ -159,8 +159,10 @@ M4 的行为边界：
 - 只下载选中的视频与匹配字幕，不会整包缓存，也不做下载管理。
 - 字幕按同名文件、集数、目录和 `ANI_SUB_LANG` 排序；`signs` / `song` /
   `forced` 会排在完整对话字幕之后。
-- 磁力没有 peer / tracker 时会停在「获取种子信息」，可以点「停止」退出。
-- 缓存不会自动清理；需要时删除 `~/.cache/ani-qt/bt` 与 `~/.cache/ani-qt/subs`。
+- 首次解析成功后会把 `.torrent` 元数据写到 `~/.cache/ani-qt/meta`，续播直接
+  加载，不再重新等 peer / DHT；元数据最多保留 256 条。
+- 首次播放且磁力没有 peer / tracker 时仍会停在「获取种子信息」，可以点「停止」退出。
+- 视频与字幕缓存不会自动清理；需要时删除 `~/.cache/ani-qt/bt` 与 `~/.cache/ani-qt/subs`。
 
 ### 选集与片源搜索
 
@@ -236,8 +238,9 @@ install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/io.ani
   人机验证和钥匙串读写仍需本人账号手动验收。
 - PikPak 播放取链测试用 `httpmock` 覆盖 `tmp` 目录、磁力解析、秒传与文件详情；
   真实缓存命中、签名直链和回退 BT 仍需本人账号 / 网络手动验收。
-- `cargo test -p ani-bt` 覆盖选片、集数 / 字幕排序、Range 解析，以及本地回环
-  种子串流；不访问 tracker、DHT 或外网，真实磁力播放仍需本人网络环境手动验收。
+- `cargo test -p ani-bt` 覆盖选片、集数 / 字幕排序、Range 解析、元数据缓存，
+  以及本地回环种子串流；不访问 tracker、DHT 或外网，真实磁力播放仍需本人网络
+  环境手动验收。
 - QML 可以用 `QT_QPA_PLATFORM=offscreen` 加 `ANI_BANGUMI_DISABLE_AUTH=1` 做加载检查。
 - 观看历史测试只使用临时目录，不读写真实用户历史；真实续播仍需在 KDE
   Wayland 下用本地文件 / BT 片源手动验收。

@@ -1,12 +1,13 @@
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use librqbit::{
-    AddTorrent, AddTorrentOptions, DhtSessionConfig, ListenerOptions, Session as RqbitSession,
-    SessionOptions,
+    AddTorrent, AddTorrentOptions, DhtSessionConfig, ListenerOptions, Magnet,
+    Session as RqbitSession, SessionOptions,
 };
 use tokio::io::AsyncReadExt;
 
@@ -16,7 +17,9 @@ use crate::server::StreamServer;
 use crate::{Entry, VideoFile};
 
 const SUBTITLE_DOWNLOAD_LIMIT: u64 = 16 * 1024 * 1024;
+const META_FILE_LIMIT: u64 = 16 * 1024 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+const META_CACHE_LIMIT: usize = 256;
 
 /// 跨线程停止标记；不依赖 tokio，界面线程可以直接置位。
 #[derive(Debug, Default)]
@@ -177,7 +180,12 @@ fn run_inner(
         .map_err(|err| format!("无法启动 BT 运行时：{err}"))?;
 
     let result = runtime.block_on(async {
-        notify(Event::Resolving);
+        let meta_key = meta_key(source);
+        let cached = read_cached_torrent(&config.meta_dir, &meta_key);
+        let cached_hit = cached.is_some();
+        if !cached_hit {
+            notify(Event::Resolving);
+        }
         let session = Arc::new(
             RqbitSession::new_with_opts(
                 config.download_dir.clone(),
@@ -194,18 +202,40 @@ fn run_inner(
             .map_err(|err| format!("BT 会话启动失败：{err}"))?,
         );
 
-        let added = tokio::select! {
-            result = session.add_torrent(
-                AddTorrent::from_url(source),
-                Some(AddTorrentOptions {
-                    paused: true,
-                    overwrite: true,
-                    ..AddTorrentOptions::default()
-                }),
-            ) => result.map_err(|err| format!("添加种子失败：{err}"))?,
-            _ = wait_stopped(&stop) => {
-                session.stop().await;
-                return Ok(());
+        let added = if let Some(bytes) = cached {
+            match session
+                .add_torrent(
+                    AddTorrent::TorrentFileBytes(bytes.into()),
+                    Some(add_options()),
+                )
+                .await
+            {
+                Ok(added) => added,
+                Err(err) => {
+                    eprintln!("[ani-qt] 种子元数据缓存不可用，重新解析：{err}");
+                    let _ = fs::remove_file(meta_path(&config.meta_dir, &meta_key));
+                    tokio::select! {
+                        result = session.add_torrent(
+                            AddTorrent::from_url(source),
+                            Some(add_options()),
+                        ) => result.map_err(|err| format!("添加种子失败：{err}"))?,
+                        _ = wait_stopped(&stop) => {
+                            session.stop().await;
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+        } else {
+            tokio::select! {
+                result = session.add_torrent(
+                    AddTorrent::from_url(source),
+                    Some(add_options()),
+                ) => result.map_err(|err| format!("添加种子失败：{err}"))?,
+                _ = wait_stopped(&stop) => {
+                    session.stop().await;
+                    return Ok(());
+                }
             }
         };
         let handle = added
@@ -214,7 +244,13 @@ fn run_inner(
 
         tokio::select! {
             result = handle.wait_until_initialized() => {
-                result.map_err(|err| format!("获取种子信息失败：{err}"))?;
+                result.map_err(|err| {
+                    if cached_hit {
+                        format!("初始化种子失败：{err}")
+                    } else {
+                        format!("获取种子信息失败：{err}")
+                    }
+                })?;
             }
             _ = wait_stopped(&stop) => {
                 session.stop().await;
@@ -226,6 +262,10 @@ fn run_inner(
             return Ok(());
         }
 
+        if let Ok(bytes) = handle.with_metadata(|metadata| metadata.torrent_bytes.to_vec()) {
+            write_cached_torrent(&config.meta_dir, &meta_key, &bytes).await;
+        }
+        let infohash = handle.info_hash().as_string();
         let entries = handle
             .with_metadata(|metadata| {
                 metadata
@@ -244,7 +284,18 @@ fn run_inner(
         if candidates.is_empty() {
             return Err("种子里没有可播放的视频文件".to_owned());
         }
-        let video = match auto_video(&candidates, episode) {
+        let mut video = episode
+            .and_then(|episode| read_cached_selection(&config.meta_dir, &infohash, episode))
+            .and_then(|index| {
+                candidates
+                    .iter()
+                    .find(|video| video.index == index)
+                    .cloned()
+            });
+        if video.is_none() {
+            video = auto_video(&candidates, episode);
+        }
+        let video = match video {
             Some(video) => video,
             None => {
                 notify(Event::Candidates {
@@ -255,10 +306,14 @@ fn run_inner(
                     session.stop().await;
                     return Ok(());
                 };
-                candidates
+                let video = candidates
                     .into_iter()
                     .find(|video| video.index == index)
-                    .ok_or_else(|| "所选文件不在种子中".to_owned())?
+                    .ok_or_else(|| "所选文件不在种子中".to_owned())?;
+                if let Some(episode) = episode {
+                    write_cached_selection(&config.meta_dir, &infohash, episode, video.index);
+                }
+                video
             }
         };
         let selection = selection(&entries, &config.subtitle_tags, video.index)?;
@@ -444,6 +499,130 @@ fn random_suffix() -> String {
     suffix
 }
 
+fn add_options() -> AddTorrentOptions {
+    AddTorrentOptions {
+        paused: true,
+        overwrite: true,
+        ..AddTorrentOptions::default()
+    }
+}
+
+fn meta_key(source: &str) -> String {
+    if source.to_ascii_lowercase().starts_with("magnet:") {
+        if let Ok(magnet) = Magnet::parse(source) {
+            if let Some(id) = magnet.as_id20() {
+                return format!("btih-{}", id.as_string());
+            }
+        }
+    }
+    format!("src-{:016x}", fnv1a(source.as_bytes()))
+}
+
+fn meta_path(dir: &Path, key: &str) -> PathBuf {
+    dir.join(format!("{key}.torrent"))
+}
+
+fn read_cached_torrent(dir: &Path, key: &str) -> Option<Vec<u8>> {
+    let path = meta_path(dir, key);
+    let bytes = fs::read(&path).ok()?;
+    let valid =
+        !bytes.is_empty() && bytes.len() as u64 <= META_FILE_LIMIT && bytes.first() == Some(&b'd');
+    if !valid {
+        let _ = fs::remove_file(&path);
+        return None;
+    }
+    Some(bytes)
+}
+
+async fn write_cached_torrent(dir: &Path, key: &str, bytes: &[u8]) {
+    let path = meta_path(dir, key);
+    if path.exists() {
+        return;
+    }
+    if tokio::fs::create_dir_all(dir).await.is_err() {
+        return;
+    }
+    let tmp = dir.join(format!("{key}.torrent.tmp"));
+    if tokio::fs::write(&tmp, bytes).await.is_err() {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return;
+    }
+    set_private_file(&tmp);
+    if tokio::fs::rename(&tmp, &path).await.is_err() {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return;
+    }
+    prune_meta_cache(dir).await;
+}
+
+async fn prune_meta_cache(dir: &Path) {
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return;
+    };
+    let mut torrents = Vec::new();
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("torrent") {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .await
+            .ok()
+            .and_then(|metadata| metadata.modified().ok())
+            .unwrap_or(UNIX_EPOCH);
+        torrents.push((modified, path));
+    }
+    if torrents.len() <= META_CACHE_LIMIT {
+        return;
+    }
+    torrents.sort_by_key(|(modified, _)| *modified);
+    let remove = torrents.len() - META_CACHE_LIMIT;
+    for (_, path) in torrents.into_iter().take(remove) {
+        let _ = tokio::fs::remove_file(path).await;
+    }
+}
+
+fn selection_path(dir: &Path, infohash: &str, episode: u32) -> PathBuf {
+    dir.join(format!("select-{infohash}-{episode}.txt"))
+}
+
+fn read_cached_selection(dir: &Path, infohash: &str, episode: u32) -> Option<usize> {
+    fs::read_to_string(selection_path(dir, infohash, episode))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+fn write_cached_selection(dir: &Path, infohash: &str, episode: u32, index: usize) {
+    if fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let path = selection_path(dir, infohash, episode);
+    if fs::write(&path, index.to_string()).is_ok() {
+        set_private_file(&path);
+    }
+}
+
+#[cfg(unix)]
+fn set_private_file(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+}
+
+#[cfg(not(unix))]
+fn set_private_file(_path: &Path) {}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
 async fn wait_stopped(stop: &StopToken) {
     while !stop.is_stopped() {
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -470,10 +649,17 @@ async fn wait_for_choice(stop: &StopToken, choice: &Choice) -> Option<usize> {
 mod tests {
     use super::*;
 
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ani-bt-{tag}-{}", random_suffix()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
     fn config() -> Config {
         let dir = std::env::temp_dir().join("ani-bt-session-test");
         Config {
             download_dir: dir.join("bt"),
+            meta_dir: dir.join("meta"),
             subtitle_dir: dir.join("subs"),
             subtitle_tags: vec!["chs".to_owned()],
         }
@@ -493,6 +679,117 @@ mod tests {
             .err()
             .unwrap();
         assert!(err.contains("btih"));
+    }
+
+    #[test]
+    fn meta_key_prefers_the_btih_even_when_the_magnet_changes() {
+        let lower = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=a";
+        let upper = "magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567&dn=b";
+        let expected = "btih-0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(meta_key(lower), expected);
+        assert_eq!(meta_key(upper), expected);
+        assert!(meta_key("https://example.com/a.torrent").starts_with("src-"));
+    }
+
+    #[test]
+    fn cached_torrent_is_discarded_when_it_is_not_a_bencode_dict() {
+        let dir = temp_dir("meta-read");
+        let key = meta_key("https://example.com/a.torrent");
+        std::fs::write(meta_path(&dir, &key), b"not-bencode").expect("write");
+        assert!(read_cached_torrent(&dir, &key).is_none());
+        assert!(!meta_path(&dir, &key).exists());
+    }
+
+    #[test]
+    fn selection_cache_is_scoped_to_the_episode() {
+        let dir = temp_dir("selection");
+        write_cached_selection(&dir, "abc", 3, 7);
+        assert_eq!(read_cached_selection(&dir, "abc", 3), Some(7));
+        assert_eq!(read_cached_selection(&dir, "abc", 4), None);
+    }
+
+    #[tokio::test]
+    async fn torrent_metadata_roundtrips_through_the_cache() {
+        let dir = temp_dir("meta-write");
+        let key = "btih-test";
+        write_cached_torrent(&dir, key, b"d1:xi1ee").await;
+        assert_eq!(
+            read_cached_torrent(&dir, key).as_deref(),
+            Some(&b"d1:xi1ee"[..])
+        );
+    }
+
+    #[test]
+    fn cached_metadata_starts_playback_without_fetching_the_source() {
+        use librqbit::spawn_utils::BlockingSpawner;
+        use librqbit::{create_torrent, CreateTorrentOptions};
+
+        let root = temp_dir("cached-session");
+        let source_dir = root.join("source");
+        std::fs::create_dir_all(&source_dir).unwrap();
+        std::fs::write(source_dir.join("episode 01.mkv"), vec![0x5au8; 64 * 1024]).unwrap();
+
+        let torrent = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                create_torrent(
+                    &source_dir,
+                    CreateTorrentOptions {
+                        name: None,
+                        trackers: Vec::new(),
+                        piece_length: Some(16 * 1024),
+                    },
+                    &BlockingSpawner::new(1),
+                )
+                .await
+            })
+            .unwrap();
+        let source = "https://invalid.example/episode.torrent";
+        let config = Config {
+            download_dir: root.join("bt"),
+            meta_dir: root.join("meta"),
+            subtitle_dir: root.join("subs"),
+            subtitle_tags: Vec::new(),
+        };
+        std::fs::create_dir_all(&config.meta_dir).unwrap();
+        std::fs::write(
+            meta_path(&config.meta_dir, &meta_key(source)),
+            torrent.as_bytes().unwrap(),
+        )
+        .unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = Mutex::new(tx);
+        let stop = Arc::new(StopToken::default());
+        let thread_stop = Arc::clone(&stop);
+        let thread = std::thread::spawn(move || {
+            run(
+                source.to_owned(),
+                config,
+                None,
+                thread_stop,
+                Arc::new(Choice::default()),
+                Arc::new(move |event| {
+                    let _ = tx.lock().unwrap().send(event);
+                }),
+            )
+        });
+
+        let mut resolving = false;
+        let mut streaming = false;
+        while !streaming {
+            match rx.recv_timeout(Duration::from_secs(10)).expect("bt event") {
+                Event::Resolving => resolving = true,
+                Event::Streaming { .. } => streaming = true,
+                Event::Failed(reason) => panic!("unexpected failure: {reason}"),
+                _ => {}
+            }
+        }
+        assert!(!resolving, "cached metadata must not emit Resolving");
+        stop.stop();
+        thread.join().unwrap();
     }
 
     #[tokio::test]

@@ -5,6 +5,8 @@ use std::path::PathBuf;
 pub struct Config {
     /// 种子文件的落盘目录；只写入选中的文件。
     pub download_dir: PathBuf,
+    /// 解析成功后的 `.torrent` 元数据；续播时直接加载，避免重新等 peer。
+    pub meta_dir: PathBuf,
     /// 下载完成的外挂字幕临时目录。
     pub subtitle_dir: PathBuf,
     /// 字幕语言偏好，顺序即优先级。
@@ -19,6 +21,7 @@ impl Config {
         let download_dir = std::env::var_os("ANI_BT_DOWNLOAD_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| cache_root.join("bt"));
+        let meta_dir = cache_root.join("meta");
         let subtitle_dir = cache_root.join("subs");
         let subtitle_tags = std::env::var("ANI_SUB_LANG")
             .ok()
@@ -27,6 +30,7 @@ impl Config {
             .unwrap_or_else(default_subtitle_tags);
         Self {
             download_dir,
+            meta_dir,
             subtitle_dir,
             subtitle_tags,
         }
@@ -44,7 +48,9 @@ impl Config {
                 "无法创建字幕缓存目录 {}：{err}",
                 self.subtitle_dir.display()
             )
-        })
+        })?;
+        std::fs::create_dir_all(&self.meta_dir)
+            .map_err(|err| format!("无法创建种子缓存目录 {}：{err}", self.meta_dir.display()))
     }
 }
 
