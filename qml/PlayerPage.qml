@@ -673,6 +673,7 @@ Item {
 
             ChromeToolButton {
                 icon.name: page.backend.muted ? "audio-volume-muted" : "audio-volume-high"
+                Accessible.name: page.backend.muted ? "取消静音" : "静音"
                 enabled: page.backend.hasVideo
                 onClicked: page.backend.toggleMute()
             }
@@ -682,6 +683,7 @@ Item {
                 Layout.preferredWidth: 76
                 from: 0
                 to: 100
+                Accessible.name: "音量"
                 enabled: page.backend.hasVideo
                 onMoved: page.backend.setVolume(Math.round(value))
             }

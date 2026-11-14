@@ -291,7 +291,7 @@ Item {
 
                         Label {
                             Layout.fillWidth: true
-                            text: "内嵌播放器使用 Wayland 原生视频层与自动硬件解码，当前没有需要调整的选项。"
+                            text: "内嵌播放器使用 Wayland 原生视频层与自动硬件解码；音量、静音与倍速会记住上次选择。"
                             color: theme.textSecondary
                             font.pixelSize: theme.fontBody
                             wrapMode: Text.Wrap

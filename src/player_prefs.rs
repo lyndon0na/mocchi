@@ -1,0 +1,174 @@
+//! 播放器偏好（音量 / 静音 / 倍速），跨视频和启动记忆。
+
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+const STORE_VERSION: u32 = 1;
+pub const DEFAULT_VOLUME: i32 = 80;
+pub const DEFAULT_SPEED: f64 = 1.0;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlayerPrefs {
+    pub volume: i32,
+    pub muted: bool,
+    pub speed: f64,
+}
+
+impl Default for PlayerPrefs {
+    fn default() -> Self {
+        Self {
+            volume: DEFAULT_VOLUME,
+            muted: false,
+            speed: DEFAULT_SPEED,
+        }
+    }
+}
+
+impl PlayerPrefs {
+    pub fn sanitized(mut self) -> Self {
+        self.volume = self.volume.clamp(0, 100);
+        self.speed = if self.speed.is_finite() {
+            self.speed.clamp(0.5, 3.0)
+        } else {
+            DEFAULT_SPEED
+        };
+        self
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoreFile {
+    version: u32,
+    #[serde(default)]
+    prefs: PlayerPrefs,
+}
+
+pub struct PlayerPrefsStore {
+    path: PathBuf,
+    prefs: PlayerPrefs,
+}
+
+impl PlayerPrefsStore {
+    pub fn new() -> Self {
+        Self::at(default_path())
+    }
+
+    pub fn at(path: PathBuf) -> Self {
+        let prefs = load(&path);
+        Self { path, prefs }
+    }
+
+    pub fn prefs(&self) -> &PlayerPrefs {
+        &self.prefs
+    }
+
+    pub fn save(&mut self, prefs: PlayerPrefs) -> Result<(), String> {
+        self.prefs = prefs.sanitized();
+        let parent = self
+            .path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent).map_err(|error| format!("创建目录失败：{error}"))?;
+        let file = StoreFile {
+            version: STORE_VERSION,
+            prefs: self.prefs.clone(),
+        };
+        let bytes = serde_json::to_vec(&file).map_err(|error| format!("序列化失败：{error}"))?;
+        let temp = self
+            .path
+            .with_extension(format!("tmp-{}", std::process::id()));
+        let mut handle = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&temp)
+            .map_err(|error| format!("写入临时文件失败：{error}"))?;
+        handle
+            .write_all(&bytes)
+            .map_err(|error| format!("写入临时文件失败：{error}"))?;
+        drop(handle);
+        fs::rename(&temp, &self.path).map_err(|error| {
+            let _ = fs::remove_file(&temp);
+            format!("提交失败：{error}")
+        })
+    }
+}
+
+impl Default for PlayerPrefsStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn default_path() -> PathBuf {
+    if let Some(path) = std::env::var_os("ANI_PLAYER_PREFS_FILE") {
+        if !path.is_empty() {
+            return PathBuf::from(path);
+        }
+    }
+    let root = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .map(|home| home.join(".local").join("state"))
+        })
+        .unwrap_or_else(|| PathBuf::from(".ani-qt-state"));
+    root.join("ani-qt").join("player.json")
+}
+
+fn load(path: &Path) -> PlayerPrefs {
+    let Ok(bytes) = fs::read(path) else {
+        return PlayerPrefs::default();
+    };
+    let Ok(file) = serde_json::from_slice::<StoreFile>(&bytes) else {
+        return PlayerPrefs::default();
+    };
+    if file.version != STORE_VERSION {
+        return PlayerPrefs::default();
+    }
+    file.prefs.sanitized()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loads_defaults_and_saves_rounded_values() {
+        let dir = std::env::temp_dir().join(format!("ani-prefs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("player.json");
+        let mut store = PlayerPrefsStore::at(path.clone());
+        assert_eq!(store.prefs(), &PlayerPrefs::default());
+        store
+            .save(PlayerPrefs {
+                volume: 130,
+                muted: true,
+                speed: 9.0,
+            })
+            .expect("save");
+        let reloaded = PlayerPrefsStore::at(path);
+        assert_eq!(reloaded.prefs().volume, 100);
+        assert!(reloaded.prefs().muted);
+        assert_eq!(reloaded.prefs().speed, 3.0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ignores_corrupt_file() {
+        let dir = std::env::temp_dir().join(format!("ani-prefs-bad-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("player.json");
+        fs::write(&path, b"not json").expect("write");
+        assert_eq!(PlayerPrefsStore::at(path).prefs(), &PlayerPrefs::default());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

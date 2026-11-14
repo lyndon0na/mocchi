@@ -14,6 +14,7 @@ use crate::pikpak::worker::{self, Command as PikPakCommand, PlaybackEvent};
 use crate::player::embed;
 use crate::player::subtitles::{SubtitleAssets, SubtitleSlot};
 use crate::player::{EndReason, PlaybackExtras, StartEvent};
+use crate::player_prefs::{PlayerPrefs, PlayerPrefsStore};
 use crate::session::download::Cancel;
 
 /// 取链阶段长时间没有进展就回退 BT，避免界面无限停在加载状态。
@@ -215,6 +216,9 @@ pub struct PlayerRust {
     context_episode: f64,
     continue_json: QString,
     history: HistoryStore,
+    prefs: PlayerPrefsStore,
+    prefs_dirty: bool,
+    prefs_saved_at: Instant,
     current: Option<PlaybackContext>,
     events: Arc<Mutex<Vec<(u64, StartEvent)>>>,
     embed_generation: u64,
@@ -225,6 +229,8 @@ impl Default for PlayerRust {
     fn default() -> Self {
         let history = HistoryStore::new();
         let continue_json = history_json(&history);
+        let prefs = PlayerPrefsStore::new();
+        let saved = prefs.prefs().clone();
         Self {
             status: QString::from("打开一个本地视频开始"),
             title: QString::default(),
@@ -235,9 +241,9 @@ impl Default for PlayerRust {
             buffering: false,
             has_video: false,
             error: QString::default(),
-            volume: 80,
-            muted: false,
-            speed: 1.0,
+            volume: saved.volume,
+            muted: saved.muted,
+            speed: saved.speed,
             ended: false,
             bt_active: false,
             bt_progress: 0.0,
@@ -261,6 +267,9 @@ impl Default for PlayerRust {
             context_episode: 0.0,
             continue_json,
             history,
+            prefs,
+            prefs_dirty: false,
+            prefs_saved_at: Instant::now(),
             current: None,
             events: Arc::new(Mutex::new(Vec::new())),
             embed_generation: 0,
@@ -414,6 +423,19 @@ fn history_json(history: &HistoryStore) -> QString {
 }
 
 impl PlayerRust {
+    fn save_prefs(&mut self) {
+        let prefs = PlayerPrefs {
+            volume: self.volume,
+            muted: self.muted,
+            speed: self.speed,
+        };
+        if let Err(error) = self.prefs.save(prefs) {
+            eprintln!("[ani-qt] 写入播放器设置失败：{error}");
+        }
+        self.prefs_dirty = false;
+        self.prefs_saved_at = Instant::now();
+    }
+
     fn record_progress(&mut self, position: u64, duration: u64, completed: bool) -> bool {
         let Some(meta) = self.current.as_ref().map(|context| context.meta.clone()) else {
             return false;
@@ -952,14 +974,26 @@ impl qobject::Player {
 
     pub fn set_volume(mut self: Pin<&mut Self>, volume: i32) {
         let volume = volume.clamp(0, 100);
-        self.as_mut().rust_mut().volume = volume;
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.volume = volume;
+            rust.prefs_dirty = true;
+            if rust.prefs_saved_at.elapsed() >= Duration::from_secs(1) {
+                rust.save_prefs();
+            }
+        }
         embed::set_volume(volume);
         self.as_mut().notify();
     }
 
     pub fn toggle_mute(mut self: Pin<&mut Self>) {
-        let muted = !self.muted;
-        self.as_mut().rust_mut().muted = muted;
+        let muted;
+        {
+            let mut rust = self.as_mut().rust_mut();
+            muted = !rust.muted;
+            rust.muted = muted;
+            rust.save_prefs();
+        }
         embed::set_muted(muted);
         self.as_mut().notify();
     }
@@ -970,7 +1004,11 @@ impl qobject::Player {
         } else {
             1.0
         };
-        self.as_mut().rust_mut().speed = speed;
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.speed = speed;
+            rust.save_prefs();
+        }
         embed::set_speed(speed);
         self.as_mut().notify();
     }
@@ -1037,6 +1075,9 @@ impl qobject::Player {
             let mut rust = self.as_mut().rust_mut();
             let ended = rust.ended;
             rust.flush_progress(ended);
+            if rust.prefs_dirty {
+                rust.save_prefs();
+            }
             rust.current = None;
             rust.cancel_pikpak();
         }
@@ -1080,6 +1121,12 @@ impl qobject::Player {
     }
 
     pub fn tick(mut self: Pin<&mut Self>) {
+        {
+            let mut rust = self.as_mut().rust_mut();
+            if rust.prefs_dirty && rust.prefs_saved_at.elapsed() >= Duration::from_secs(1) {
+                rust.save_prefs();
+            }
+        }
         let events = {
             let mut queue = self
                 .events

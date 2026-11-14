@@ -5,6 +5,7 @@ mod history;
 mod pikpak;
 mod pikpak_bridge;
 mod player;
+mod player_prefs;
 mod search_history;
 mod secret;
 mod session;
