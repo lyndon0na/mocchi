@@ -7,8 +7,13 @@ Rectangle {
 
     property var item: ({})
     property var theme
+    property bool markable: false
+    property bool watched: false
+    property bool pending: false
+    property bool locked: false
 
     signal activated(var item)
+    signal watchedToggled(var item, bool watched)
 
     implicitHeight: 58
     radius: theme.radiusControl
@@ -28,7 +33,55 @@ Rectangle {
         anchors.fill: parent
         anchors.leftMargin: theme.gapMd
         anchors.rightMargin: theme.gapMd
-        spacing: theme.gapMd
+        spacing: theme.gapSm
+
+        Item {
+            Layout.preferredWidth: 22
+            Layout.preferredHeight: 22
+            visible: row.markable
+            opacity: row.pending ? 0.45 : 1
+
+            Accessible.role: Accessible.CheckBox
+            Accessible.name: (row.item.type_label || "") + " " + (row.item.number || "")
+                + (row.watched ? "，已看" : "，未看")
+            Accessible.checkable: true
+            Accessible.checked: row.watched
+            Accessible.onPressAction: row.watchedToggled(row.item, !row.watched)
+            Accessible.onToggleAction: row.watchedToggled(row.item, !row.watched)
+
+            Rectangle {
+                anchors.centerIn: parent
+                width: 18
+                height: 18
+                radius: 9
+                color: row.watched ? row.theme.accent : "transparent"
+                border.width: row.watched ? 0 : 1.5
+                border.color: checkHover.hovered ? row.theme.accent : row.theme.hairline
+
+                Label {
+                    anchors.centerIn: parent
+                    visible: row.watched
+                    text: "✓"
+                    color: row.theme.accentForeground
+                    font.pixelSize: 11
+                    font.bold: true
+                }
+            }
+
+            HoverHandler {
+                id: checkHover
+                cursorShape: Qt.PointingHandCursor
+            }
+
+            ToolTip.visible: checkHover.hovered
+            ToolTip.text: row.watched ? "取消已看" : "标记为已看"
+
+            MouseArea {
+                anchors.fill: parent
+                enabled: !row.pending && !row.locked
+                onClicked: row.watchedToggled(row.item, !row.watched)
+            }
+        }
 
         Label {
             Layout.preferredWidth: 40

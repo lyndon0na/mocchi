@@ -1,5 +1,6 @@
 //! Bangumi QML 桥接。网络与 keyring 都在后台线程，GUI 线程只排空事件。
 
+use std::collections::BTreeMap;
 use std::pin::Pin;
 use std::sync::{mpsc::Sender, Arc, Mutex};
 
@@ -48,6 +49,11 @@ pub mod qobject {
         #[qproperty(i32, episodes_total, cxx_name = "episodesTotal", READ, NOTIFY = changed)]
         #[qproperty(i32, episodes_offset, cxx_name = "episodesOffset", READ, NOTIFY = changed)]
         #[qproperty(bool, episodes_has_more, cxx_name = "episodesHasMore", READ, NOTIFY = changed)]
+        #[qproperty(QString, episode_states_json, cxx_name = "episodeStatesJson", READ, NOTIFY = changed)]
+        #[qproperty(bool, episode_states_ready, cxx_name = "episodeStatesReady", READ, NOTIFY = changed)]
+        #[qproperty(bool, episode_states_collected, cxx_name = "episodeStatesCollected", READ, NOTIFY = changed)]
+        #[qproperty(i32, episode_watched_total, cxx_name = "episodeWatchedTotal", READ, NOTIFY = changed)]
+        #[qproperty(i32, episode_state_pending_id, cxx_name = "episodeStatePendingId", READ, NOTIFY = changed)]
         type Bangumi = super::BangumiRust;
 
         #[qsignal]
@@ -75,6 +81,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "loadEpisodes"]
         fn load_episodes(self: Pin<&mut Self>, id: i32, offset: i32);
+
+        #[qinvokable]
+        #[cxx_name = "toggleEpisodeWatched"]
+        fn toggle_episode_watched(self: Pin<&mut Self>, episode_id: i32, watched: bool);
 
         #[qinvokable]
         #[cxx_name = "loginWithToken"]
@@ -129,16 +139,24 @@ pub struct BangumiRust {
     episodes_total: i32,
     episodes_offset: i32,
     episodes_has_more: bool,
+    episode_states_json: QString,
+    episode_states_ready: bool,
+    episode_states_collected: bool,
+    episode_watched_total: i32,
+    episode_state_pending_id: i32,
+    episode_state_previous: i32,
     events: Arc<Mutex<Vec<Event>>>,
     sender: Sender<Command>,
     search_generation: u64,
     collections_generation: u64,
     subject_generation: u64,
     episodes_generation: u64,
+    episode_states_generation: u64,
     search_items: Vec<SubjectCard>,
     collection_items: Vec<CollectionCard>,
     subject_view: Option<SubjectView>,
     episode_items: Vec<EpisodeItem>,
+    episode_states: BTreeMap<i32, i32>,
     snapshot: SnapshotStore,
 }
 
@@ -217,16 +235,24 @@ impl Default for BangumiRust {
             episodes_total: 0,
             episodes_offset: 0,
             episodes_has_more: false,
+            episode_states_json: QString::from("{}"),
+            episode_states_ready: false,
+            episode_states_collected: false,
+            episode_watched_total: 0,
+            episode_state_pending_id: 0,
+            episode_state_previous: 0,
             events,
             sender,
             search_generation: 0,
             collections_generation: 0,
             subject_generation: 0,
             episodes_generation: 0,
+            episode_states_generation: 0,
             search_items: Vec::new(),
             collection_items: Vec::new(),
             subject_view: None,
             episode_items: Vec::new(),
+            episode_states: BTreeMap::new(),
             snapshot: snapshot_store,
         }
     }
@@ -246,6 +272,40 @@ impl BangumiRust {
     fn finish_one(&mut self) {
         self.busy_count = self.busy_count.saturating_sub(1);
         self.busy = self.busy_count > 0;
+    }
+
+    fn clear_episode_states(&mut self) {
+        self.episode_states.clear();
+        self.episode_states_json = QString::from("{}");
+        self.episode_states_ready = false;
+        self.episode_states_collected = false;
+        self.episode_watched_total = 0;
+        self.episode_state_pending_id = 0;
+        self.episode_state_previous = 0;
+    }
+
+    fn reload_episode_states(&mut self) {
+        self.clear_episode_states();
+        if self.subject_id <= 0 {
+            return;
+        }
+        self.episode_states_generation = self.episode_states_generation.wrapping_add(1);
+        let generation = self.episode_states_generation;
+        self.enqueue(Command::EpisodeStates {
+            id: self.subject_id,
+            generation,
+        });
+    }
+
+    fn update_collection_progress(&mut self, subject_id: i32, delta: i32) {
+        if let Some(item) = self
+            .collection_items
+            .iter_mut()
+            .find(|item| item.subject.id == subject_id)
+        {
+            item.ep_status = (item.ep_status + delta).max(0);
+            self.collections_json = json_qstring(&self.collection_items);
+        }
     }
 
     fn set_session(&mut self, view: Option<SessionView>, error: Option<String>, expired: bool) {
@@ -281,6 +341,7 @@ impl BangumiRust {
             snapshot.nickname = self.nickname.to_string();
             snapshot.collection_type = selected_type;
             let _ = self.snapshot.save(&snapshot);
+            self.reload_episode_states();
         } else {
             self.snapshot.clear();
             self.optimistic = false;
@@ -293,6 +354,7 @@ impl BangumiRust {
             self.collections_total = 0;
             self.collections_offset = 0;
             self.collections_has_more = false;
+            self.clear_episode_states();
             self.status = QString::from(if expired {
                 "登录已过期，请重新登录"
             } else {
@@ -304,6 +366,11 @@ impl BangumiRust {
 
 fn json_qstring<T: Serialize>(value: &T) -> QString {
     let text = serde_json::to_string(value).unwrap_or_else(|_| "[]".to_owned());
+    QString::from(text.as_str())
+}
+
+fn json_object_qstring<T: Serialize>(value: &T) -> QString {
+    let text = serde_json::to_string(value).unwrap_or_else(|_| "{}".to_owned());
     QString::from(text.as_str())
 }
 
@@ -414,6 +481,7 @@ impl qobject::Bangumi {
         rust.error = QString::default();
         rust.status = QString::from("正在读取详情…");
         rust.enqueue(Command::Subject { id, generation });
+        rust.reload_episode_states();
         drop(rust);
         self.as_mut().notify();
     }
@@ -434,6 +502,51 @@ impl qobject::Bangumi {
         rust.enqueue(Command::Episodes {
             id,
             offset,
+            generation,
+        });
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    pub fn toggle_episode_watched(mut self: Pin<&mut Self>, episode_id: i32, watched: bool) {
+        let mut rust = self.as_mut().rust_mut();
+        if episode_id <= 0 || rust.subject_id <= 0 {
+            return;
+        }
+        if !rust.episode_states_ready {
+            rust.error = QString::from("请先登录 Bangumi 并收藏本条目");
+            drop(rust);
+            self.as_mut().notify();
+            return;
+        }
+        if rust.episode_state_pending_id != 0 {
+            return;
+        }
+        let previous = rust.episode_states.get(&episode_id).copied().unwrap_or(0);
+        let desired = if watched { 2 } else { 0 };
+        if previous == desired {
+            return;
+        }
+        if watched {
+            rust.episode_states.insert(episode_id, 2);
+        } else {
+            rust.episode_states.remove(&episode_id);
+        }
+        rust.episode_states_json = json_object_qstring(&rust.episode_states);
+        rust.episode_state_previous = previous;
+        rust.episode_state_pending_id = episode_id;
+        rust.error = QString::default();
+        rust.status = QString::from(if watched {
+            "正在标记已看…"
+        } else {
+            "正在取消已看…"
+        });
+        let id = rust.subject_id;
+        let generation = rust.subject_generation;
+        rust.enqueue(Command::SetEpisodeWatched {
+            id,
+            episode_id,
+            watched,
             generation,
         });
         drop(rust);
@@ -700,6 +813,85 @@ impl qobject::Bangumi {
                                 QString::from("离线，显示缓存")
                             };
                         }
+                    }
+                    if final_event {
+                        rust.finish_one();
+                    }
+                }
+                Event::EpisodeStates {
+                    generation,
+                    id,
+                    states,
+                    collected,
+                    watched_total,
+                    final_event,
+                } => {
+                    if generation == rust.episode_states_generation && id == rust.subject_id {
+                        rust.episode_states_collected = collected;
+                        rust.episode_watched_total = watched_total;
+                        if rust.episode_state_pending_id == 0 {
+                            rust.episode_states.clear();
+                            if let Some(states) = states {
+                                for (episode_id, state) in states {
+                                    if state != 0 {
+                                        rust.episode_states.insert(episode_id, state);
+                                    }
+                                }
+                                rust.episode_states_ready = collected;
+                            } else {
+                                rust.episode_states_ready = false;
+                            }
+                            rust.episode_states_json = json_object_qstring(&rust.episode_states);
+                        }
+                    }
+                    if final_event {
+                        rust.finish_one();
+                    }
+                }
+                Event::EpisodeWatched {
+                    id,
+                    episode_id,
+                    watched,
+                    generation,
+                    error,
+                    final_event,
+                } => {
+                    if id == rust.subject_id && generation == rust.subject_generation {
+                        rust.episode_state_pending_id = 0;
+                        if let Some(error) = error {
+                            let previous = rust.episode_state_previous;
+                            if rust.episode_state_previous == 0 {
+                                rust.episode_states.remove(&episode_id);
+                            } else {
+                                rust.episode_states.insert(episode_id, previous);
+                            }
+                            rust.episode_states_json = json_object_qstring(&rust.episode_states);
+                            rust.error = QString::from(error.as_str());
+                            rust.status = QString::from("标记失败");
+                        } else {
+                            rust.status = QString::from(if watched {
+                                "已标记为已看"
+                            } else {
+                                "已取消已看"
+                            });
+                            let is_main = rust
+                                .episode_items
+                                .iter()
+                                .any(|item| item.id == episode_id && item.ep_type == 0);
+                            let delta = if watched && rust.episode_state_previous != 2 {
+                                1
+                            } else if !watched && rust.episode_state_previous == 2 {
+                                -1
+                            } else {
+                                0
+                            };
+                            if delta != 0 && is_main {
+                                rust.update_collection_progress(id, delta);
+                                rust.episode_watched_total =
+                                    (rust.episode_watched_total + delta).max(0);
+                            }
+                        }
+                        rust.episode_state_previous = 0;
                     }
                     if final_event {
                         rust.finish_one();

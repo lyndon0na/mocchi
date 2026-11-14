@@ -206,6 +206,14 @@ impl Episode {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UserEpisodeCollection {
+    #[serde(default)]
+    pub episode: Episode,
+    #[serde(default, rename = "type")]
+    pub state: i32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UserCollection {
     #[serde(default)]
     pub subject_id: i32,

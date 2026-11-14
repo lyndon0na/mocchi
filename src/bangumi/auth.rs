@@ -112,8 +112,13 @@ pub struct SessionManager {
 
 impl SessionManager {
     pub fn with_keyring() -> Self {
+        let username = std::env::var("ANI_BANGUMI_KEYRING_USER")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| KEYRING_USER.to_owned());
         Self {
-            store: Box::new(KeyringStore::new(KEYRING_USER)),
+            store: Box::new(KeyringStore::new(username)),
             session: None,
         }
     }

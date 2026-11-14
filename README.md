@@ -5,7 +5,7 @@
 Linux 原生番剧客户端：Bangumi 管理番剧，BT 与 PikPak 秒传提供片源。
 技术栈与 kichi 一致：Rust + cxx-qt/QML + 进程内 libmpv + Wayland 原生 subsurface。
 
-当前已完成播放器骨架（M0/M2）、Bangumi 番剧管理（M1，只读）、PikPak 底层
+当前已完成播放器骨架（M0/M2）、Bangumi 番剧管理（M1）、PikPak 底层
 crate（M3）、BT 按需串流（M4）、设置页 / PikPak 账号会话（M5-1）与 PikPak
 秒传取链接入播放（M5-2）。
 
@@ -18,6 +18,7 @@ crate（M3）、BT 按需串流（M4）、设置页 / PikPak 账号会话（M5-1
 - Bangumi 番剧搜索、我的收藏 / 在看、详情与剧集列表
 - 公开搜索无需登录；登录后读取自己的收藏，token 只写入系统钥匙串
 - 番剧详情点某一集 → 自动搜 AniBT 片源，候选按字幕组 / 分辨率 / 字幕排序
+- 详情页可按集勾选「已看」，状态回写 Bangumi；失败会回滚，不自动标记
 - 粘贴磁力链接或选集候选项，优先走 PikPak 秒传取链，失败自动回退 BT
 - BT 合集按当前集自动选片；手动磁力或找不到对应集时列出集数供选择
 - 播放位置每 5 秒与退出时保存；再次打开同一集会从上次位置继续
@@ -72,6 +73,8 @@ cargo test -p ani-source
 - `ANI_BANGUMI_OAUTH`：覆盖 OAuth 地址（测试时指向本地 mock）
 - `ANI_BANGUMI_UA`：覆盖请求 User-Agent
 - `ANI_BANGUMI_DISABLE_AUTH=1`：跳过 keyring 会话恢复，用于 offscreen / 截图检查
+- `ANI_BANGUMI_KEYRING_USER`：覆盖 Bangumi 会话在钥匙串里的用户名（默认
+  `bangumi.oauth`），用于本地 mock 接口联调，避免覆盖真实账号会话
 - `ANI_PIKPAK_DISABLE_AUTH=1`：跳过 PikPak 会话恢复，用于 offscreen / 截图检查
 - `ANI_PIKPAK_DEVICE_ID`：覆盖 PikPak 设备 id（调试用，不写文件）
 - `ANI_PIKPAK_DEVICE_FILE`：覆盖设备 id 文件路径（默认
@@ -102,7 +105,8 @@ ANI_BANGUMI_CLIENT_ID=... ANI_BANGUMI_CLIENT_SECRET=... ./target/debug/ani-qt
 
 封面和头像使用 Qt 的网络磁盘缓存，存放在 `~/.cache/ani-qt/qml-network`，上限 256MB；重启后优先使用已缓存的图片，HTTP 缓存过期后再重新请求。
 
-M1 只读：收藏状态修改、评分、看到第几集暂不回写。
+M1 已支持剧集已看状态回写；收藏分类、评分、评论暂不回写。标记需要 Bangumi
+令牌具备 `write:collection` 权限，失败时会提示并回滚界面。
 
 ### PikPak 账号
 
@@ -175,6 +179,13 @@ M4 的行为边界：
   外挂字幕候选和 PikPak 失败时回退 BT。
 - 搜索失败时面板会保留手动入口，不会把整个详情页卡住。
 
+### Bangumi 剧集已看
+
+- 登录且条目在收藏里时，详情页每集左侧会出现勾选圈；顶部显示「已看 X / 总集数」。
+- 点勾选圈立即写入 Bangumi（`type=2`），再点一次取消（`type=0`）；写入期间其余勾选暂时锁定。
+- 只做手动标记，不会根据播放进度自动回写 Bangumi；本机播放进度仍单独保存。
+- 令牌缺少 `write:collection` 权限时会提示重新登录，界面回滚到写入前的状态。
+
 ### 观看进度与继续观看
 
 - 进度只保存在本机，不同步 Bangumi；换设备或删除历史文件后不会恢复。
@@ -219,7 +230,7 @@ install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/io.ani
 ## 路线
 
 - M0：可运行播放器骨架（已完成）
-- M1：Bangumi 番剧库 / 搜索 / 收藏 / 详情与剧集（只读）
+- M1：Bangumi 番剧库 / 搜索 / 收藏 / 详情与剧集（已完成，剧集已看可回写）
 - M2：播放器体验完善（已完成，早期编号保留）
 - M3：`ani-pikpak` 独立 crate（auth / http / resource / media 秒传取链，已完成；单测不碰真实账号）
 - M4：librqbit BT + 本地流 + 字幕匹配（已完成）

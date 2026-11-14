@@ -13,11 +13,13 @@ Item {
     property var subject: null
     property var episodes: []
     property var shownEpisodes: []
+    property var episodeStates: ({})
     property var metaItems: []
     property var tagItems: []
     property int activeType: 0
     property string lastSubjectJson: ""
     property string lastEpisodesJson: ""
+    property string lastEpisodeStatesJson: ""
     signal back()
     signal playRequested()
 
@@ -80,6 +82,11 @@ Item {
         refreshShown()
     }
 
+    function refreshEpisodeStates() {
+        var value = parseObject(bangumi.episodeStatesJson)
+        episodeStates = value || ({})
+    }
+
     function refreshShown() {
         if (activeType === -1) {
             shownEpisodes = episodes.filter(function (item) {
@@ -107,6 +114,10 @@ Item {
         if (bangumi.episodesJson !== lastEpisodesJson) {
             lastEpisodesJson = bangumi.episodesJson
             refreshEpisodes()
+        }
+        if (bangumi.episodeStatesJson !== lastEpisodeStatesJson) {
+            lastEpisodeStatesJson = bangumi.episodeStatesJson
+            refreshEpisodeStates()
         }
     }
 
@@ -148,8 +159,10 @@ Item {
     Component.onCompleted: {
         lastSubjectJson = bangumi.subjectJson
         lastEpisodesJson = bangumi.episodesJson
+        lastEpisodeStatesJson = bangumi.episodeStatesJson
         refreshSubject()
         refreshEpisodes()
+        refreshEpisodeStates()
     }
 
     ColumnLayout {
@@ -347,12 +360,25 @@ Item {
 
                     RowLayout {
                         Layout.fillWidth: true
+                        spacing: theme.gapMd
 
                         Label {
                             text: "剧集"
                             color: theme.textPrimary
                             font.pixelSize: theme.fontHeading
                             font.bold: true
+                        }
+
+                        Label {
+                            visible: bangumi.episodeStatesReady
+                                && page.subject !== null
+                                && page.subject.total_episodes > 0
+                            text: page.subject
+                                ? "已看 " + bangumi.episodeWatchedTotal
+                                    + " / " + page.subject.total_episodes
+                                : ""
+                            color: theme.textMuted
+                            font.pixelSize: theme.fontMeta
                         }
 
                         Item { Layout.fillWidth: true }
@@ -419,7 +445,14 @@ Item {
                                 width: content.width
                                 item: modelData
                                 theme: page.theme
+                                markable: bangumi.episodeStatesReady
+                                watched: page.episodeStates[modelData.id] === 2
+                                pending: bangumi.episodeStatePendingId === modelData.id
+                                locked: bangumi.episodeStatePendingId !== 0
                                 onActivated: function (item) { page.openEpisode(item) }
+                                onWatchedToggled: function (item, watched) {
+                                    bangumi.toggleEpisodeWatched(item.id, watched)
+                                }
                             }
                         }
                     }

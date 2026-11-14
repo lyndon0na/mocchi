@@ -4,7 +4,9 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::bangumi::model::{Episode, Page, SubjectDetail, SubjectSummary, User, UserCollection};
+use crate::bangumi::model::{
+    Episode, Page, SubjectDetail, SubjectSummary, User, UserCollection, UserEpisodeCollection,
+};
 
 const DEFAULT_API_BASE: &str = "https://api.bgm.tv";
 const DEFAULT_OAUTH_BASE: &str = "https://bgm.tv";
@@ -176,6 +178,64 @@ impl BangumiClient {
         decode(self.request(self.agent.get(url.as_str()), token).call())
     }
 
+    pub fn user_collection(
+        &self,
+        username: &str,
+        subject_id: i32,
+        token: Option<&str>,
+    ) -> Result<Option<UserCollection>, ApiError> {
+        let url = format!(
+            "{}/v0/users/{}/collections/{}",
+            self.api_base,
+            encode_path(username),
+            subject_id
+        );
+        match decode(self.request(self.agent.get(&url), token).call()) {
+            Ok(collection) => Ok(Some(collection)),
+            Err(error) if error.status == 404 => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn episode_collections(
+        &self,
+        subject_id: i32,
+        limit: i32,
+        offset: i32,
+        token: Option<&str>,
+    ) -> Result<Page<UserEpisodeCollection>, ApiError> {
+        let url = format!(
+            "{}/v0/users/-/collections/{}/episodes?limit={}&offset={}",
+            self.api_base, subject_id, limit, offset
+        );
+        decode(self.request(self.agent.get(&url), token).call())
+    }
+
+    pub fn set_episode_collections(
+        &self,
+        subject_id: i32,
+        episode_ids: &[i32],
+        state: i32,
+        token: Option<&str>,
+    ) -> Result<(), ApiError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            episode_id: &'a [i32],
+            #[serde(rename = "type")]
+            state: i32,
+        }
+
+        let url = format!(
+            "{}/v0/users/-/collections/{}/episodes",
+            self.api_base, subject_id
+        );
+        let body = Body {
+            episode_id: episode_ids,
+            state,
+        };
+        expect_empty(self.request(self.agent.patch(&url), token).send_json(&body))
+    }
+
     pub fn me(&self, token: &str) -> Result<User, ApiError> {
         let url = format!("{}/v0/me", self.api_base);
         decode(self.request(self.agent.get(&url), Some(token)).call())
@@ -310,6 +370,26 @@ fn decode<T: DeserializeOwned>(
         .map_err(|error| ApiError::new(status, format!("响应解析失败：{error}")))
 }
 
+fn expect_empty(
+    result: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+) -> Result<(), ApiError> {
+    let mut response = match result {
+        Ok(response) => response,
+        Err(error) => {
+            return Err(ApiError::new(
+                0,
+                format!("网络请求失败：{}", network_error_message(&error)),
+            ))
+        }
+    };
+    let status = response.status().as_u16();
+    if (200..300).contains(&status) {
+        return Ok(());
+    }
+    let body = response.body_mut().read_to_string().unwrap_or_default();
+    Err(api_error_from_body(status, &body))
+}
+
 fn api_error_from_body(status: u16, body: &str) -> ApiError {
     #[derive(Deserialize)]
     struct ErrorBody {
@@ -333,6 +413,8 @@ fn api_error_from_body(status: u16, body: &str) -> ApiError {
 
     let message = if status == 401 {
         "登录已失效，请重新登录".to_owned()
+    } else if status == 403 {
+        "没有权限修改 Bangumi 收藏，请重新登录并授予 write:collection 权限".to_owned()
     } else if status == 404 {
         "没有找到对应的条目".to_owned()
     } else if status == 429 {
@@ -463,5 +545,71 @@ mod tests {
             .expect("collections");
         mock.assert();
         assert_eq!(page.total, 0);
+    }
+
+    #[test]
+    fn episode_collections_decode_watched_state() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/v0/users/-/collections/42/episodes")
+                .query_param("limit", "1000")
+                .query_param("offset", "0")
+                .header("authorization", "Bearer token");
+            then.status(200).json_body(serde_json::json!({
+                "total": 1,
+                "limit": 1000,
+                "offset": 0,
+                "data": [{
+                    "episode": {"id": 101, "type": 0, "sort": 1, "ep": 1},
+                    "type": 2,
+                    "updated_at": 1700000000
+                }]
+            }));
+        });
+
+        let page = client(&server)
+            .episode_collections(42, 1000, 0, Some("token"))
+            .expect("episode states");
+        mock.assert();
+        assert_eq!(page.data[0].episode.id, 101);
+        assert_eq!(page.data[0].state, 2);
+    }
+
+    #[test]
+    fn set_episode_collections_sends_type_and_ids() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/v0/users/-/collections/42/episodes")
+                .header("authorization", "Bearer token")
+                .json_body(serde_json::json!({
+                    "episode_id": [101],
+                    "type": 2
+                }));
+            then.status(204);
+        });
+
+        client(&server)
+            .set_episode_collections(42, &[101], 2, Some("token"))
+            .expect("mark watched");
+        mock.assert();
+    }
+
+    #[test]
+    fn user_collection_returns_none_when_not_collected() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(GET).path("/v0/users/tester/collections/42");
+            then.status(404).json_body(serde_json::json!({
+                "title": "Not Found",
+                "description": "collection not found"
+            }));
+        });
+
+        let collection = client(&server)
+            .user_collection("tester", 42, Some("token"))
+            .expect("collection lookup");
+        assert!(collection.is_none());
     }
 }

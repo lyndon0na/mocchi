@@ -42,6 +42,16 @@ pub enum Command {
         offset: i32,
         generation: u64,
     },
+    EpisodeStates {
+        id: i32,
+        generation: u64,
+    },
+    SetEpisodeWatched {
+        id: i32,
+        episode_id: i32,
+        watched: bool,
+        generation: u64,
+    },
     Shutdown,
 }
 
@@ -89,6 +99,22 @@ pub enum Event {
         data: Option<Vec<EpisodeItem>>,
         total: i32,
         cached: bool,
+        error: Option<String>,
+        final_event: bool,
+    },
+    EpisodeStates {
+        generation: u64,
+        id: i32,
+        states: Option<Vec<(i32, i32)>>,
+        collected: bool,
+        watched_total: i32,
+        final_event: bool,
+    },
+    EpisodeWatched {
+        id: i32,
+        episode_id: i32,
+        watched: bool,
+        generation: u64,
         error: Option<String>,
         final_event: bool,
     },
@@ -416,6 +442,129 @@ impl Worker {
         }
     }
 
+    fn episode_states(&mut self, id: i32, generation: u64) {
+        let Some(username) = self.sessions.view().map(|view| view.username) else {
+            self.emit(Event::EpisodeStates {
+                generation,
+                id,
+                states: None,
+                collected: false,
+                watched_total: 0,
+                final_event: true,
+            });
+            return;
+        };
+
+        let collection = self.with_auth(|api, token| api.user_collection(&username, id, token));
+        match collection {
+            Ok(None) => {
+                self.emit(Event::EpisodeStates {
+                    generation,
+                    id,
+                    states: Some(Vec::new()),
+                    collected: false,
+                    watched_total: 0,
+                    final_event: true,
+                });
+            }
+            Ok(Some(collection)) => {
+                let watched_total = collection.ep_status;
+                let states = self.with_auth(|api, token| {
+                    let mut states = Vec::new();
+                    let mut offset = 0;
+                    loop {
+                        let page = api.episode_collections(id, 1000, offset, token)?;
+                        let count = page.data.len();
+                        states.extend(
+                            page.data
+                                .into_iter()
+                                .map(|item| (item.episode.id, item.state)),
+                        );
+                        offset += count as i32;
+                        if count == 0 || offset >= page.total {
+                            break;
+                        }
+                    }
+                    Ok(states)
+                });
+                match states {
+                    Ok(states) => self.emit(Event::EpisodeStates {
+                        generation,
+                        id,
+                        states: Some(states),
+                        collected: true,
+                        watched_total,
+                        final_event: true,
+                    }),
+                    Err(error) => {
+                        if error.expired {
+                            self.emit(Event::Session {
+                                view: None,
+                                error: Some(error.message),
+                                expired: true,
+                                final_event: false,
+                            });
+                        }
+                        self.emit(Event::EpisodeStates {
+                            generation,
+                            id,
+                            states: None,
+                            collected: true,
+                            watched_total,
+                            final_event: true,
+                        });
+                    }
+                }
+            }
+            Err(error) => {
+                if error.expired {
+                    self.emit(Event::Session {
+                        view: None,
+                        error: Some(error.message),
+                        expired: true,
+                        final_event: false,
+                    });
+                }
+                self.emit(Event::EpisodeStates {
+                    generation,
+                    id,
+                    states: None,
+                    collected: false,
+                    watched_total: 0,
+                    final_event: true,
+                });
+            }
+        }
+    }
+
+    fn set_episode_watched(&mut self, id: i32, episode_id: i32, watched: bool, generation: u64) {
+        let state = if watched { 2 } else { 0 };
+        let result = self
+            .with_auth(|api, token| api.set_episode_collections(id, &[episode_id], state, token));
+        let error = match result {
+            Ok(()) => None,
+            Err(error) => {
+                if error.expired {
+                    self.emit(Event::Session {
+                        view: None,
+                        error: Some(error.message.clone()),
+                        expired: true,
+                        final_event: false,
+                    });
+                }
+                Some(error.message)
+            }
+        };
+        self.emit(Event::EpisodeWatched {
+            id,
+            episode_id,
+            watched,
+            generation,
+            error,
+            final_event: true,
+        });
+    }
+
     fn with_auth<T>(
         &mut self,
         call: impl Fn(&BangumiClient, Option<&str>) -> Result<T, ApiError>,
@@ -463,6 +612,13 @@ fn run(receiver: Receiver<Command>, events: Arc<Mutex<Vec<Event>>>) {
                 offset,
                 generation,
             } => worker.episodes(id, offset, generation),
+            Command::EpisodeStates { id, generation } => worker.episode_states(id, generation),
+            Command::SetEpisodeWatched {
+                id,
+                episode_id,
+                watched,
+                generation,
+            } => worker.set_episode_watched(id, episode_id, watched, generation),
             Command::Shutdown => break,
         }
     }
