@@ -59,6 +59,11 @@ pub enum Command {
         comment: Option<String>,
         generation: u64,
     },
+    SetEpisodeRange {
+        id: i32,
+        episode_ids: Vec<i32>,
+        generation: u64,
+    },
     Shutdown,
 }
 
@@ -133,6 +138,13 @@ pub enum Event {
         collection_type: Option<i32>,
         rate: Option<i32>,
         comment: Option<String>,
+        generation: u64,
+        error: Option<String>,
+        final_event: bool,
+    },
+    EpisodeRangeMarked {
+        id: i32,
+        episode_ids: Vec<i32>,
         generation: u64,
         error: Option<String>,
         final_event: bool,
@@ -638,6 +650,35 @@ impl Worker {
         });
     }
 
+    fn set_episode_range(&mut self, id: i32, episode_ids: Vec<i32>, generation: u64) {
+        let result = if episode_ids.is_empty() {
+            Ok(())
+        } else {
+            self.with_auth(|api, token| api.set_episode_collections(id, &episode_ids, 2, token))
+        };
+        let error = match result {
+            Ok(()) => None,
+            Err(error) => {
+                if error.expired {
+                    self.emit(Event::Session {
+                        view: None,
+                        error: Some(error.message.clone()),
+                        expired: true,
+                        final_event: false,
+                    });
+                }
+                Some(error.message)
+            }
+        };
+        self.emit(Event::EpisodeRangeMarked {
+            id,
+            episode_ids,
+            generation,
+            error,
+            final_event: true,
+        });
+    }
+
     fn with_auth<T>(
         &mut self,
         call: impl Fn(&BangumiClient, Option<&str>) -> Result<T, ApiError>,
@@ -699,6 +740,11 @@ fn run(receiver: Receiver<Command>, events: Arc<Mutex<Vec<Event>>>) {
                 comment,
                 generation,
             } => worker.set_collection(id, collection_type, rate, comment, generation),
+            Command::SetEpisodeRange {
+                id,
+                episode_ids,
+                generation,
+            } => worker.set_episode_range(id, episode_ids, generation),
             Command::Shutdown => break,
         }
     }

@@ -22,6 +22,8 @@ Item {
     property string lastEpisodeStatesJson: ""
     property string commentDraft: ""
     property string lastComment: ""
+    property var batchOptions: []
+    property int batchIndex: 0
     signal back()
     signal playRequested()
 
@@ -95,6 +97,7 @@ Item {
     function refreshEpisodeStates() {
         var value = parseObject(bangumi.episodeStatesJson)
         episodeStates = value || ({})
+        refreshBatchOptions()
     }
 
     function refreshShown() {
@@ -107,6 +110,48 @@ Item {
                 return item.ep_type === activeType
             })
         }
+        refreshBatchOptions()
+    }
+
+    function refreshBatchOptions() {
+        var options = []
+        if (activeType === 0) {
+            for (var i = 0; i < shownEpisodes.length; i++) {
+                var item = shownEpisodes[i]
+                if (item.ep_type !== 0)
+                    continue
+                options.push({
+                    label: "第 " + item.number + " 集",
+                    id: item.id,
+                    watched: page.episodeStates[item.id] === 2
+                })
+            }
+        }
+        var previousId = batchIndex >= 0 && batchIndex < batchOptions.length
+            ? batchOptions[batchIndex].id : 0
+        var nextIndex = 0
+        if (previousId > 0) {
+            for (var j = 0; j < options.length; j++) {
+                if (options[j].id === previousId)
+                    nextIndex = j
+            }
+        } else {
+            for (var k = 0; k < options.length; k++) {
+                if (!options[k].watched) {
+                    nextIndex = k
+                    break
+                }
+            }
+        }
+        batchOptions = options
+        batchIndex = options.length > 0
+            ? Math.max(0, Math.min(nextIndex, options.length - 1)) : 0
+    }
+
+    function moveBatch(delta) {
+        if (batchOptions.length === 0)
+            return
+        batchIndex = Math.max(0, Math.min(batchIndex + delta, batchOptions.length - 1))
     }
 
     function load() {
@@ -598,6 +643,72 @@ Item {
                         Item { Layout.fillWidth: true }
                     }
 
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: theme.gapXs
+                        visible: bangumi.episodeStatesReady
+                                 && page.activeType === 0
+                                 && page.batchOptions.length > 0
+
+                        Label {
+                            text: "批量"
+                            color: theme.textMuted
+                            font.pixelSize: theme.fontMeta
+                            Layout.rightMargin: theme.gapXs
+                        }
+
+                        KFlatButton {
+                            text: "‹"
+                            Accessible.name: "上一集"
+                            theme: page.theme
+                            enabled: !bangumi.episodeBatchPending
+                                     && bangumi.episodeStatePendingId === 0
+                                     && page.batchIndex > 0
+                            onClicked: page.moveBatch(-1)
+                        }
+
+                        Label {
+                            Layout.preferredWidth: 76
+                            text: page.batchOptions.length > 0
+                                ? page.batchOptions[page.batchIndex].label
+                                : ""
+                            color: theme.textSecondary
+                            font.pixelSize: theme.fontBody
+                            horizontalAlignment: Text.AlignHCenter
+                        }
+
+                        KFlatButton {
+                            text: "›"
+                            Accessible.name: "下一集"
+                            theme: page.theme
+                            enabled: !bangumi.episodeBatchPending
+                                     && bangumi.episodeStatePendingId === 0
+                                     && page.batchIndex < page.batchOptions.length - 1
+                            onClicked: page.moveBatch(1)
+                        }
+
+                        Button {
+                            text: "标记到本集"
+                            Accessible.name: "标记到本集"
+                            enabled: !bangumi.episodeBatchPending
+                                     && bangumi.episodeStatePendingId === 0
+                                     && !bangumi.collectionPending
+                            onClicked: {
+                                var option = page.batchOptions[page.batchIndex]
+                                if (option)
+                                    bangumi.markEpisodesThrough(option.id)
+                            }
+                        }
+
+                        Label {
+                            text: "把所选集及之前的本篇都标为已看"
+                            color: theme.textMuted
+                            font.pixelSize: theme.fontMeta
+                        }
+
+                        Item { Layout.fillWidth: true }
+                    }
+
                     Column {
                         Layout.fillWidth: true
                         spacing: 2
@@ -613,6 +724,7 @@ Item {
                                 watched: page.episodeStates[modelData.id] === 2
                                 pending: bangumi.episodeStatePendingId === modelData.id
                                 locked: bangumi.episodeStatePendingId !== 0
+                                        || bangumi.episodeBatchPending
                                 onActivated: function (item) { page.openEpisode(item) }
                                 onWatchedToggled: function (item, watched) {
                                     bangumi.toggleEpisodeWatched(item.id, watched)

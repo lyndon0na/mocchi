@@ -54,6 +54,7 @@ pub mod qobject {
         #[qproperty(bool, episode_states_collected, cxx_name = "episodeStatesCollected", READ, NOTIFY = changed)]
         #[qproperty(i32, episode_watched_total, cxx_name = "episodeWatchedTotal", READ, NOTIFY = changed)]
         #[qproperty(i32, episode_state_pending_id, cxx_name = "episodeStatePendingId", READ, NOTIFY = changed)]
+        #[qproperty(bool, episode_batch_pending, cxx_name = "episodeBatchPending", READ, NOTIFY = changed)]
         #[qproperty(i32, subject_collection_type, cxx_name = "subjectCollectionType", READ, NOTIFY = changed)]
         #[qproperty(i32, subject_rate, cxx_name = "subjectRate", READ, NOTIFY = changed)]
         #[qproperty(QString, subject_comment, cxx_name = "subjectComment", READ, NOTIFY = changed)]
@@ -89,6 +90,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "toggleEpisodeWatched"]
         fn toggle_episode_watched(self: Pin<&mut Self>, episode_id: i32, watched: bool);
+
+        #[qinvokable]
+        #[cxx_name = "markEpisodesThrough"]
+        fn mark_episodes_through(self: Pin<&mut Self>, episode_id: i32);
 
         #[qinvokable]
         #[cxx_name = "setSubjectCollection"]
@@ -161,6 +166,8 @@ pub struct BangumiRust {
     episode_watched_total: i32,
     episode_state_pending_id: i32,
     episode_state_previous: i32,
+    episode_batch_pending: bool,
+    episode_batch_previous: Vec<(i32, i32)>,
     subject_collection_type: i32,
     subject_rate: i32,
     subject_comment: QString,
@@ -264,6 +271,8 @@ impl Default for BangumiRust {
             episode_watched_total: 0,
             episode_state_pending_id: 0,
             episode_state_previous: 0,
+            episode_batch_pending: false,
+            episode_batch_previous: Vec::new(),
             subject_collection_type: 0,
             subject_rate: 0,
             subject_comment: QString::default(),
@@ -602,6 +611,73 @@ impl qobject::Bangumi {
             id,
             episode_id,
             watched,
+            generation,
+        });
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    pub fn mark_episodes_through(mut self: Pin<&mut Self>, episode_id: i32) {
+        let mut rust = self.as_mut().rust_mut();
+        if episode_id <= 0 || rust.subject_id <= 0 {
+            return;
+        }
+        if !rust.episode_states_ready {
+            rust.error = QString::from("请先登录 Bangumi 并收藏本条目");
+            drop(rust);
+            self.as_mut().notify();
+            return;
+        }
+        if rust.episode_batch_pending
+            || rust.episode_state_pending_id != 0
+            || rust.collection_pending
+        {
+            return;
+        }
+        let Some(position) = rust
+            .episode_items
+            .iter()
+            .find(|item| item.id == episode_id && item.ep_type == 0)
+            .map(|item| if item.ep > 0.0 { item.ep } else { item.sort })
+        else {
+            return;
+        };
+        let mut ids = Vec::new();
+        let mut previous = Vec::new();
+        for item in &rust.episode_items {
+            if item.ep_type != 0 || item.id <= 0 {
+                continue;
+            }
+            let item_position = if item.ep > 0.0 { item.ep } else { item.sort };
+            if item_position > position {
+                continue;
+            }
+            let state = rust.episode_states.get(&item.id).copied().unwrap_or(0);
+            if state == 2 {
+                continue;
+            }
+            ids.push(item.id);
+            previous.push((item.id, state));
+        }
+        if ids.is_empty() {
+            rust.status = QString::from("这些剧集都已看过");
+            drop(rust);
+            self.as_mut().notify();
+            return;
+        }
+        for id in &ids {
+            rust.episode_states.insert(*id, 2);
+        }
+        rust.episode_states_json = json_object_qstring(&rust.episode_states);
+        rust.episode_batch_previous = previous;
+        rust.episode_batch_pending = true;
+        rust.error = QString::default();
+        rust.status = QString::from(format!("正在标记 {} 集…", ids.len()).as_str());
+        let id = rust.subject_id;
+        let generation = rust.subject_generation;
+        rust.enqueue(Command::SetEpisodeRange {
+            id,
+            episode_ids: ids,
             generation,
         });
         drop(rust);
@@ -1082,6 +1158,48 @@ impl qobject::Bangumi {
                             }
                         }
                         rust.episode_state_previous = 0;
+                    }
+                    if final_event {
+                        rust.finish_one();
+                    }
+                }
+                Event::EpisodeRangeMarked {
+                    id,
+                    generation,
+                    error,
+                    final_event,
+                    ..
+                } => {
+                    if id == rust.subject_id && generation == rust.subject_generation {
+                        rust.episode_batch_pending = false;
+                        if let Some(error) = error {
+                            for (episode_id, state) in
+                                std::mem::take(&mut rust.episode_batch_previous)
+                            {
+                                if state == 0 {
+                                    rust.episode_states.remove(&episode_id);
+                                } else {
+                                    rust.episode_states.insert(episode_id, state);
+                                }
+                            }
+                            rust.episode_states_json = json_object_qstring(&rust.episode_states);
+                            rust.error = QString::from(error.as_str());
+                            rust.status = QString::from("批量标记失败");
+                        } else {
+                            let count = rust
+                                .episode_batch_previous
+                                .iter()
+                                .filter(|(_, state)| *state != 2)
+                                .count() as i32;
+                            rust.episode_batch_previous.clear();
+                            if count > 0 {
+                                rust.episode_watched_total =
+                                    (rust.episode_watched_total + count).max(0);
+                                rust.update_collection_progress(id, count);
+                                rust.status =
+                                    QString::from(format!("已标记 {} 集", count).as_str());
+                            }
+                        }
                     }
                     if final_event {
                         rust.finish_one();
