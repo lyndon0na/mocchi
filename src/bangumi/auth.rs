@@ -1,16 +1,14 @@
 use std::fmt;
 use std::fmt::Write;
 use std::process::{Command, Stdio};
-#[cfg(test)]
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
 use crate::bangumi::api::{ApiError, BangumiClient};
 use crate::bangumi::model::User;
+use crate::secret::{KeyringStore, SecretStore};
 
-const KEYRING_SERVICE: &str = "io.ani.AniQt";
 const KEYRING_USER: &str = "bangumi.oauth";
 const OAUTH_TIMEOUT: Duration = Duration::from_secs(180);
 const EXPIRY_SKEW_SECS: i64 = 300;
@@ -91,105 +89,6 @@ pub struct SessionView {
     pub avatar: String,
 }
 
-pub trait SecretStore: Send {
-    fn load(&self) -> Result<Option<String>, String>;
-    fn save(&self, secret: &str) -> Result<(), String>;
-    fn clear(&self) -> Result<(), String>;
-}
-
-pub struct KeyringStore {
-    service: String,
-    username: String,
-}
-
-impl KeyringStore {
-    pub fn new() -> Self {
-        Self {
-            service: KEYRING_SERVICE.to_owned(),
-            username: KEYRING_USER.to_owned(),
-        }
-    }
-
-    fn entry(&self) -> Result<keyring::Entry, String> {
-        keyring::Entry::new(&self.service, &self.username)
-            .map_err(|error| format!("系统钥匙串不可用：{error}"))
-    }
-}
-
-impl Default for KeyringStore {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl SecretStore for KeyringStore {
-    fn load(&self) -> Result<Option<String>, String> {
-        match self.entry()?.get_password() {
-            Ok(secret) => Ok(Some(secret)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(error) => Err(format!("读取系统钥匙串失败：{error}")),
-        }
-    }
-
-    fn save(&self, secret: &str) -> Result<(), String> {
-        self.entry()?
-            .set_password(secret)
-            .map_err(|error| format!("写入系统钥匙串失败：{error}"))
-    }
-
-    fn clear(&self) -> Result<(), String> {
-        match self.entry()?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(error) => Err(format!("清理系统钥匙串失败：{error}")),
-        }
-    }
-}
-
-#[cfg(test)]
-#[derive(Clone, Default)]
-pub struct MemoryStore {
-    value: Arc<Mutex<Option<String>>>,
-}
-
-#[cfg(test)]
-impl MemoryStore {
-    pub fn with_secret(secret: &str) -> Self {
-        Self {
-            value: Arc::new(Mutex::new(Some(secret.to_owned()))),
-        }
-    }
-
-    pub fn value(&self) -> Option<String> {
-        self.value
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-    }
-}
-
-#[cfg(test)]
-impl SecretStore for MemoryStore {
-    fn load(&self) -> Result<Option<String>, String> {
-        Ok(self.value())
-    }
-
-    fn save(&self, secret: &str) -> Result<(), String> {
-        *self
-            .value
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(secret.to_owned());
-        Ok(())
-    }
-
-    fn clear(&self) -> Result<(), String> {
-        *self
-            .value
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-        Ok(())
-    }
-}
-
 pub struct SessionManager {
     store: Box<dyn SecretStore>,
     session: Option<StoredSession>,
@@ -198,7 +97,7 @@ pub struct SessionManager {
 impl SessionManager {
     pub fn with_keyring() -> Self {
         Self {
-            store: Box::new(KeyringStore::new()),
+            store: Box::new(KeyringStore::new(KEYRING_USER)),
             session: None,
         }
     }
@@ -529,20 +428,11 @@ fn now_secs() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::secret::MemoryStore;
     use httpmock::prelude::*;
 
     fn api(server: &MockServer) -> BangumiClient {
         BangumiClient::for_test(server.base_url())
-    }
-
-    #[test]
-    fn memory_store_roundtrip() {
-        let store = MemoryStore::default();
-        assert!(store.load().expect("load").is_none());
-        store.save("secret").expect("save");
-        assert_eq!(store.load().expect("load").as_deref(), Some("secret"));
-        store.clear().expect("clear");
-        assert!(store.load().expect("load").is_none());
     }
 
     #[test]

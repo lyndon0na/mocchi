@@ -7,6 +7,7 @@ license = "GPL-3.0-or-later"
 
 [dependencies]
 ani-bt = { path = "ani-bt" }
+ani-pikpak = { path = "ani-pikpak" }
 ani-source = { path = "ani-source" }
 ashpd = "0.11"
 cxx = "1"

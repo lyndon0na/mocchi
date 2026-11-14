@@ -13,7 +13,9 @@ ApplicationWindow {
     visible: true
     readonly property string sectionTitle: root.route === 0
         ? "番剧库"
-        : (root.route === 1 ? "搜索" : (root.route === 2 ? "番剧详情" : "播放器"))
+        : (root.route === 1 ? "搜索"
+            : (root.route === 2 ? "番剧详情"
+                : (root.route === 4 ? "设置" : "播放器")))
     title: root.playerMode && backend.title.length > 0
         ? backend.title + " · ani-qt"
         : "ani-qt · " + root.sectionTitle
@@ -49,11 +51,17 @@ ApplicationWindow {
         id: source
     }
 
-    // 0 番剧库 / 1 搜索 / 2 详情 / 3 播放器
+    PikPak {
+        id: pikpak
+    }
+
+    // 0 番剧库 / 1 搜索 / 2 详情 / 3 播放器 / 4 设置
     property int route: 0
     property int previousRoute: 0
     property int detailReturnRoute: 0
     readonly property bool playerMode: route === 3
+    // StackLayout 不含播放器页，设置页固定在第 4 个位置。
+    readonly property int sectionIndex: route === 4 ? 3 : Math.min(route, 2)
 
     function navigate(index) {
         if (index === 3 && route !== 3)
@@ -123,6 +131,7 @@ ApplicationWindow {
                 Layout.preferredWidth: 208
                 Layout.fillHeight: true
                 bangumi: bangumi
+                pikpak: pikpak
                 theme: theme
                 currentRoute: root.route
                 onNavigate: function (index) { root.navigate(index) }
@@ -133,7 +142,7 @@ ApplicationWindow {
             StackLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                currentIndex: Math.min(root.route, 2)
+                currentIndex: root.sectionIndex
 
                 LibraryPage {
                     id: libraryPage
@@ -167,6 +176,16 @@ ApplicationWindow {
                     onBack: root.backFromDetail()
                     onPlayRequested: root.enterPlayer()
                 }
+
+                SettingsPage {
+                    id: settingsPage
+                    bangumi: bangumi
+                    pikpak: pikpak
+                    theme: theme
+                    onPikpakLoginRequested: pikpakLoginDialog.open()
+                    onBangumiLoginRequested: loginDialog.open()
+                    onBangumiLogoutRequested: bangumi.logout()
+                }
             }
         }
     }
@@ -188,6 +207,12 @@ ApplicationWindow {
         theme: theme
     }
 
+    PikPakLoginDialog {
+        id: pikpakLoginDialog
+        pikpak: pikpak
+        theme: theme
+    }
+
     Timer {
         interval: 80
         repeat: true
@@ -195,6 +220,7 @@ ApplicationWindow {
         onTriggered: {
             bangumi.tick()
             source.tick()
+            pikpak.tick()
         }
     }
 
@@ -202,10 +228,12 @@ ApplicationWindow {
         backend.shutdown()
         bangumi.shutdown()
         source.shutdown()
+        pikpak.shutdown()
     }
 
     Component.onCompleted: {
         bangumi.restoreSession()
+        pikpak.restoreSession()
         backend.openInitial()
         if (Qt.application.arguments.length > 1)
             root.route = 3

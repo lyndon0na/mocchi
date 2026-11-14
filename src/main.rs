@@ -2,7 +2,10 @@ mod bangumi;
 mod bangumi_bridge;
 mod cxxqt_object;
 mod history;
+mod pikpak;
+mod pikpak_bridge;
 mod player;
+mod secret;
 mod session;
 mod settings;
 mod source_bridge;
@@ -23,6 +26,9 @@ fn main() {
     let mut app = QGuiApplication::new();
 
     QGuiApplication::set_desktop_file_name(&QString::from("io.ani.AniQt"));
+    if let Some(app) = app.as_mut() {
+        app.set_application_version(&QString::from(env!("CARGO_PKG_VERSION")));
+    }
 
     let mut engine = QQmlApplicationEngine::new();
     if let Some(engine) = engine.as_mut() {

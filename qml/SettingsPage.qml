@@ -1,0 +1,392 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+Item {
+    id: page
+
+    property var bangumi
+    property var pikpak
+    property var theme
+    signal pikpakLoginRequested()
+    signal bangumiLoginRequested()
+    signal bangumiLogoutRequested()
+
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: theme.gapLg
+        spacing: theme.gapMd
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 2
+
+            Label {
+                text: "设置"
+                color: theme.textPrimary
+                font.pixelSize: theme.fontDisplay
+                font.bold: true
+            }
+
+            Label {
+                text: "账号、播放器与本地数据"
+                color: theme.textMuted
+                font.pixelSize: theme.fontMeta
+            }
+        }
+
+        Flickable {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            contentWidth: width
+            contentHeight: content.height
+            ScrollBar.vertical: ScrollBar { }
+
+            ColumnLayout {
+                id: content
+                x: Math.max(0, (parent.width - width) / 2)
+                width: Math.min(parent.width, 760)
+                spacing: theme.gapLg
+
+                // —— 账号 ——
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: accounts.implicitHeight + theme.gapLg * 2
+                    radius: theme.radiusSurface
+                    color: theme.surfaceRaised
+                    border.color: theme.hairline
+
+                    ColumnLayout {
+                        id: accounts
+                        anchors.fill: parent
+                        anchors.margins: theme.gapLg
+                        spacing: theme.gapMd
+
+                        Label {
+                            text: "账号"
+                            color: theme.textPrimary
+                            font.pixelSize: theme.fontSection
+                            font.bold: true
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: theme.gapMd
+
+                            Rectangle {
+                                Layout.preferredWidth: 40
+                                Layout.preferredHeight: 40
+                                radius: 20
+                                color: theme.selected
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "P"
+                                    color: theme.accent
+                                    font.pixelSize: theme.fontTitle
+                                    font.bold: true
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: "PikPak"
+                                    color: theme.textPrimary
+                                    font.pixelSize: theme.fontBody
+                                    font.bold: true
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: page.pikpak.loggedIn
+                                        ? "@" + page.pikpak.username + " · 磁力秒传与取链"
+                                        : "磁力秒传与播放取链"
+                                    color: theme.textMuted
+                                    font.pixelSize: theme.fontMeta
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            Label {
+                                text: page.pikpak.status
+                                color: page.pikpak.loggedIn
+                                    ? theme.textSecondary
+                                    : theme.textMuted
+                                font.pixelSize: theme.fontMeta
+                            }
+
+                            Button {
+                                text: page.pikpak.loggedIn ? "退出登录" : "登录 PikPak"
+                                enabled: !page.pikpak.busy
+                                onClicked: {
+                                    if (page.pikpak.loggedIn)
+                                        page.pikpak.logout()
+                                    else
+                                        page.pikpakLoginRequested()
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: page.pikpak.error.length > 0
+                            spacing: theme.gapSm
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: page.pikpak.error
+                                color: theme.danger
+                                font.pixelSize: theme.fontMeta
+                                wrapMode: Text.Wrap
+                            }
+
+                            Button {
+                                text: "清除"
+                                onClicked: page.pikpak.clearError()
+                            }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: "账号令牌只保存在系统钥匙串；密码不会写入磁盘。"
+                            color: theme.textMuted
+                            font.pixelSize: theme.fontMeta
+                            wrapMode: Text.Wrap
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 1
+                            color: theme.hairline
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: theme.gapMd
+
+                            Rectangle {
+                                Layout.preferredWidth: 40
+                                Layout.preferredHeight: 40
+                                radius: 20
+                                color: theme.selected
+                                clip: true
+
+                                Image {
+                                    id: bangumiAvatar
+                                    anchors.fill: parent
+                                    source: page.bangumi.avatar
+                                    fillMode: Image.PreserveAspectCrop
+                                    asynchronous: true
+                                    visible: status === Image.Ready
+                                }
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    visible: !bangumiAvatar.visible
+                                    text: (page.bangumi.nickname.length > 0
+                                        ? page.bangumi.nickname
+                                        : "?").charAt(0)
+                                    color: theme.accent
+                                    font.pixelSize: theme.fontTitle
+                                    font.bold: true
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: "Bangumi"
+                                    color: theme.textPrimary
+                                    font.pixelSize: theme.fontBody
+                                    font.bold: true
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: page.bangumi.loggedIn
+                                        ? "@" + page.bangumi.username + " · 收藏与观看记录"
+                                        : "收藏与观看记录"
+                                    color: theme.textMuted
+                                    font.pixelSize: theme.fontMeta
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            Label {
+                                text: page.bangumi.status
+                                color: page.bangumi.loggedIn
+                                    ? theme.textSecondary
+                                    : theme.textMuted
+                                font.pixelSize: theme.fontMeta
+                            }
+
+                            Button {
+                                text: page.bangumi.loggedIn ? "退出登录" : "登录 Bangumi"
+                                enabled: !page.bangumi.busy
+                                onClicked: {
+                                    if (page.bangumi.loggedIn)
+                                        page.bangumiLogoutRequested()
+                                    else
+                                        page.bangumiLoginRequested()
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // —— 播放器（骨架） ——
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: playerSettings.implicitHeight + theme.gapLg * 2
+                    radius: theme.radiusSurface
+                    color: theme.surfaceRaised
+                    border.color: theme.hairline
+
+                    ColumnLayout {
+                        id: playerSettings
+                        anchors.fill: parent
+                        anchors.margins: theme.gapLg
+                        spacing: theme.gapMd
+
+                        RowLayout {
+                            Layout.fillWidth: true
+
+                            Label {
+                                text: "播放器"
+                                color: theme.textPrimary
+                                font.pixelSize: theme.fontSection
+                                font.bold: true
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            Rectangle {
+                                implicitWidth: soonLabel.implicitWidth + theme.gapSm * 2
+                                implicitHeight: soonLabel.implicitHeight + 6
+                                radius: theme.radiusControl
+                                color: theme.selected
+
+                                Label {
+                                    id: soonLabel
+                                    anchors.centerIn: parent
+                                    text: "后续开放"
+                                    color: theme.accent
+                                    font.pixelSize: theme.fontMeta
+                                }
+                            }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: "内嵌播放器使用 Wayland 原生视频层与自动硬件解码，当前没有需要调整的选项。"
+                            color: theme.textSecondary
+                            font.pixelSize: theme.fontBody
+                            wrapMode: Text.Wrap
+                            lineHeight: 1.4
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: "字幕样式、硬件解码与缓存位置会在后续版本放到这里。"
+                            color: theme.textMuted
+                            font.pixelSize: theme.fontMeta
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+
+                // —— 本地数据 ——
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: localData.implicitHeight + theme.gapLg * 2
+                    radius: theme.radiusSurface
+                    color: theme.surfaceRaised
+                    border.color: theme.hairline
+
+                    ColumnLayout {
+                        id: localData
+                        anchors.fill: parent
+                        anchors.margins: theme.gapLg
+                        spacing: theme.gapSm
+
+                        Label {
+                            text: "本地数据"
+                            color: theme.textPrimary
+                            font.pixelSize: theme.fontSection
+                            font.bold: true
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: "观看历史、BT 缓存与 Bangumi 离线数据都只保存在本机。"
+                            color: theme.textSecondary
+                            font.pixelSize: theme.fontBody
+                            wrapMode: Text.Wrap
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: "缓存不会自动清理；需要时可删除 ~/.cache/ani-qt。"
+                            color: theme.textMuted
+                            font.pixelSize: theme.fontMeta
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+
+                // —— 关于 ——
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: about.implicitHeight + theme.gapLg * 2
+                    radius: theme.radiusSurface
+                    color: theme.surfaceRaised
+                    border.color: theme.hairline
+
+                    ColumnLayout {
+                        id: about
+                        anchors.fill: parent
+                        anchors.margins: theme.gapLg
+                        spacing: theme.gapSm
+
+                        Label {
+                            text: "关于 ani-qt"
+                            color: theme.textPrimary
+                            font.pixelSize: theme.fontSection
+                            font.bold: true
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: "版本 " + (Qt.application.version.length > 0
+                                ? Qt.application.version
+                                : "开发版")
+                            color: theme.textSecondary
+                            font.pixelSize: theme.fontBody
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: "Bangumi 番剧库与 BT / PikPak 播放器 · GPL-3.0-or-later"
+                            color: theme.textMuted
+                            font.pixelSize: theme.fontMeta
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: theme.gapLg
+                }
+            }
+        }
+    }
+}

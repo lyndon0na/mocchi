@@ -73,6 +73,7 @@ name = "ani-qt"
 version = "0.1.0"
 dependencies = [
  "ani-bt",
+ "ani-pikpak",
  "ani-source",
  "ashpd",
  "cxx",

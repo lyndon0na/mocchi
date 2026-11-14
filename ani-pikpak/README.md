@@ -135,4 +135,4 @@ PIKPAK_DETAIL_ID='文件 id' cargo run -p ani-pikpak --example smoke
 
 如果第一次运行提示需要人机验证，打开输出里的 URL 完成验证，再运行一次；官方
 给出 captcha token 时也可以放进 `PIKPAK_CAPTCHA_TOKEN`。示例本身不把 token
-写进磁盘；真正的账号持久化留给 M4/M5 的会话层。
+写进磁盘；账号持久化由 ani-qt 的 M5-1 会话层负责。

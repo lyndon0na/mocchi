@@ -6,6 +6,7 @@ Rectangle {
     id: sidebar
 
     property var bangumi
+    property var pikpak
     property var theme
     property int currentRoute: 0
     signal navigate(int index)
@@ -49,7 +50,8 @@ Rectangle {
             model: [
                 { label: "番剧库", route: 0 },
                 { label: "搜索", route: 1 },
-                { label: "播放器", route: 3 }
+                { label: "播放器", route: 3 },
+                { label: "设置", route: 4 }
             ]
 
             delegate: Button {
@@ -161,6 +163,44 @@ Rectangle {
                     sidebar.logoutRequested()
                 else
                     sidebar.loginRequested()
+            }
+        }
+
+        Button {
+            id: pikpakStatus
+            Layout.fillWidth: true
+            Layout.preferredHeight: 30
+            padding: 0
+            focusPolicy: Qt.NoFocus
+            onClicked: sidebar.navigate(4)
+
+            contentItem: RowLayout {
+                spacing: sidebar.theme.gapSm
+
+                Rectangle {
+                    Layout.preferredWidth: 6
+                    Layout.preferredHeight: 6
+                    radius: 3
+                    color: sidebar.pikpak.loggedIn
+                        ? sidebar.theme.accent
+                        : sidebar.theme.textMuted
+                }
+
+                Text {
+                    text: sidebar.pikpak.loggedIn
+                        ? "PikPak 已连接"
+                        : "PikPak 未登录"
+                    color: sidebar.theme.textMuted
+                    font.pixelSize: sidebar.theme.fontMeta
+                    verticalAlignment: Text.AlignVCenter
+                }
+
+                Item { Layout.fillWidth: true }
+            }
+
+            background: Rectangle {
+                radius: sidebar.theme.radiusControl
+                color: pikpakStatus.hovered ? sidebar.theme.hover : "transparent"
             }
         }
     }

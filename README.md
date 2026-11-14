@@ -6,8 +6,8 @@ Linux 原生番剧客户端：Bangumi 管理番剧，BT 与 PikPak 秒传提供�
 技术栈与 kichi 一致：Rust + cxx-qt/QML + 进程内 libmpv + Wayland 原生 subsurface。
 
 当前已完成播放器骨架（M0/M2）、Bangumi 番剧管理（M1，只读）、PikPak 底层
-crate（M3）与 BT 按需串流（M4）。PikPak 还没有接到界面；番剧详情已经能按集
-搜索 AniBT 片源并直接播放。
+crate（M3）、BT 按需串流（M4）与设置页 / PikPak 账号会话（M5-1）。PikPak
+秒传取链还没有接到播放入口；番剧详情已经能按集搜索 AniBT 片源并直接播放。
 
 ## 现在能做什么
 
@@ -21,12 +21,14 @@ crate（M3）与 BT 按需串流（M4）。PikPak 还没有接到界面；番剧
 - 粘贴磁力链接，按需下载当前视频与匹配字幕，通过本地 Range 串流播放
 - 播放位置每 5 秒与退出时保存；再次打开同一集会从上次位置继续
 - 番剧库顶部「继续观看」按最近观看排序，可直接恢复播放
+- 设置页集中管理 Bangumi 与 PikPak 账号
+- PikPak 支持账号登录、人机验证、启动恢复与退出；令牌只写入系统钥匙串
 - 界面配色跟随系统浅色 / 深色模式，运行中切换即时生效
 - KDE Plasma Wayland 真机验证过；X11 未支持
 
 PikPak 底层库 `ani-pikpak` 已能完成「磁力解析 → 秒传 → 文件详情 → 播放直链」，
-但还没有设置页、账号持久化和界面入口。用法与边界见
-[`ani-pikpak/README.md`](ani-pikpak/README.md)。
+M5-1 已补上设置页与账号会话（登录、钥匙串持久化、启动恢复、退出），秒传取链
+还没有接到播放入口。用法与边界见 [`ani-pikpak/README.md`](ani-pikpak/README.md)。
 
 BT 由独立 crate `ani-bt` 负责：librqbit 只下载选中的视频与字幕，本地 HTTP
 服务只绑定 `127.0.0.1` 并带随机令牌，mpv 通过 Range 请求按播放位置补 piece。
@@ -69,6 +71,12 @@ cargo test -p ani-source
 - `ANI_BANGUMI_OAUTH`：覆盖 OAuth 地址（测试时指向本地 mock）
 - `ANI_BANGUMI_UA`：覆盖请求 User-Agent
 - `ANI_BANGUMI_DISABLE_AUTH=1`：跳过 keyring 会话恢复，用于 offscreen / 截图检查
+- `ANI_PIKPAK_DISABLE_AUTH=1`：跳过 PikPak 会话恢复，用于 offscreen / 截图检查
+- `ANI_PIKPAK_DEVICE_ID`：覆盖 PikPak 设备 id（调试用，不写文件）
+- `ANI_PIKPAK_DEVICE_FILE`：覆盖设备 id 文件路径（默认
+  `$XDG_STATE_HOME/ani-qt/pikpak/device-id`）
+- `ANI_PIKPAK_*`：覆盖 PikPak 端点与客户端身份，见
+  [`ani-pikpak/README.md`](ani-pikpak/README.md)
 - `ANI_BT_CACHE_DIR`：BT 与字幕缓存根目录（默认 `~/.cache/ani-qt`）
 - `ANI_BT_DOWNLOAD_DIR`：种子文件落盘目录（默认 `<cache>/bt`）
 - `ANI_SUB_LANG`：外挂字幕语言偏好，逗号分隔（默认中文优先）
@@ -90,6 +98,21 @@ ANI_BANGUMI_CLIENT_ID=... ANI_BANGUMI_CLIENT_SECRET=... ./target/debug/ani-qt
 没有 OAuth 凭据时，可以在登录窗口粘贴个人 Access Token。两种登录方式的 token 都只保存在系统钥匙串（Secret Service / KWallet）；钥匙串不可用时登录会失败并提示原因，不会回退到明文文件。
 
 M1 只读：收藏状态修改、评分、看到第几集暂不回写。
+
+### PikPak 账号
+
+设置页 →「账号」→「登录 PikPak」，使用 PikPak 账号与密码登录。首次登录可能
+会要求人机验证：打开官方验证页面，完成之后把页面给出的验证令牌粘回登录框，
+再点「验证后重试」。
+
+- 密码只用于当次登录，不写入磁盘；access / refresh token 与用户名只保存在
+  系统钥匙串（Secret Service / KWallet）。钥匙串不可用时登录会失败，不会回退
+  到明文文件。
+- 设备 id 首次生成后写入 `$XDG_STATE_HOME/ani-qt/pikpak/device-id`，权限
+  `0600`；删除后重新生成可能重新触发人机验证。
+- 启动时只恢复本地会话，access token 临近过期才主动刷新；refresh token 被拒
+  会清除本地会话并提示重新登录，网络失败则保留本地会话等下次重试。
+- M5-1 只做账号会话；磁力秒传、取链和播放入口留给 M5-2。
 
 ### BT 播放
 
@@ -168,7 +191,8 @@ install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/io.ani
 - M4：librqbit BT + 本地流 + 字幕匹配（已完成）
 - P0：AniBT 选集搜源与播放闭环（已完成）
 - P1：本地观看进度与继续观看（已完成）
-- M5：PikPak 接入、设置页
+- M5-1：设置页骨架 + PikPak 账号会话（已完成）
+- M5-2：PikPak 秒传取链接入播放
 - M6：打包（.desktop、AppImage）
 
 ## 验证边界
@@ -176,6 +200,8 @@ install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/io.ani
 - `cargo test` 中的 Bangumi 测试只使用 mock / 录制响应，不使用真实账号或 token。
 - `cargo test -p ani-pikpak` 只使用 `httpmock`，不访问 PikPak；真实登录、秒传与
   取链仍需本人账号手动验证。
+- PikPak 会话测试只使用 `httpmock` 与临时目录，不访问真实账号；真实登录、
+  人机验证和钥匙串读写仍需本人账号手动验收。
 - `cargo test -p ani-bt` 覆盖选片、集数 / 字幕排序、Range 解析，以及本地回环
   种子串流；不访问 tracker、DHT 或外网，真实磁力播放仍需本人网络环境手动验收。
 - QML 可以用 `QT_QPA_PLATFORM=offscreen` 加 `ANI_BANGUMI_DISABLE_AUTH=1` 做加载检查。
