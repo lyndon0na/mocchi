@@ -11,8 +11,8 @@ use libmpv2::events::{Event, PropertyData};
 use libmpv2::{mpv_error, Error, Format, Mpv};
 
 use super::{
-    color, conf, ChapterInfo, Control, Session, SessionSettings, SubtitleStyle, TrackInfo,
-    WaylandSocketGuard,
+    anime4k, color, conf, Anime4kMode, ChapterInfo, Control, Session, SessionSettings,
+    SubtitleStyle, TrackInfo, WaylandSocketGuard,
 };
 use crate::player::progress::ProgressTracker;
 use crate::player::screensaver::ScreenInhibitor;
@@ -142,6 +142,7 @@ pub(super) fn run(
                     session.set_tracks(track_snapshot(&mpv));
                 }
                 Control::SubtitleStyle(style) => apply_subtitle_style(&mpv, &style),
+                Control::SetAnime4k(mode) => apply_anime4k(&mpv, mode),
                 Control::SetColorTarget(target) => {
                     if let Some(target) = color::target_update(current_target, target) {
                         apply_color_target(&mpv, target);
@@ -261,11 +262,14 @@ pub(super) fn run(
                     http_error = Some(reason);
                 }
                 // 起播前的错误日志才归因于这一次加载；就绪后的日志（字幕 /
-                // 音频设备等）与「为什么打不开」无关。
-                if !ready {
+                // 音频设备等）与「为什么打不开」无关。着色器编译失败例外：
+                // 它只出现在 VO 日志里，起播后也要留证据。
+                if !ready || text.contains("shader") || text.contains("glsl") {
                     eprintln!("[ani-qt] mpv {prefix}: {}", sanitize_log_line(text));
-                    if let Some(hint) = hint_from_log(text) {
-                        log_hint = Some(hint);
+                    if !ready {
+                        if let Some(hint) = hint_from_log(text) {
+                            log_hint = Some(hint);
+                        }
                     }
                 }
             }
@@ -570,6 +574,18 @@ fn create_mpv(
                 return Err(err);
             }
         }
+        // 内置预设开启时覆盖 embed-mpv.conf 的 glsl-shaders；关闭时保留用户配置。
+        match anime4k::option_value(settings.anime4k) {
+            Ok(Some(value)) => {
+                // 着色器坏掉只应「没有效果」，不能连带把视频也拦下来。
+                match init.set_option("glsl-shaders", value.as_str()) {
+                    Ok(()) => eprintln!("[ani-qt] 内置 {} 已启用", settings.anime4k.label()),
+                    Err(err) => eprintln!("[ani-qt] 内置 Anime4K 设置失败：{err}"),
+                }
+            }
+            Ok(None) => {}
+            Err(err) => eprintln!("[ani-qt] 内置 Anime4K 不可用：{err}"),
+        }
         // 一次性设好归一化后的输出 target；HDR 源也会被 mpv tone-map 到
         // 这个 target，和外部 mpv 的 target-colorspace-hint 行为一致。
         if let Some(target) = preferred {
@@ -640,6 +656,21 @@ fn create_mpv(
         mpv.observe_property(name, format, index as u64 + 1)?;
     }
     Ok((mpv, preferred))
+}
+
+/// 播放中切换 Anime4K：mpv 会重建滤镜链，不需要重新加载文件。
+fn apply_anime4k(mpv: &Mpv, mode: Anime4kMode) {
+    let result = match anime4k::option_value(mode) {
+        Ok(Some(value)) => mpv.command("change-list", &["glsl-shaders", "set", &value]),
+        Ok(None) => mpv.command("change-list", &["glsl-shaders", "clr", ""]),
+        Err(err) => {
+            eprintln!("[ani-qt] 内置 Anime4K 不可用：{err}");
+            return;
+        }
+    };
+    if let Err(err) = result {
+        eprintln!("[ani-qt] 切换 {} 失败：{err}", mode.label());
+    }
 }
 
 /// 把首选 target 写进 mpv；单项失败只记日志，不中断播放。

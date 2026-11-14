@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{
-    available, frame_pending, is_active, set_viewport, start, stop, take_frame, SessionSettings,
-    SubtitleStyle,
+    available, frame_pending, is_active, set_anime4k, set_viewport, start, stop, take_frame,
+    Anime4kMode, SessionSettings, SubtitleStyle,
 };
 use crate::player::{PlaybackExtras, StartEvent};
 use crate::session::download::Cancel;
@@ -248,6 +248,133 @@ fn embedded_pipeline_delivers_a_frame() {
     );
     frame.mark_displayed();
     drop(frame);
+
+    stop();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if !is_active() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!is_active(), "停止后会话仍留在登记表");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "需要 Wayland 会话与 ffmpeg；手动运行，验证内置 Anime4K 链路能出画面"]
+fn embedded_pipeline_with_anime4k_delivers_frame() {
+    if let Err(reason) = available() {
+        eprintln!("跳过：{reason}");
+        return;
+    }
+
+    let dir = std::env::temp_dir().join(format!("ani-qt-anime4k-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("创建测试目录失败");
+    let clip = dir.join("clip.mp4");
+    let status = std::process::Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x180:rate=30:duration=2",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-an",
+        ])
+        .arg(&clip)
+        .status()
+        .expect("无法运行 ffmpeg");
+    assert!(status.success(), "生成测试片失败");
+
+    let cancel = Arc::new(Cancel::default());
+    let (tx, rx) = mpsc::channel();
+    let url = format!("file://{}", clip.display());
+    let mut settings = SessionSettings::new(
+        0,
+        true,
+        1.0,
+        SubtitleStyle::default(),
+        String::new(),
+        String::new(),
+        Vec::new(),
+    );
+    settings.anime4k = Anime4kMode::A;
+    start(
+        &url,
+        "anime4k-test",
+        cancel.clone(),
+        PlaybackExtras::default(),
+        settings,
+        move |event| {
+            let _ = tx.send(event);
+        },
+    )
+    .expect("内嵌会话启动失败");
+    // 320x180 → 640x360，确保 Anime4K 的 x2 放大链路真的执行。
+    set_viewport(640, 360, 1.0);
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut ready = false;
+    let mut frame = None;
+    while Instant::now() < deadline {
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                StartEvent::Ready { .. } => ready = true,
+                StartEvent::Failed(reason) => panic!("播放失败：{reason}"),
+                StartEvent::Cancelled => panic!("会话被意外取消"),
+                StartEvent::Progress { .. } | StartEvent::Stopped { .. } => {}
+            }
+        }
+        if ready {
+            if let Some(actual) = take_frame() {
+                frame = Some(actual);
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let mut frame = frame.expect("30 秒内没有收到 Anime4K 画面帧");
+    eprintln!(
+        "[embed-test] anime4k frame {}x{} fourcc=0x{:08x} planes={}",
+        frame.width,
+        frame.height,
+        frame.fourcc,
+        frame.planes.len()
+    );
+    frame.mark_displayed();
+    drop(frame);
+
+    // 播放中切档：先关掉，再换到 C，确认滤镜链能重建且继续出帧。
+    set_anime4k(Anime4kMode::Off);
+    std::thread::sleep(Duration::from_millis(200));
+    while take_frame().is_some() {}
+    set_anime4k(Anime4kMode::C);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut switched = None;
+    while Instant::now() < deadline {
+        if let Some(actual) = take_frame() {
+            switched = Some(actual);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut switched = switched.expect("切换 Anime4K 后 10 秒内没有新画面");
+    eprintln!(
+        "[embed-test] anime4k switched frame {}x{} planes={}",
+        switched.width,
+        switched.height,
+        switched.planes.len()
+    );
+    switched.mark_displayed();
+    drop(switched);
 
     stop();
     let deadline = Instant::now() + Duration::from_secs(10);

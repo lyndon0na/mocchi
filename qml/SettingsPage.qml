@@ -7,6 +7,7 @@ Item {
 
     property var bangumi
     property var pikpak
+    property var backend
     property var theme
     signal pikpakLoginRequested()
     signal bangumiLoginRequested()
@@ -269,7 +270,7 @@ Item {
                     }
                 }
 
-                // —— 播放器（骨架） ——
+                // —— 播放器 ——
                 Rectangle {
                     Layout.fillWidth: true
                     implicitHeight: playerSettings.implicitHeight + theme.gapLg * 2
@@ -294,35 +295,59 @@ Item {
                             }
 
                             Item { Layout.fillWidth: true }
-
-                            Rectangle {
-                                implicitWidth: soonLabel.implicitWidth + theme.gapSm * 2
-                                implicitHeight: soonLabel.implicitHeight + 6
-                                radius: theme.radiusControl
-                                color: theme.selected
-
-                                Label {
-                                    id: soonLabel
-                                    anchors.centerIn: parent
-                                    text: "后续开放"
-                                    color: theme.accent
-                                    font.pixelSize: theme.fontMeta
-                                }
-                            }
                         }
 
                         Label {
                             Layout.fillWidth: true
-                            text: "内嵌播放器使用 Wayland 原生视频层与自动硬件解码；音量、静音与倍速会记住上次选择。"
+                            text: "超分（Anime4K）在 GPU 上处理画面，不改变字幕；设置会记住，播放中也能在控制栏切换。"
                             color: theme.textSecondary
                             font.pixelSize: theme.fontBody
                             wrapMode: Text.Wrap
                             lineHeight: 1.4
                         }
 
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: theme.gapXs
+
+                            Button {
+                                text: "关闭"
+                                checkable: true
+                                checked: page.backend ? page.backend.anime4k === 0 : true
+                                focusPolicy: Qt.NoFocus
+                                onClicked: page.backend.setAnime4k(0)
+                            }
+
+                            Button {
+                                text: "A 高画质"
+                                checkable: true
+                                checked: page.backend ? page.backend.anime4k === 1 : false
+                                focusPolicy: Qt.NoFocus
+                                onClicked: page.backend.setAnime4k(1)
+                            }
+
+                            Button {
+                                text: "B 均衡"
+                                checkable: true
+                                checked: page.backend ? page.backend.anime4k === 2 : false
+                                focusPolicy: Qt.NoFocus
+                                onClicked: page.backend.setAnime4k(2)
+                            }
+
+                            Button {
+                                text: "C 轻量"
+                                checkable: true
+                                checked: page.backend ? page.backend.anime4k === 3 : false
+                                focusPolicy: Qt.NoFocus
+                                onClicked: page.backend.setAnime4k(3)
+                            }
+
+                            Item { Layout.fillWidth: true }
+                        }
+
                         Label {
                             Layout.fillWidth: true
-                            text: "字幕样式、硬件解码与缓存位置会在后续版本放到这里。"
+                            text: page.anime4kHint(page.backend ? page.backend.anime4k : 0)
                             color: theme.textMuted
                             font.pixelSize: theme.fontMeta
                             wrapMode: Text.Wrap
@@ -415,5 +440,15 @@ Item {
                 }
             }
         }
+    }
+
+    function anime4kHint(mode) {
+        if (mode === 1)
+            return "A：适合大多数 1080p 动画，线条重建和锐化最强，GPU 占用最高。"
+        if (mode === 2)
+            return "B：适合 720p 或噪点、振铃较多的片源，画面更柔和。"
+        if (mode === 3)
+            return "C：适合低分辨率或本身干净的片源，是增强档里 GPU 占用最低的一档。"
+        return "当前不启用 Anime4K；GPU 占用最低。"
     }
 }

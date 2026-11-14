@@ -58,6 +58,8 @@ pub(crate) const TEMPLATE: &str = r#"# ani-qt 内嵌播放器的 mpv 配置（mp
 #   idle / force-window / keepaspect-window / stop-screensaver / ytdl / sub-auto / script* /
 #   fullscreen 等。
 # 当前内嵌默认 Vulkan 渲染；设置页「内嵌播放器」→「Vulkan 渲染」可关闭回退 OpenGL。
+# 设置页「超分（Anime4K）」开启时会覆盖这里的 glsl-shaders；
+# 想用自定义着色器链路，请先把内置增强设为「关闭」。
 #
 # 可以复用已有的 mpv 配置；只读取顶层选项，profile 段与脚本不会加载：
 # include=~/.config/mpv/mpv.conf

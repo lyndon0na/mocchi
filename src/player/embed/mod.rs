@@ -10,6 +10,7 @@
 //! mpv 建连期间存在：客户端真的发出第一个请求后才恢复，避免 mpv 在慢网络上
 //! 等太久转而连上真实合成器、弹出第二个播放器窗口。
 
+pub(crate) mod anime4k;
 mod color;
 pub(crate) mod conf;
 mod ffi;
@@ -28,6 +29,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use super::{mask_url, PlaybackExtras, StartEvent};
 use crate::session::download::Cancel;
 
+pub use anime4k::Anime4kMode;
 pub(crate) use proxy::Frame;
 
 /// 单条内嵌播放会话。
@@ -98,6 +100,8 @@ pub(crate) enum Control {
     Keypress(String),
     /// 立即套用新的字幕样式（设置页 / 播放窗口调整时实时预览）。
     SubtitleStyle(SubtitleStyle),
+    /// 内置 Anime4K 档位；播放中切换，无需重新加载文件。
+    SetAnime4k(Anime4kMode),
     /// 播放窗口换屏 / 合成器 preferred 变化：更新 mpv 的归一化 target-*。
     ///
     /// C++ presenter 只通过 [`set_color_target`] 投递，不跨线程直接调 mpv。
@@ -201,6 +205,8 @@ pub struct SessionSettings {
     pub input_conf: Option<std::path::PathBuf>,
     /// 是否使用 Vulkan 渲染后端（false = OpenGL）。
     pub vulkan: bool,
+    /// 内置 Anime4K 画质增强；`Off` 时不碰用户的 `glsl-shaders`。
+    pub anime4k: Anime4kMode,
 }
 
 impl SessionSettings {
@@ -224,6 +230,7 @@ impl SessionSettings {
             conf: None,
             input_conf: None,
             vulkan: true,
+            anime4k: Anime4kMode::Off,
         }
     }
 }
@@ -687,6 +694,13 @@ pub fn set_muted(muted: bool) {
     if let Some(session) = current() {
         session.set_muted(muted);
         session.send(Control::SetMuted(muted));
+    }
+}
+
+/// 切换内置 Anime4K 档位；没有会话时静默忽略，值由调用方持久化。
+pub fn set_anime4k(mode: Anime4kMode) {
+    if let Some(session) = current() {
+        session.send(Control::SetAnime4k(mode));
     }
 }
 

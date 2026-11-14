@@ -55,6 +55,7 @@ Item {
         || sourceMenu.opened
         || moreMenu.opened
         || speedMenu.opened
+        || anime4kMenu.opened
 
     readonly property string statusLine: {
         if (backend.error.length > 0)
@@ -88,6 +89,16 @@ Item {
 
     function speedLabel(value) {
         return Number(value).toFixed(2).replace(/\.?0+$/, "") + "×"
+    }
+
+    function anime4kLetter(mode) {
+        if (mode === 1)
+            return "A"
+        if (mode === 2)
+            return "B"
+        if (mode === 3)
+            return "C"
+        return ""
     }
 
     component ChromeToolButton: ToolButton {
@@ -868,6 +879,28 @@ Item {
             }
 
             ChromeToolButton {
+                id: anime4kButton
+                implicitWidth: 52
+                text: page.backend.anime4k === 0
+                    ? "超分"
+                    : "超分·" + page.anime4kLetter(page.backend.anime4k)
+                display: AbstractButton.TextOnly
+                enabled: page.backend.hasVideo
+                Accessible.name: "超分（Anime4K）"
+                onClicked: anime4kMenu.opened ? anime4kMenu.close() : anime4kMenu.open()
+
+                contentItem: Text {
+                    text: anime4kButton.text
+                    color: page.theme.chromeText
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    opacity: anime4kButton.enabled ? 1.0 : 0.5
+                }
+            }
+
+            ChromeToolButton {
                 icon.name: "add-subtitle"
                 enabled: page.backend.hasVideo
                 onClicked: subtitleDialog.open()
@@ -984,6 +1017,36 @@ Item {
                 checkable: true
                 checked: Math.abs(page.backend.speed - modelData) < 0.01
                 onTriggered: page.backend.setSpeed(modelData)
+            }
+        }
+    }
+
+    Menu {
+        id: anime4kMenu
+        parent: page
+
+        onAboutToShow: {
+            var anchor = anime4kButton.mapToItem(page, 0, 0)
+            x = Math.max(8, Math.min(page.width - width - 8,
+                                     anchor.x + anime4kButton.width / 2 - width / 2))
+            y = anchor.y - height
+        }
+
+        Repeater {
+            model: [
+                { "mode": 0, "label": "关闭" },
+                { "mode": 1, "label": "A · 高画质" },
+                { "mode": 2, "label": "B · 均衡" },
+                { "mode": 3, "label": "C · 轻量" }
+            ]
+
+            delegate: MenuItem {
+                required property var modelData
+
+                text: modelData.label
+                checkable: true
+                checked: page.backend.anime4k === modelData.mode
+                onTriggered: page.backend.setAnime4k(modelData.mode)
             }
         }
     }

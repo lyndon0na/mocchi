@@ -52,6 +52,7 @@ pub mod qobject {
         #[qproperty(i32, volume, READ, NOTIFY = changed)]
         #[qproperty(bool, muted, READ, NOTIFY = changed)]
         #[qproperty(f64, speed, READ, NOTIFY = changed)]
+        #[qproperty(i32, anime4k, READ, NOTIFY = changed)]
         #[qproperty(bool, ended, READ, NOTIFY = changed)]
         #[qproperty(bool, bt_active, cxx_name = "btActive", READ, NOTIFY = changed)]
         #[qproperty(f64, bt_progress, cxx_name = "btProgress", READ, NOTIFY = changed)]
@@ -193,6 +194,10 @@ pub mod qobject {
         fn set_speed(self: Pin<&mut Self>, speed: f64);
 
         #[qinvokable]
+        #[cxx_name = "setAnime4k"]
+        fn set_anime4k(self: Pin<&mut Self>, mode: i32);
+
+        #[qinvokable]
         #[cxx_name = "stop"]
         fn stop(self: Pin<&mut Self>);
 
@@ -228,6 +233,7 @@ pub struct PlayerRust {
     volume: i32,
     muted: bool,
     speed: f64,
+    anime4k: i32,
     ended: bool,
     bt_active: bool,
     bt_progress: f64,
@@ -284,6 +290,7 @@ impl Default for PlayerRust {
             volume: saved.volume,
             muted: saved.muted,
             speed: saved.speed,
+            anime4k: saved.anime4k.index(),
             ended: false,
             bt_active: false,
             bt_progress: 0.0,
@@ -498,6 +505,7 @@ impl PlayerRust {
             volume: self.volume,
             muted: self.muted,
             speed: self.speed,
+            anime4k: embed::Anime4kMode::from_index(self.anime4k),
         };
         if let Err(error) = self.prefs.save(prefs) {
             eprintln!("[ani-qt] 写入播放器设置失败：{error}");
@@ -686,7 +694,7 @@ impl qobject::Player {
         } else {
             Some(SubtitleAssets::from_paths(vec![subtitle_path.into()]))
         };
-        let settings = embed::SessionSettings::new(
+        let mut settings = embed::SessionSettings::new(
             self.volume,
             self.muted,
             self.speed,
@@ -695,6 +703,7 @@ impl qobject::Player {
             String::new(),
             Vec::new(),
         );
+        settings.anime4k = embed::Anime4kMode::from_index(self.anime4k);
 
         {
             let mut rust = self.as_mut().rust_mut();
@@ -1443,6 +1452,20 @@ impl qobject::Player {
         self.as_mut().notify();
     }
 
+    pub fn set_anime4k(mut self: Pin<&mut Self>, mode: i32) {
+        let mode = embed::Anime4kMode::from_index(mode);
+        {
+            let mut rust = self.as_mut().rust_mut();
+            if rust.anime4k == mode.index() {
+                return;
+            }
+            rust.anime4k = mode.index();
+            rust.save_prefs();
+        }
+        embed::set_anime4k(mode);
+        self.as_mut().notify();
+    }
+
     pub fn stop(mut self: Pin<&mut Self>) {
         {
             let mut rust = self.as_mut().rust_mut();
@@ -1699,7 +1722,7 @@ impl qobject::Player {
                         .bt_subtitle_slot
                         .clone()
                         .map(|slot| crate::player::subtitles::LateSubtitles { slot });
-                    let settings = embed::SessionSettings::new(
+                    let mut settings = embed::SessionSettings::new(
                         rust.volume,
                         rust.muted,
                         rust.speed,
@@ -1708,6 +1731,7 @@ impl qobject::Player {
                         String::new(),
                         rust.bt_tags.clone(),
                     );
+                    settings.anime4k = embed::Anime4kMode::from_index(rust.anime4k);
                     let resume = rust
                         .current
                         .as_ref()
@@ -1939,7 +1963,7 @@ impl qobject::Player {
                         .as_ref()
                         .map(|context| context.key())
                         .and_then(|key| rust.history.resume_for(&key));
-                    let settings = embed::SessionSettings::new(
+                    let mut settings = embed::SessionSettings::new(
                         rust.volume,
                         rust.muted,
                         rust.speed,
@@ -1948,6 +1972,7 @@ impl qobject::Player {
                         String::new(),
                         Vec::new(),
                     );
+                    settings.anime4k = embed::Anime4kMode::from_index(rust.anime4k);
                     let notify = {
                         let events = Arc::clone(&start_events);
                         let generation = rust.embed_generation;

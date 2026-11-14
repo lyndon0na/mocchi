@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::player::embed::Anime4kMode;
+
 const STORE_VERSION: u32 = 1;
 pub const DEFAULT_VOLUME: i32 = 80;
 pub const DEFAULT_SPEED: f64 = 1.0;
@@ -16,6 +18,9 @@ pub struct PlayerPrefs {
     pub volume: i32,
     pub muted: bool,
     pub speed: f64,
+    /// 内置 Anime4K 档位；旧版 `player.json` 没有这一项时按关闭处理。
+    #[serde(default)]
+    pub anime4k: Anime4kMode,
 }
 
 impl Default for PlayerPrefs {
@@ -24,6 +29,7 @@ impl Default for PlayerPrefs {
             volume: DEFAULT_VOLUME,
             muted: false,
             speed: DEFAULT_SPEED,
+            anime4k: Anime4kMode::Off,
         }
     }
 }
@@ -152,12 +158,31 @@ mod tests {
                 volume: 130,
                 muted: true,
                 speed: 9.0,
+                anime4k: Anime4kMode::B,
             })
             .expect("save");
         let reloaded = PlayerPrefsStore::at(path);
         assert_eq!(reloaded.prefs().volume, 100);
         assert!(reloaded.prefs().muted);
         assert_eq!(reloaded.prefs().speed, 3.0);
+        assert_eq!(reloaded.prefs().anime4k, Anime4kMode::B);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_file_without_anime4k_loads_off() {
+        let dir = std::env::temp_dir().join(format!("ani-prefs-old-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("player.json");
+        fs::write(
+            &path,
+            br#"{"version":1,"prefs":{"volume":70,"muted":false,"speed":1.25}}"#,
+        )
+        .expect("write");
+        let store = PlayerPrefsStore::at(path);
+        assert_eq!(store.prefs().volume, 70);
+        assert_eq!(store.prefs().anime4k, Anime4kMode::Off);
         let _ = fs::remove_dir_all(&dir);
     }
 

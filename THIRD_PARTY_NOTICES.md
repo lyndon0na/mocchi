@@ -11,6 +11,7 @@ kichi 自身以 `GPL-3.0-or-later` 发布，完整文本见 `LICENSE`。本文�
 | pikpaktui 0.0.58 | Apache-2.0 | 分享、任务和选链等请求形状的行为参考；`ani-pikpak` 的播放档位规则也以其行为结论为参考，未复制的部分不产生额外义务 |
 | pikpak-kotlin | MIT | 部分接口字段与请求形状的行为参考 |
 | [Tabler Icons](https://github.com/tabler/tabler-icons) | MIT | `kichi/qml/NavIcon.qml` 中使用的路径数据 |
+| [Anime4K](https://github.com/bloc97/Anime4K) v4.0.1 | MIT | `assets/anime4k/` 下随程序分发的 GLSL 画质增强着色器；文件内容未修改 |
 | [wayland-protocols](https://gitlab.freedesktop.org/wayland/wayland-protocols) | MIT | `kichi/cpp/protocol/` 下由 `wayland-scanner` 生成的 linux-dmabuf / viewporter / color-management / presentation-time / content-type 客户端协议代码；版权归 Collabora、Intel 等各协议作者 |
 
 内嵌播放器的「libmpv + Wayland 代理截帧」思路参考了 Mutsumi（MIT）；未复制其代码，
@@ -23,6 +24,7 @@ MIT License
 
 Copyright (c) Nick Craig-Wood and rclone contributors
 Copyright (c) Paweł Kuna and Tabler Icons contributors
+Copyright (c) 2019 bloc97 and Anime4K contributors
 Copyright © 2012-2023 Collabora, Intel Corporation and wayland-protocols contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy

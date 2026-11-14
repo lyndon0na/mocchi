@@ -32,6 +32,8 @@ crate（M3）、BT 按需串流（M4）、设置页 / PikPak 账号会话（M5-1
 - BT 合集按当前集自动选片；手动磁力或找不到对应集时列出集数供选择
 - 播放位置每 5 秒与退出时保存；再次打开同一集会从上次位置继续
 - 音量、静音与倍速会记住上次选择，重启后恢复
+- 内置 Anime4K v4.0.1 超分（A 高画质 / B 均衡 / C 轻量），可在设置或
+  播放器控制栏切换，不需要另装 mpv 着色器
 - 番剧库顶部「继续观看」按最近观看排序，可直接恢复播放
 - 设置页集中管理 Bangumi 与 PikPak 账号
 - PikPak 支持账号登录、人机验证、启动恢复与退出；令牌只写入系统钥匙串
@@ -52,6 +54,15 @@ AniBT 公开 RSS，空结果时回退到整季合集和标题搜索。用法与�
 [`ani-source/README.md`](ani-source/README.md)。
 
 快捷键：`空格` 播放/暂停 · `←` `→` 快退/快进 10 秒 · `F` 全屏 · `Esc` 退出全屏 · `M` 静音
+
+### Anime4K 超分
+
+内置 Anime4K v4.0.1 的 A / B / C 三档 HQ 链路，着色器随程序分发，首次播放时
+写到缓存目录，不联网下载。设置页「播放器」或播放器控制栏都能切换；
+播放中切换会立即生效，并记住到下次启动。
+
+内置档位开启时会覆盖 `embed-mpv.conf` 里的 `glsl-shaders`；想使用自己的
+着色器链路，请先把内置增强设为「关闭」。
 
 ## 构建
 
@@ -80,6 +91,8 @@ cargo test -p ani-source
 
 - `ANI_HWDEC`：覆盖 mpv 的 `hwdec`（默认 `auto-safe`；本机硬解不可用时用 `ANI_HWDEC=no`）
 - `ANI_EMBED_GPU`：`vulkan` 或 `opengl`，覆盖内嵌 mpv 的 `gpu-context` / `gpu-api`
+- `ANI_SHADER_CACHE_DIR`：覆盖内置 Anime4K 着色器的落盘目录（默认
+  `$XDG_CACHE_HOME/ani-qt/shaders/anime4k-v4.0.1`）
 - `ANI_BANGUMI_API`：覆盖 Bangumi API 地址（测试时指向本地 mock）
 - `ANI_BANGUMI_OAUTH`：覆盖 OAuth 地址（测试时指向本地 mock）
 - `ANI_BANGUMI_UA`：覆盖请求 User-Agent

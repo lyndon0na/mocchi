@@ -180,6 +180,7 @@ ApplicationWindow {
                     id: settingsPage
                     bangumi: bangumi
                     pikpak: pikpak
+                    backend: backend
                     theme: theme
                     onPikpakLoginRequested: pikpakLoginDialog.open()
                     onBangumiLoginRequested: loginDialog.open()
