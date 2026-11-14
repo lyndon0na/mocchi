@@ -200,14 +200,16 @@ impl SharedState {
         let Some(viewport) = self.viewport else {
             return;
         };
+        self.configure_toplevels_as(viewport.width, viewport.height);
+    }
+
+    pub(crate) fn configure_toplevels_as(&mut self, width: i32, height: i32) {
         let mut serial = self.configure_serial;
         for entry in &self.toplevels {
             if !entry.has_committed_buffer {
                 continue;
             }
-            entry
-                .toplevel
-                .send_configure(viewport.width, viewport.height, &[]);
+            entry.toplevel.send_configure(width, height, &[]);
             entry.xdg_surface.send_configure(serial);
             serial = serial.wrapping_add(1);
         }
@@ -324,7 +326,16 @@ fn run(session: Arc<Session>, upstream: String, server: UnixStream) {
         if session.viewport_dirty.swap(false, Ordering::AcqRel) {
             let viewport = *session.viewport.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(viewport) = viewport {
-                update_viewport(&shared, viewport);
+                if session.viewport_nudge.swap(false, Ordering::AcqRel) {
+                    let mut shared = shared.borrow_mut();
+                    shared.viewport = Some(viewport);
+                    // mpv 对“尺寸没变”的重复 configure 可能直接忽略；先给
+                    // 1px 的差值再补真实尺寸，等同于用户轻微拖动一次窗口。
+                    shared.configure_toplevels_as(viewport.width + 1, viewport.height);
+                    shared.configure_toplevels_as(viewport.width, viewport.height);
+                } else {
+                    update_viewport(&shared, viewport);
+                }
             }
         }
         if let Err(err) = state.dispatch_available() {

@@ -7,7 +7,7 @@ use std::os::fd::AsRawFd;
 
 use super::{
     color::{self, ColorInfo, ColorTarget},
-    set_viewport, take_frame, Frame,
+    refresh_viewport, set_viewport, take_frame, Frame,
 };
 
 #[no_mangle]
@@ -110,6 +110,12 @@ pub unsafe extern "C" fn ani_embed_frame_plane_stride(frame: *const Frame, index
 #[no_mangle]
 pub extern "C" fn ani_embed_set_viewport(width: i32, height: i32, scale: f64) {
     set_viewport(width, height, scale);
+}
+
+/// 让代理把当前视口重新 configure 给 mpv（起播尺寸不同步时由 presenter 触发）。
+#[no_mangle]
+pub extern "C" fn ani_embed_refresh_viewport() {
+    refresh_viewport();
 }
 
 /// 把 compositor preferred 的原始描述换算成 mpv / surface 用的输出 target。

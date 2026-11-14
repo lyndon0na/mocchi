@@ -1058,6 +1058,29 @@ void WaylandVideoSurface::commitFrame(AniFrame *frame)
         ani_embed_frame_free(frame);
         return;
     }
+    // mpv 起播时偶尔会在首个 configure 生效前按视频原始尺寸出帧，viewport
+    // 会把整帧拉满窗口，比例一直不对，直到用户手动改窗口。连续几帧比例都
+    // 和 item 不一致时，请求代理重新 configure；成功后再也不会触发。
+    if (m_logicalSize.isValid() && m_window) {
+        const double expectedAspect = double(m_logicalSize.width()) / m_logicalSize.height();
+        const double frameAspect = double(width) / height;
+        if (std::abs(frameAspect - expectedAspect) > 0.01 * expectedAspect) {
+            if (++m_mismatchFrames >= 3) {
+                if (m_framesSinceRefresh == 0) {
+                    qInfo() << "[video] 帧比例与窗口不符，重新 configure"
+                            << width << "x" << height << "aspect" << frameAspect
+                            << "expected" << expectedAspect;
+                    ani_embed_refresh_viewport();
+                    m_framesSinceRefresh = 30;
+                } else {
+                    --m_framesSinceRefresh;
+                }
+            }
+        } else {
+            m_mismatchFrames = 0;
+            m_framesSinceRefresh = 0;
+        }
+    }
 
     wl_buffer *buffer = nullptr;
     const bool shm = ani_embed_frame_is_shm(frame);

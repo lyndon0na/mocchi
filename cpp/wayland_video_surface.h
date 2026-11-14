@@ -99,6 +99,8 @@ private:
     bool m_active = false;
     bool m_hasFrame = false;
     QSize m_logicalSize;
+    int m_mismatchFrames = 0;
+    int m_framesSinceRefresh = 0;
     FrameCallback m_onFrame;
 
     wl_display *m_display = nullptr;

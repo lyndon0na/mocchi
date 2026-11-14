@@ -36,6 +36,8 @@ pub(crate) struct Session {
     pub(crate) proxy_stop: AtomicBool,
     pub(crate) viewport: Mutex<Option<Viewport>>,
     pub(crate) viewport_dirty: AtomicBool,
+    /// 下一次 configure 先发一个 1px 差值再发真实尺寸，模拟用户轻微拖动窗口。
+    pub(crate) viewport_nudge: AtomicBool,
     pub(crate) frame_slot: Arc<Mutex<Option<Frame>>>,
     pub(crate) frame_dirty: Arc<AtomicBool>,
     control: Mutex<Option<Sender<Control>>>,
@@ -70,6 +72,14 @@ pub(crate) struct Viewport {
     pub(crate) height: i32,
     pub(crate) scale: f64,
 }
+
+/// 界面最近一次报告的视口。
+///
+/// 「继续播放」会先启动 mpv 会话、随后 QML 才因为 `hasVideo` 变化把
+/// `MpvVideoItem` 置为 active；窗口尺寸没变时 item 不会触发 geometryChange，
+/// 新会话就永远收不到 viewport，mpv 便按视频原始尺寸出帧、被 presenter
+/// 整窗拉伸。这里记住最后一次视口，新会话直接继承。
+static LAST_VIEWPORT: Mutex<Option<Viewport>> = Mutex::new(None);
 
 /// 界面线程发给 mpv 事件线程的控制命令。
 pub(crate) enum Control {
@@ -228,11 +238,15 @@ fn sanitize_speed(speed: f64) -> f64 {
 
 impl Session {
     fn new(cancel: Arc<Cancel>) -> Self {
+        let viewport = *LAST_VIEWPORT
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         Self {
             cancel,
             proxy_stop: AtomicBool::new(false),
-            viewport: Mutex::new(None),
-            viewport_dirty: AtomicBool::new(false),
+            viewport: Mutex::new(viewport),
+            viewport_dirty: AtomicBool::new(viewport.is_some()),
+            viewport_nudge: AtomicBool::new(false),
             frame_slot: Arc::new(Mutex::new(None)),
             frame_dirty: Arc::new(AtomicBool::new(false)),
             control: Mutex::new(None),
@@ -589,9 +603,6 @@ pub fn is_active() -> bool {
 }
 
 pub fn set_viewport(width: i32, height: i32, scale: f64) {
-    let Some(session) = current() else {
-        return;
-    };
     if width <= 0 || height <= 0 || !scale.is_finite() || scale <= 0.0 {
         return;
     }
@@ -599,6 +610,12 @@ pub fn set_viewport(width: i32, height: i32, scale: f64) {
         width,
         height,
         scale,
+    };
+    *LAST_VIEWPORT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(viewport);
+    let Some(session) = current() else {
+        return;
     };
     if *session
         .viewport
@@ -613,6 +630,34 @@ pub fn set_viewport(width: i32, height: i32, scale: f64) {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(viewport);
     session.viewport_dirty.store(true, Ordering::Release);
+}
+
+/// 请求代理把当前视口重新 configure 给 mpv。
+///
+/// 起播时 mpv 偶尔会在处理首个 configure 前先按视频原始尺寸出帧，界面会
+/// 一直按整窗拉伸，直到用户手动改窗口。C++ presenter 发现帧比例持续和
+/// item 比例不符时调用这里，让 mpv 重新按当前视口配置。
+pub fn refresh_viewport() {
+    let Some(session) = current() else {
+        return;
+    };
+    let mut viewport = *session
+        .viewport
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if viewport.is_none() {
+        viewport = *LAST_VIEWPORT
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *session
+            .viewport
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = viewport;
+    }
+    if viewport.is_some() {
+        session.viewport_dirty.store(true, Ordering::Release);
+        session.viewport_nudge.store(true, Ordering::Release);
+    }
 }
 
 pub fn toggle_pause() {

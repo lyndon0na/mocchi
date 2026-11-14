@@ -92,6 +92,7 @@ uint32_t ani_embed_frame_plane_offset(const AniFrame *frame, int index);
 uint32_t ani_embed_frame_plane_stride(const AniFrame *frame, int index);
 
 void ani_embed_set_viewport(int width, int height, double scale);
+void ani_embed_refresh_viewport(void);
 
 // 把帧按比例放进 item，out = { x, y, width, height }；尺寸无效时返回 false。
 bool ani_embed_fit_rect(double item_width, double item_height, double frame_width,

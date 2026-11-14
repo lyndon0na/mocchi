@@ -58,8 +58,8 @@ Item {
     readonly property color dangerSurface: Qt.rgba(theme.danger.r,
                                                    theme.danger.g,
                                                    theme.danger.b, 0.12)
-    /// 视频底幕跟随窗口色压暗，避免在 QML 里写死黑色。
-    readonly property color videoBackdrop: Qt.darker(theme.surface, 20)
+    /// 视频底幕取正文色压到最暗，保持中性黑，避免界面色相把画面染色。
+    readonly property color videoBackdrop: Qt.darker(theme.textPrimary, 20)
     /// 视频底幕始终接近黑色，这里的文字取系统 palette 里与底幕反差最大的一侧。
     readonly property color videoText: theme.darkMode ? system.text : system.window
     readonly property color videoTextSecondary: Qt.rgba(theme.videoText.r,
@@ -68,6 +68,38 @@ Item {
     readonly property color videoTextMuted: Qt.rgba(theme.videoText.r,
                                                     theme.videoText.g,
                                                     theme.videoText.b, 0.62)
+
+    // —— 播放器浮层 ——
+    // 播放器控制层始终压在视频上，不能沿用窗口表面色，否则浅色主题会在
+    // 画面上出现亮色横带。这里从压暗后的视频底幕提亮出一层深色玻璃，
+    // 明度仍跟随系统主题，不写死黑色。
+    readonly property color chromeLift: theme.darkMode
+        ? Qt.lighter(theme.videoBackdrop, 3.2)
+        : Qt.lighter(theme.videoBackdrop, 12)
+    readonly property color chrome: Qt.rgba(theme.chromeLift.r, theme.chromeLift.g,
+                                            theme.chromeLift.b, 0.82)
+    readonly property color chromeText: theme.videoText
+    readonly property color chromeTextMuted: Qt.rgba(theme.chromeText.r, theme.chromeText.g,
+                                                     theme.chromeText.b, 0.62)
+    readonly property color chromeHairline: Qt.rgba(theme.chromeText.r, theme.chromeText.g,
+                                                    theme.chromeText.b, 0.16)
+    readonly property color chromeHover: Qt.rgba(theme.chromeText.r, theme.chromeText.g,
+                                                 theme.chromeText.b, 0.14)
+    readonly property color chromePressed: Qt.rgba(theme.chromeText.r, theme.chromeText.g,
+                                                   theme.chromeText.b, 0.24)
+    readonly property color chromeTrack: Qt.rgba(theme.chromeText.r, theme.chromeText.g,
+                                                 theme.chromeText.b, 0.22)
+    readonly property color chromeDanger: Qt.tint(theme.chromeText,
+                                                  Qt.rgba(0.92, 0.28, 0.24, 0.55))
+    readonly property color topScrim: Qt.rgba(theme.videoBackdrop.r, theme.videoBackdrop.g,
+                                              theme.videoBackdrop.b, 0.6)
+    readonly property color topScrimFade: Qt.rgba(theme.videoBackdrop.r, theme.videoBackdrop.g,
+                                                  theme.videoBackdrop.b, 0)
+    readonly property color bottomScrim: Qt.rgba(theme.videoBackdrop.r, theme.videoBackdrop.g,
+                                                 theme.videoBackdrop.b, 0.78)
+    readonly property color bottomScrimSoft: Qt.rgba(theme.videoBackdrop.r,
+                                                     theme.videoBackdrop.g,
+                                                     theme.videoBackdrop.b, 0.34)
 
     // —— 圆角与间距 ——
     readonly property int radiusControl: 5
