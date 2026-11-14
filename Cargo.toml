@@ -41,3 +41,7 @@ tempfile = "3"
 
 [build-dependencies]
 cxx-qt-build = "0.10"
+
+[workspace]
+members = ["ani-pikpak"]
+resolver = "2"

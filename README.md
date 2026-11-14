@@ -5,7 +5,8 @@
 Linux 原生番剧客户端：Bangumi 管理番剧，BT 与 PikPak 秒传提供片源。
 技术栈与 kichi 一致：Rust + cxx-qt/QML + 进程内 libmpv + Wayland 原生 subsurface。
 
-当前已完成播放器骨架（M0/M2）与 Bangumi 番剧管理（M1，只读），还没有 BT 和 PikPak 接入。
+当前已完成播放器骨架（M0/M2）、Bangumi 番剧管理（M1，只读）与 PikPak 底层
+crate（M3）。PikPak 还没有接到界面，BT 也尚未开始。
 
 ## 现在能做什么
 
@@ -16,6 +17,10 @@ Linux 原生番剧客户端：Bangumi 管理番剧，BT 与 PikPak 秒传提供�
 - Bangumi 番剧搜索、我的收藏 / 在看、详情与剧集列表
 - 公开搜索无需登录；登录后读取自己的收藏，token 只写入系统钥匙串
 - KDE Plasma Wayland 真机验证过；X11 未支持
+
+PikPak 底层库 `ani-pikpak` 已能完成「磁力解析 → 秒传 → 文件详情 → 播放直链」，
+但还没有设置页、账号持久化和界面入口。用法与边界见
+[`ani-pikpak/README.md`](ani-pikpak/README.md)。
 
 快捷键：`空格` 播放/暂停 · `←` `→` 快退/快进 10 秒 · `F` 全屏 · `Esc` 退出全屏 · `M` 静音
 
@@ -33,6 +38,12 @@ cargo build
 
 ```sh
 ./target/debug/ani-qt [视频路径] [外挂字幕路径]
+```
+
+只跑底层库的单测（不访问真实账号）：
+
+```sh
+cargo test -p ani-pikpak
 ```
 
 调试用环境变量：
@@ -91,14 +102,16 @@ install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/io.ani
 ## 路线
 
 - M0：可运行播放器骨架（已完成）
-- M1：Bangumi 番剧库 / 搜索 / 收藏 / 详情与剧集（本阶段，只读）
+- M1：Bangumi 番剧库 / 搜索 / 收藏 / 详情与剧集（只读）
 - M2：播放器体验完善（已完成，早期编号保留）
-- M3：`ani-pikpak` 独立 crate（auth / http / resource / media 秒传取链），单测不碰真实账号
+- M3：`ani-pikpak` 独立 crate（auth / http / resource / media 秒传取链，已完成；单测不碰真实账号）
 - M4：librqbit BT + 本地流 + 字幕匹配
 - M5：打包（.desktop、AppImage）、设置页
 
 ## 验证边界
 
 - `cargo test` 中的 Bangumi 测试只使用 mock / 录制响应，不使用真实账号或 token。
+- `cargo test -p ani-pikpak` 只使用 `httpmock`，不访问 PikPak；真实登录、秒传与
+  取链仍需本人账号手动验证。
 - QML 可以用 `QT_QPA_PLATFORM=offscreen` 加 `ANI_BANGUMI_DISABLE_AUTH=1` 做加载检查。
 - 真实 OAuth、我的收藏和 KDE Wayland 播放仍需本人账号与真机手动验证；mock 结果不算真机验收。
