@@ -13,6 +13,10 @@ const STORE_VERSION: u32 = 1;
 pub const DEFAULT_VOLUME: i32 = 80;
 pub const DEFAULT_SPEED: f64 = 1.0;
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlayerPrefs {
     pub volume: i32,
@@ -21,6 +25,10 @@ pub struct PlayerPrefs {
     /// 内置 Anime4K 档位；旧版 `player.json` 没有这一项时按关闭处理。
     #[serde(default)]
     pub anime4k: Anime4kMode,
+    #[serde(default = "default_true")]
+    pub auto_mark_watched: bool,
+    #[serde(default = "default_true")]
+    pub auto_play_next: bool,
 }
 
 impl Default for PlayerPrefs {
@@ -30,6 +38,8 @@ impl Default for PlayerPrefs {
             muted: false,
             speed: DEFAULT_SPEED,
             anime4k: Anime4kMode::Off,
+            auto_mark_watched: true,
+            auto_play_next: true,
         }
     }
 }
@@ -159,6 +169,8 @@ mod tests {
                 muted: true,
                 speed: 9.0,
                 anime4k: Anime4kMode::B,
+                auto_mark_watched: false,
+                auto_play_next: false,
             })
             .expect("save");
         let reloaded = PlayerPrefsStore::at(path);
@@ -166,12 +178,15 @@ mod tests {
         assert!(reloaded.prefs().muted);
         assert_eq!(reloaded.prefs().speed, 3.0);
         assert_eq!(reloaded.prefs().anime4k, Anime4kMode::B);
+        assert!(!reloaded.prefs().auto_mark_watched);
+        assert!(!reloaded.prefs().auto_play_next);
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn old_file_without_anime4k_loads_off() {
-        let dir = std::env::temp_dir().join(format!("ani-prefs-old-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("ani-prefs-old-anime4k-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("player.json");
@@ -194,6 +209,24 @@ mod tests {
         let path = dir.join("player.json");
         fs::write(&path, b"not json").expect("write");
         assert_eq!(PlayerPrefsStore::at(path).prefs(), &PlayerPrefs::default());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_prefs_enable_new_switches_by_default() {
+        let dir = std::env::temp_dir().join(format!("ani-prefs-old-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("player.json");
+        fs::write(
+            &path,
+            br#"{"version":1,"prefs":{"volume":50,"muted":false,"speed":1.0}}"#,
+        )
+        .expect("write");
+        let prefs = PlayerPrefsStore::at(path).prefs().clone();
+        assert_eq!(prefs.volume, 50);
+        assert!(prefs.auto_mark_watched);
+        assert!(prefs.auto_play_next);
         let _ = fs::remove_dir_all(&dir);
     }
 }

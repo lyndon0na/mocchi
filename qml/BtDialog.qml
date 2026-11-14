@@ -11,6 +11,7 @@ Dialog {
     property int contextSubjectId: 0
     property int contextEpisode: 0
     property int contextEpisodeType: 0
+    property int contextEpisodeId: 0
     property string contextSubjectTitle: ""
     property string contextEpisodeLabel: ""
     property string contextCover: ""
@@ -82,7 +83,8 @@ Dialog {
             backend.openMagnetWithContext(magnetField.text, contextTitle,
                                           contextSubjectId, contextEpisode,
                                           contextEpisodeType, contextSubjectTitle,
-                                          contextEpisodeLabel, contextCover)
+                                          contextEpisodeLabel, contextCover,
+                                          contextEpisodeId)
         else
             backend.openMagnet(magnetField.text)
         magnetField.clear()

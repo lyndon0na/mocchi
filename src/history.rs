@@ -17,8 +17,29 @@ const MAX_ITEMS: usize = 100;
 
 /// 少于这个秒数不创建续播记录，避免打开即退出的条目占满列表。
 pub const MIN_RESUME_SECONDS: u64 = 5;
-/// 距离片尾不足这个秒数时视为看完，不再自动跳到片尾。
-pub const END_MARGIN_SECONDS: u64 = 20;
+/// 观看进度达到 90% 视为完成；24 分钟正片大约落在片尾曲开头。
+pub const FINISH_RATIO_NUM: u64 = 9;
+pub const FINISH_RATIO_DEN: u64 = 10;
+/// 长片额外允许“最后 100 秒”算完成。
+pub const FINISH_TAIL_SECONDS: u64 = 100;
+/// 短片只按 90% 判断，避免“最后 100 秒”在几分钟的视频里过早触发。
+pub const SHORT_VIDEO_SECONDS: u64 = 10 * 60;
+
+/// 是否已经看完。用 90% 解决片尾曲：正片结束、ED 刚开始时就已经算看完；
+/// 短片没有 ED 可等，只认 90%，不会因为“最后 100 秒”在几分钟的视频里
+/// 提前标掉。
+pub fn is_finished(position: u64, duration: u64) -> bool {
+    if duration == 0 {
+        return false;
+    }
+    let position = position.min(duration);
+    let ratio_done =
+        position.saturating_mul(FINISH_RATIO_DEN) >= duration.saturating_mul(FINISH_RATIO_NUM);
+    if duration < SHORT_VIDEO_SECONDS {
+        return ratio_done;
+    }
+    ratio_done || position.saturating_add(FINISH_TAIL_SECONDS) >= duration
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -54,6 +75,8 @@ pub struct HistoryItem {
     pub subject_id: i32,
     pub episode: f64,
     pub episode_type: i32,
+    #[serde(default)]
+    pub episode_id: i32,
     pub title: String,
     pub subject_title: String,
     pub episode_label: String,
@@ -80,7 +103,7 @@ impl HistoryItem {
         !self.completed
             && self.duration > 0
             && self.position >= MIN_RESUME_SECONDS
-            && self.position.saturating_add(END_MARGIN_SECONDS) < self.duration
+            && !is_finished(self.position, self.duration)
     }
 
     pub fn resume_progress(&self) -> Option<PlaybackProgress> {
@@ -96,6 +119,7 @@ pub struct PlaybackMeta {
     pub subject_id: i32,
     pub episode: f64,
     pub episode_type: i32,
+    pub episode_id: i32,
     pub title: String,
     pub subject_title: String,
     pub episode_label: String,
@@ -232,6 +256,7 @@ impl HistoryStore {
             subject_id: meta.subject_id,
             episode: meta.episode,
             episode_type: meta.episode_type,
+            episode_id: meta.episode_id,
             title: meta.title.clone(),
             subject_title: meta.subject_title.clone(),
             episode_label: meta.episode_label.clone(),
@@ -253,6 +278,7 @@ impl HistoryStore {
                 && current.source == item.source
                 && current.source_kind == item.source_kind
                 && current.title == item.title
+                && current.episode_id == item.episode_id
         });
         if unchanged {
             return false;
@@ -449,6 +475,7 @@ mod tests {
         first.subject_id = 42;
         first.episode = 3.0;
         first.episode_type = 0;
+        first.episode_id = 9003;
         assert!(store.record(&first, 30, 120, false));
         assert!(!store.record(&first, 30, 120, false));
         assert!(store.record(&first, 45, 120, false));
@@ -459,6 +486,7 @@ mod tests {
         let reloaded = HistoryStore::at(&path);
         assert_eq!(reloaded.items().len(), 1);
         assert_eq!(reloaded.items()[0].position, 45);
+        assert_eq!(reloaded.items()[0].episode_id, 9003);
         assert_eq!(
             reloaded.resume_for(&episode_key(42, 0, 3.0)),
             Some(PlaybackProgress {
@@ -481,6 +509,23 @@ mod tests {
         assert_eq!(store.active_items().len(), 1);
         assert!(store.record(&item, 110, 120, false));
         assert!(store.active_items().is_empty());
+    }
+
+    #[test]
+    fn finish_threshold_handles_ed_and_short_videos() {
+        // 24 分钟正片：90% 是 21:36，正好在常见 ED 开头。
+        assert!(!is_finished(1295, 1440));
+        assert!(is_finished(1296, 1440));
+
+        // 12 分钟：最后 100 秒也会触发 (10:20)。
+        assert!(!is_finished(619, 720));
+        assert!(is_finished(620, 720));
+
+        // 5 分钟短片只按 90% 判断，不会在 3:20 提前标掉。
+        assert!(!is_finished(200, 300));
+        assert!(is_finished(270, 300));
+
+        assert!(!is_finished(0, 0));
     }
 
     #[test]

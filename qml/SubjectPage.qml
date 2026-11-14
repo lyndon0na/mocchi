@@ -31,6 +31,7 @@ Item {
     property string episodeSearchMessage: ""
     signal back()
     signal playRequested()
+    signal nextEpisodeReady(var item)
 
     readonly property var tabs: [
         { label: "本篇", value: 0 },
@@ -194,18 +195,17 @@ Item {
         bangumi.setSubjectComment(text)
     }
 
-    function openEpisode(item) {
-        if (!item)
-            return
-        var number = item.ep > 0 ? Math.round(item.ep) : Math.round(item.sort || 0)
-        episodeDialog.subjectId = subjectId
-        episodeDialog.subjectTitle = subject ? subject.title : ""
-        episodeDialog.subjectCover = subject ? subject.cover : ""
-        episodeDialog.episodeNumber = number
-        episodeDialog.episodeType = item.ep_type
-        episodeDialog.episodeLabel = item.type_label === "本篇"
+    function episodeNumber(item) {
+        return item.ep > 0 ? Math.round(item.ep) : Math.round(item.sort || 0)
+    }
+
+    function episodeLabel(item) {
+        return item.type_label === "本篇"
             ? "第 " + item.number + " 集"
             : item.type_label + " " + item.number
+    }
+
+    function subjectTitles() {
         var titles = []
         if (subject) {
             if (subject.title)
@@ -215,21 +215,36 @@ Item {
             if (subject.name_cn && titles.indexOf(subject.name_cn) < 0)
                 titles.push(subject.name_cn)
         }
-        episodeDialog.titles = titles
+        return titles
+    }
+
+    function openEpisode(item) {
+        if (!item)
+            return
+        var number = episodeNumber(item)
+        episodeDialog.subjectId = subjectId
+        episodeDialog.subjectTitle = subject ? subject.title : ""
+        episodeDialog.subjectCover = subject ? subject.cover : ""
+        episodeDialog.episodeNumber = number
+        episodeDialog.episodeType = item.ep_type
+        episodeDialog.episodeId = item.id
+        episodeDialog.episodeLabel = episodeLabel(item)
+        episodeDialog.titles = subjectTitles()
         if (item.ep_type !== 0) {
             episodeDialog.searchOnOpen = true
             episodeDialog.open()
             return
         }
-        startAutoPlay(number, episodeDialog.episodeLabel, titles)
+        startAutoPlay(number, episodeDialog.episodeLabel, episodeDialog.titles, item.id)
     }
 
-    function startAutoPlay(number, label, titles) {
+    function startAutoPlay(number, label, titles, episodeId) {
         var title = subject ? subject.title : ""
         var playTitle = title.length > 0 ? title + " · " + label : label
         episodeRequest = {
             subjectId: subjectId,
             episode: number,
+            episodeId: episodeId === undefined ? 0 : episodeId,
             subjectTitle: title,
             episodeLabel: label,
             cover: subject ? subject.cover : "",
@@ -271,7 +286,7 @@ Item {
         episodeSearchMessage = ""
         backend.playBest(source.releasesJson, request.playTitle, request.subjectId,
                          request.episode, 0, request.subjectTitle,
-                         request.episodeLabel, request.cover)
+                         request.episodeLabel, request.cover, request.episodeId)
     }
 
     function retryEpisodePlay() {
@@ -303,10 +318,60 @@ Item {
         episodeDialog.subjectCover = episodeRequest.cover
         episodeDialog.episodeNumber = episodeRequest.episode
         episodeDialog.episodeType = 0
+        episodeDialog.episodeId = episodeRequest.episodeId || 0
         episodeDialog.episodeLabel = episodeRequest.episodeLabel
         episodeDialog.titles = episodeRequest.titles
         episodeDialog.searchOnOpen = false
         episodeDialog.open()
+    }
+
+    function markPlaybackWatched(targetSubjectId, episodeId) {
+        if (!backend.autoMarkWatched || targetSubjectId <= 0 || episodeId <= 0)
+            return
+        if (targetSubjectId === page.subjectId && page.episodeStates[episodeId] === 2)
+            return
+        bangumi.markEpisodeWatched(targetSubjectId, episodeId)
+    }
+
+    function nextEpisodeFor(targetSubjectId, episode, episodeType) {
+        if (targetSubjectId !== page.subjectId || episodeType !== 0)
+            return null
+        var main = episodes.filter(function (item) {
+            return item.ep_type === 0 && (item.ep > 0 || item.sort > 0)
+        })
+        main.sort(function (left, right) {
+            var leftSort = left.sort > 0 ? left.sort : left.ep
+            var rightSort = right.sort > 0 ? right.sort : right.ep
+            return leftSort - rightSort
+        })
+        var index = -1
+        for (var i = 0; i < main.length; i++) {
+            if (Math.abs(episodeNumber(main[i]) - episode) < 0.01) {
+                index = i
+                break
+            }
+        }
+        if (index < 0 || index + 1 >= main.length)
+            return null
+        var next = main[index + 1]
+        if (next.airdate && next.airdate > Qt.formatDate(new Date(), "yyyy-MM-dd"))
+            return null
+        return next
+    }
+
+    function handlePlaybackEnded(targetSubjectId, episode, episodeType) {
+        if (!backend.autoPlayNext)
+            return
+        var next = nextEpisodeFor(targetSubjectId, episode, episodeType)
+        if (!next)
+            return
+        nextEpisodeReady({ item: next, label: episodeLabel(next) })
+    }
+
+    function playNextEpisode(item) {
+        if (!item)
+            return
+        startAutoPlay(episodeNumber(item), episodeLabel(item), subjectTitles(), item.id)
     }
 
     onSubjectIdChanged: load()

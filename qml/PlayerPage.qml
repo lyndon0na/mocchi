@@ -16,11 +16,14 @@ Item {
     signal toggleFullscreen()
     signal retrySearchRequested()
     signal chooseSourceRequested()
+    signal nextPlayRequested(var item)
 
     property string currentVideo: ""
     property bool chromeVisible: true
     property string lastSourcesJson: ""
     property var sources: []
+    property var pendingNext: null
+    property int pendingNextSeconds: 5
     property bool episodeSearchBusy: false
     property bool episodeSearchFailed: false
     property string episodeSearchMessage: ""
@@ -38,9 +41,34 @@ Item {
         }
     }
 
+    function scheduleNext(next) {
+        if (!next || !next.item)
+            return
+        pendingNext = next
+        pendingNextSeconds = 5
+        nextTimer.restart()
+    }
+
+    function cancelNext() {
+        nextTimer.stop()
+        pendingNext = null
+        pendingNextSeconds = 5
+    }
+
+    function playNextNow() {
+        var next = pendingNext
+        cancelNext()
+        if (next && next.item)
+            nextPlayRequested(next.item)
+    }
+
     Connections {
         target: page.backend
-        function onChanged() { page.refreshSources() }
+        function onChanged() {
+            page.refreshSources()
+            if (!page.backend.ended)
+                page.cancelNext()
+        }
     }
 
     Component.onCompleted: refreshSources()
@@ -399,6 +427,7 @@ Item {
             visible: !page.backend.hasVideo && !page.backend.btActive
                      && !page.backend.resolving
                      && !page.episodeSearchBusy && !page.episodeSearchFailed
+                     && page.pendingNext === null
 
             Column {
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -489,7 +518,7 @@ Item {
         Column {
             anchors.centerIn: parent
             spacing: 10
-            visible: page.episodeSearchBusy && !page.backend.hasVideo
+            visible: page.episodeSearchBusy
 
             ChromeSpinner {
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -508,7 +537,7 @@ Item {
             anchors.centerIn: parent
             width: Math.min(parent.width - 48, 440)
             spacing: 10
-            visible: page.episodeSearchFailed && !page.backend.hasVideo
+            visible: page.episodeSearchFailed
                      && !page.backend.resolving && !page.backend.btActive
 
             Label {
@@ -621,10 +650,24 @@ Item {
         }
     }
 
+    Timer {
+        id: nextTimer
+        interval: 1000
+        repeat: true
+        onTriggered: {
+            if (page.pendingNextSeconds > 1) {
+                page.pendingNextSeconds -= 1
+            } else {
+                page.playNextNow()
+            }
+        }
+    }
+
     onActiveChanged: {
         if (active) {
             page.showChrome()
         } else {
+            page.cancelNext()
             page.chromeVisible = true
             hideTimer.stop()
         }
@@ -909,6 +952,64 @@ Item {
             ChromeToolButton {
                 icon.name: page.isFullscreen ? "view-restore" : "view-fullscreen"
                 onClicked: page.toggleFullscreen()
+            }
+        }
+    }
+
+    Rectangle {
+        id: nextOverlay
+        visible: page.pendingNext !== null
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 88
+        width: Math.min(parent.width - 32, 460)
+        implicitHeight: nextRow.implicitHeight + 20
+        radius: page.theme.radiusSurface
+        color: page.theme.surfaceRaised
+        border.width: 1
+        border.color: page.theme.hairline
+        z: 10
+
+        MouseArea {
+            anchors.fill: parent
+        }
+
+        RowLayout {
+            id: nextRow
+            anchors.fill: parent
+            anchors.margins: 10
+            spacing: page.theme.gapSm
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 2
+
+                Label {
+                    Layout.fillWidth: true
+                    text: page.pendingNext ? "即将播放 " + page.pendingNext.label : ""
+                    color: page.theme.textPrimary
+                    font.pixelSize: page.theme.fontBody
+                    font.bold: true
+                    elide: Text.ElideRight
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: page.pendingNextSeconds + " 秒后开始"
+                    color: page.theme.textMuted
+                    font.pixelSize: page.theme.fontMeta
+                }
+            }
+
+            PlayerActionButton {
+                text: "立即播放"
+                primary: true
+                onClicked: page.playNextNow()
+            }
+
+            PlayerActionButton {
+                text: "取消"
+                onClicked: page.cancelNext()
             }
         }
     }

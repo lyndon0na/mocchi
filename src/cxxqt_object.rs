@@ -9,7 +9,7 @@ use cxx_qt_lib::QString;
 
 use ani_bt::{local_cache, Config as BtConfig, Event as BtEvent, Session as BtSession};
 
-use crate::history::{HistoryStore, PlaybackMeta, SourceKind, END_MARGIN_SECONDS};
+use crate::history::{is_finished, HistoryStore, PlaybackMeta, SourceKind};
 use crate::pikpak::worker::{self, Command as PikPakCommand, PlaybackEvent};
 use crate::player::embed;
 use crate::player::subtitles::{SubtitleAssets, SubtitleSlot};
@@ -53,6 +53,8 @@ pub mod qobject {
         #[qproperty(bool, muted, READ, NOTIFY = changed)]
         #[qproperty(f64, speed, READ, NOTIFY = changed)]
         #[qproperty(i32, anime4k, READ, NOTIFY = changed)]
+        #[qproperty(bool, auto_mark_watched, cxx_name = "autoMarkWatched", READ, NOTIFY = changed)]
+        #[qproperty(bool, auto_play_next, cxx_name = "autoPlayNext", READ, NOTIFY = changed)]
         #[qproperty(bool, ended, READ, NOTIFY = changed)]
         #[qproperty(bool, bt_active, cxx_name = "btActive", READ, NOTIFY = changed)]
         #[qproperty(f64, bt_progress, cxx_name = "btProgress", READ, NOTIFY = changed)]
@@ -72,6 +74,23 @@ pub mod qobject {
         #[qsignal]
         fn changed(self: Pin<&mut Self>);
 
+        /// 播放进度达到“看完”阈值；QML 只负责把这一集标成已看。
+        /// 注意：qsignal 不会自动转 camelCase，必须写 cxx_name，否则 QML 的 onXxx 接不到。
+        #[qsignal]
+        #[cxx_name = "watchedThresholdReached"]
+        fn watched_threshold_reached(self: Pin<&mut Self>, subject_id: i32, episode_id: i32);
+
+        /// 自然播放到片尾；QML 用来连播下一集。
+        #[qsignal]
+        #[cxx_name = "playbackEnded"]
+        fn playback_ended(
+            self: Pin<&mut Self>,
+            subject_id: i32,
+            episode_id: i32,
+            episode: f64,
+            episode_type: i32,
+        );
+
         #[qinvokable]
         #[cxx_name = "openFile"]
         fn open_file(self: Pin<&mut Self>, path: QString, subtitle_path: QString);
@@ -89,6 +108,7 @@ pub mod qobject {
             subject_title: QString,
             episode_label: QString,
             cover: QString,
+            episode_id: i32,
         );
 
         #[qinvokable]
@@ -111,6 +131,7 @@ pub mod qobject {
             subject_title: QString,
             episode_label: QString,
             cover: QString,
+            episode_id: i32,
         );
 
         #[qinvokable]
@@ -125,6 +146,7 @@ pub mod qobject {
             subject_title: QString,
             episode_label: QString,
             cover: QString,
+            episode_id: i32,
         );
 
         #[qinvokable]
@@ -141,6 +163,7 @@ pub mod qobject {
             subject_title: QString,
             episode_label: QString,
             cover: QString,
+            episode_id: i32,
         );
 
         #[qinvokable]
@@ -155,6 +178,7 @@ pub mod qobject {
             subject_title: QString,
             episode_label: QString,
             cover: QString,
+            episode_id: i32,
         );
 
         #[qinvokable]
@@ -198,6 +222,14 @@ pub mod qobject {
         fn set_anime4k(self: Pin<&mut Self>, mode: i32);
 
         #[qinvokable]
+        #[cxx_name = "setAutoMarkWatched"]
+        fn set_auto_mark_watched(self: Pin<&mut Self>, enabled: bool);
+
+        #[qinvokable]
+        #[cxx_name = "setAutoPlayNext"]
+        fn set_auto_play_next(self: Pin<&mut Self>, enabled: bool);
+
+        #[qinvokable]
         #[cxx_name = "stop"]
         fn stop(self: Pin<&mut Self>);
 
@@ -234,6 +266,8 @@ pub struct PlayerRust {
     muted: bool,
     speed: f64,
     anime4k: i32,
+    auto_mark_watched: bool,
+    auto_play_next: bool,
     ended: bool,
     bt_active: bool,
     bt_progress: f64,
@@ -265,6 +299,10 @@ pub struct PlayerRust {
     prefs_dirty: bool,
     prefs_saved_at: Instant,
     current: Option<PlaybackContext>,
+    /// 已经通知过“看完”的剧集 key，避免同一集重复请求。
+    watched_key: String,
+    /// 已经通知过“自然播完”的剧集 key。
+    ended_key: String,
     events: Arc<Mutex<Vec<(u64, StartEvent)>>>,
     embed_generation: u64,
     initial_path: String,
@@ -291,6 +329,8 @@ impl Default for PlayerRust {
             muted: saved.muted,
             speed: saved.speed,
             anime4k: saved.anime4k.index(),
+            auto_mark_watched: saved.auto_mark_watched,
+            auto_play_next: saved.auto_play_next,
             ended: false,
             bt_active: false,
             bt_progress: 0.0,
@@ -322,6 +362,8 @@ impl Default for PlayerRust {
             prefs_dirty: false,
             prefs_saved_at: Instant::now(),
             current: None,
+            watched_key: String::new(),
+            ended_key: String::new(),
             events: Arc::new(Mutex::new(Vec::new())),
             embed_generation: 0,
             initial_path: std::env::args().nth(1).unwrap_or_default(),
@@ -342,6 +384,7 @@ impl PlaybackContext {
         subject_id: i32,
         episode: f64,
         episode_type: i32,
+        episode_id: i32,
         subject_title: String,
         episode_label: String,
         cover: String,
@@ -355,6 +398,7 @@ impl PlaybackContext {
                 0.0
             },
             episode_type,
+            episode_id,
             title,
             subject_title,
             episode_label,
@@ -372,6 +416,7 @@ impl PlaybackContext {
                 subject_id: item.subject_id,
                 episode: item.episode,
                 episode_type: item.episode_type,
+                episode_id: item.episode_id,
                 title: item.title.clone(),
                 subject_title: item.subject_title.clone(),
                 episode_label: item.episode_label.clone(),
@@ -506,6 +551,8 @@ impl PlayerRust {
             muted: self.muted,
             speed: self.speed,
             anime4k: embed::Anime4kMode::from_index(self.anime4k),
+            auto_mark_watched: self.auto_mark_watched,
+            auto_play_next: self.auto_play_next,
         };
         if let Err(error) = self.prefs.save(prefs) {
             eprintln!("[ani-qt] 写入播放器设置失败：{error}");
@@ -525,18 +572,21 @@ impl PlayerRust {
         true
     }
 
-    fn flush_progress(&mut self, completed: bool) -> bool {
+    /// 记录当前进度；达到完成条件时返回对应剧集，供调用方在借用结束后通知 QML。
+    fn flush_progress(&mut self, completed: bool) -> Option<PlaybackMeta> {
         if !self.has_video {
-            return false;
+            return None;
         }
         let duration = self.duration.max(0.0).floor() as u64;
         if duration == 0 {
-            return false;
+            return None;
         }
         let last_second = duration.saturating_sub(1);
         let position = (self.position.max(0.0).floor() as u64).min(last_second);
-        let near_end = position.saturating_add(END_MARGIN_SECONDS) >= duration;
-        self.record_progress(position, duration, completed || near_end)
+        let finished = completed || is_finished(position, duration);
+        let meta = self.current.as_ref().map(|context| context.meta.clone())?;
+        self.record_progress(position, duration, finished);
+        finished.then_some(meta)
     }
 
     fn cancel_pikpak(&mut self) {
@@ -583,6 +633,56 @@ impl qobject::Player {
         self.as_mut().changed();
     }
 
+    fn notify_watched(mut self: Pin<&mut Self>, meta: &PlaybackMeta) {
+        if meta.subject_id <= 0 || meta.episode_id <= 0 {
+            return;
+        }
+        let key = meta.key();
+        {
+            let mut rust = self.as_mut().rust_mut();
+            if !rust.auto_mark_watched {
+                return;
+            }
+            if rust.watched_key == key {
+                return;
+            }
+            rust.watched_key = key;
+        }
+        eprintln!(
+            "[ani-qt] 自动标记已看：subject={} episode={}",
+            meta.subject_id, meta.episode_id
+        );
+        self.as_mut()
+            .watched_threshold_reached(meta.subject_id, meta.episode_id);
+    }
+
+    fn notify_ended(mut self: Pin<&mut Self>, meta: &PlaybackMeta) {
+        if meta.subject_id <= 0 || meta.episode_id <= 0 || meta.episode_type != 0 {
+            return;
+        }
+        let key = meta.key();
+        {
+            let mut rust = self.as_mut().rust_mut();
+            if !rust.auto_play_next {
+                return;
+            }
+            if rust.ended_key == key {
+                return;
+            }
+            rust.ended_key = key;
+        }
+        eprintln!(
+            "[ani-qt] 播放结束，准备下一集：subject={} ep={}",
+            meta.subject_id, meta.episode
+        );
+        self.as_mut().playback_ended(
+            meta.subject_id,
+            meta.episode_id,
+            meta.episode,
+            meta.episode_type,
+        );
+    }
+
     fn stop_bt(mut self: Pin<&mut Self>) {
         let mut rust = self.as_mut().rust_mut();
         if let Some(session) = rust.bt.take() {
@@ -621,6 +721,7 @@ impl qobject::Player {
         subject_title: QString,
         episode_label: QString,
         cover: QString,
+        episode_id: i32,
     ) {
         let path = path.to_string();
         let subtitle = subtitle_path.to_string();
@@ -630,6 +731,7 @@ impl qobject::Player {
             subject_id,
             episode,
             episode_type,
+            episode_id,
             subject_title.to_string(),
             episode_label.to_string(),
             cover.to_string(),
@@ -657,6 +759,7 @@ impl qobject::Player {
                 file_name.clone(),
                 0,
                 0.0,
+                0,
                 0,
                 String::new(),
                 String::new(),
@@ -765,6 +868,7 @@ impl qobject::Player {
                 QString::default(),
                 QString::default(),
                 QString::default(),
+                0,
             );
             return;
         }
@@ -783,6 +887,7 @@ impl qobject::Player {
             "磁力播放".to_owned(),
             0,
             0.0,
+            0,
             0,
             String::new(),
             String::new(),
@@ -804,6 +909,7 @@ impl qobject::Player {
         subject_title: QString,
         episode_label: QString,
         cover: QString,
+        episode_id: i32,
     ) {
         self.as_mut().rust_mut().clear_auto();
         let source = magnet.to_string();
@@ -813,6 +919,7 @@ impl qobject::Player {
             subject_id,
             episode,
             episode_type,
+            episode_id,
             subject_title.to_string(),
             episode_label.to_string(),
             cover.to_string(),
@@ -835,6 +942,7 @@ impl qobject::Player {
         subject_title: QString,
         episode_label: QString,
         cover: QString,
+        episode_id: i32,
     ) {
         self.as_mut().rust_mut().clear_auto();
         let torrent = torrent_url.to_string();
@@ -845,6 +953,7 @@ impl qobject::Player {
             subject_id,
             episode,
             episode_type,
+            episode_id,
             subject_title.to_string(),
             episode_label.to_string(),
             cover.to_string(),
@@ -872,6 +981,7 @@ impl qobject::Player {
         subject_title: QString,
         episode_label: QString,
         cover: QString,
+        episode_id: i32,
     ) {
         let candidates = source_plan::plan(&releases_json.to_string(), AUTO_PLAN_LIMIT);
         if candidates.is_empty() {
@@ -890,6 +1000,7 @@ impl qobject::Player {
             subject_id,
             episode,
             episode_type,
+            episode_id,
             subject_title.to_string(),
             episode_label.to_string(),
             cover.to_string(),
@@ -1159,6 +1270,7 @@ impl qobject::Player {
         subject_title: QString,
         episode_label: QString,
         cover: QString,
+        episode_id: i32,
     ) {
         self.as_mut().rust_mut().clear_auto();
         let source = url.to_string();
@@ -1168,6 +1280,7 @@ impl qobject::Player {
             subject_id,
             episode,
             episode_type,
+            episode_id,
             subject_title.to_string(),
             episode_label.to_string(),
             cover.to_string(),
@@ -1466,17 +1579,42 @@ impl qobject::Player {
         self.as_mut().notify();
     }
 
-    pub fn stop(mut self: Pin<&mut Self>) {
+    pub fn set_auto_mark_watched(mut self: Pin<&mut Self>, enabled: bool) {
         {
             let mut rust = self.as_mut().rust_mut();
+            if rust.auto_mark_watched == enabled {
+                return;
+            }
+            rust.auto_mark_watched = enabled;
+            rust.save_prefs();
+        }
+        self.as_mut().notify();
+    }
+
+    pub fn set_auto_play_next(mut self: Pin<&mut Self>, enabled: bool) {
+        {
+            let mut rust = self.as_mut().rust_mut();
+            if rust.auto_play_next == enabled {
+                return;
+            }
+            rust.auto_play_next = enabled;
+            rust.save_prefs();
+        }
+        self.as_mut().notify();
+    }
+
+    pub fn stop(mut self: Pin<&mut Self>) {
+        let finished = {
+            let mut rust = self.as_mut().rust_mut();
             let ended = rust.ended;
-            rust.flush_progress(ended);
+            let finished = rust.flush_progress(ended);
             rust.current = None;
             rust.cancel_pikpak();
             rust.clear_auto();
             rust.playback_source.clear();
             rust.file_name = QString::default();
-        }
+            finished
+        };
         embed::stop();
         self.as_mut().stop_bt();
         {
@@ -1487,6 +1625,9 @@ impl qobject::Player {
             rust.has_video = false;
             rust.ended = false;
             rust.status = QString::from("已停止");
+        }
+        if let Some(meta) = finished {
+            self.as_mut().notify_watched(&meta);
         }
         self.as_mut().notify();
     }
@@ -1616,6 +1757,8 @@ impl qobject::Player {
         let mut fallback: Option<(String, PlaybackContext, Option<String>)> = None;
         let mut auto_advance: Option<String> = None;
         let mut auto_start: Option<usize> = None;
+        let mut watched_events: Vec<PlaybackMeta> = Vec::new();
+        let mut ended_events: Vec<PlaybackMeta> = Vec::new();
         let mut rust = self.as_mut().rust_mut();
         for event in bt_events {
             match event {
@@ -2089,11 +2232,22 @@ impl qobject::Player {
                     changed = true;
                 }
                 StartEvent::Stopped { progress, end } => {
+                    let meta = rust.current.as_ref().map(|context| context.meta.clone());
+                    let mut finished = false;
                     if let Some(progress) = progress {
-                        let completed = end == EndReason::Eof
-                            || progress.seconds.saturating_add(END_MARGIN_SECONDS)
-                                >= progress.duration;
-                        rust.record_progress(progress.seconds, progress.duration, completed);
+                        finished = end == EndReason::Eof
+                            || is_finished(progress.seconds, progress.duration);
+                        rust.record_progress(progress.seconds, progress.duration, finished);
+                    }
+                    if finished {
+                        if let Some(meta) = meta.clone() {
+                            watched_events.push(meta);
+                        }
+                    }
+                    if end == EndReason::Eof {
+                        if let Some(meta) = meta {
+                            ended_events.push(meta);
+                        }
                     }
                     if let Some(session) = rust.bt.take() {
                         session.stop();
@@ -2106,13 +2260,22 @@ impl qobject::Player {
                     rust.bt_picker_json = QString::default();
                     rust.bt_picker_hint = 0.0;
                     rust.bt_picker_visible = false;
+                    rust.ended = end == EndReason::Eof;
                     rust.current = None;
                     rust.status = QString::from("已停止");
                     changed = true;
                 }
                 StartEvent::Progress { progress } => {
-                    if rust.record_progress(progress.seconds, progress.duration, false) {
+                    let completed = is_finished(progress.seconds, progress.duration);
+                    if rust.record_progress(progress.seconds, progress.duration, completed) {
                         changed = true;
+                    }
+                    if completed {
+                        if let Some(meta) =
+                            rust.current.as_ref().map(|context| context.meta.clone())
+                        {
+                            watched_events.push(meta);
+                        }
                     }
                 }
                 StartEvent::Cancelled => {}
@@ -2255,11 +2418,21 @@ impl qobject::Player {
                 };
                 if ended {
                     rust.paused = true;
+                    if let Some(meta) = rust.current.as_ref().map(|context| context.meta.clone()) {
+                        watched_events.push(meta.clone());
+                        ended_events.push(meta);
+                    }
                 }
                 changed = true;
             }
         }
         drop(rust);
+        for meta in watched_events {
+            self.as_mut().notify_watched(&meta);
+        }
+        for meta in ended_events {
+            self.as_mut().notify_ended(&meta);
+        }
         let had_fallback = fallback.is_some();
         if let Some((source, context, note)) = fallback {
             self.as_mut()

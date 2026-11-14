@@ -130,8 +130,8 @@ impl BangumiClient {
             "{}/v0/search/subjects?limit={}&offset={}",
             self.api_base, limit, offset
         );
-        let result = self.request(self.agent.post(&url), token).send_json(&body);
-        decode(result)
+        let result = self.send_json(self.agent.post(&url), token, &body);
+        decode_api(result)
     }
 
     pub fn subject(&self, id: i32, token: Option<&str>) -> Result<SubjectDetail, ApiError> {
@@ -234,7 +234,7 @@ impl BangumiClient {
             episode_id: episode_ids,
             state,
         };
-        expect_empty(self.request(self.agent.patch(&url), token).send_json(&body))
+        expect_empty_api(self.send_json(self.agent.patch(&url), token, &body))
     }
 
     pub fn update_collection(
@@ -261,7 +261,7 @@ impl BangumiClient {
             rate,
             comment: comment.map(str::to_owned),
         };
-        expect_empty(self.request(self.agent.post(&url), token).send_json(&body))
+        expect_empty_api(self.send_json(self.agent.post(&url), token, &body))
     }
 
     pub fn me(&self, token: &str) -> Result<User, ApiError> {
@@ -338,6 +338,27 @@ impl BangumiClient {
         }
         request
     }
+
+    /// Bangumi 的写接口只认严格等于 `application/json` 的 Content-Type，
+    /// 带 charset 的会直接 415，所以这里自己序列化并显式设置请求头。
+    fn send_json<T: Serialize>(
+        &self,
+        request: ureq::RequestBuilder<ureq::typestate::WithBody>,
+        token: Option<&str>,
+        body: &T,
+    ) -> Result<ureq::http::Response<ureq::Body>, ApiError> {
+        let text = serde_json::to_string(body)
+            .map_err(|error| ApiError::new(0, format!("请求体序列化失败：{error}")))?;
+        self.request(request, token)
+            .header("Content-Type", "application/json")
+            .send(text.as_str())
+            .map_err(|error| {
+                ApiError::new(
+                    0,
+                    format!("网络请求失败：{}", network_error_message(&error)),
+                )
+            })
+    }
 }
 
 impl Default for BangumiClient {
@@ -396,6 +417,24 @@ fn decode<T: DeserializeOwned>(
         .body_mut()
         .read_json::<T>()
         .map_err(|error| ApiError::new(status, format!("响应解析失败：{error}")))
+}
+
+fn decode_api<T: DeserializeOwned>(
+    result: Result<ureq::http::Response<ureq::Body>, ApiError>,
+) -> Result<T, ApiError> {
+    match result {
+        Ok(response) => decode(Ok(response)),
+        Err(error) => Err(error),
+    }
+}
+
+fn expect_empty_api(
+    result: Result<ureq::http::Response<ureq::Body>, ApiError>,
+) -> Result<(), ApiError> {
+    match result {
+        Ok(response) => expect_empty(Ok(response)),
+        Err(error) => Err(error),
+    }
 }
 
 fn expect_empty(
@@ -611,6 +650,7 @@ mod tests {
             when.method(PATCH)
                 .path("/v0/users/-/collections/42/episodes")
                 .header("authorization", "Bearer token")
+                .header("content-type", "application/json")
                 .json_body(serde_json::json!({
                     "episode_id": [101],
                     "type": 2

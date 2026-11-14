@@ -17,6 +17,7 @@ Dialog {
     property int episodeNumber: 0
     property string episodeLabel: ""
     property int episodeType: 0
+    property int episodeId: 0
     property var titles: []
     property var releases: []
     property bool searchOnOpen: true
@@ -297,7 +298,7 @@ Dialog {
                     dialog.localPath(selectedFile), "",
                     dialog.playTitle, dialog.subjectId, dialog.episodeNumber,
                     dialog.episodeType, dialog.subjectTitle,
-                    dialog.episodeLabel, dialog.subjectCover)
+                    dialog.episodeLabel, dialog.subjectCover, dialog.episodeId)
                 dialog.close()
                 dialog.playRequested()
             }
@@ -312,6 +313,7 @@ Dialog {
         contextSubjectId: dialog.subjectId
         contextEpisode: dialog.episodeNumber
         contextEpisodeType: dialog.episodeType
+        contextEpisodeId: dialog.episodeId
         contextSubjectTitle: dialog.subjectTitle
         contextEpisodeLabel: dialog.episodeLabel
         contextCover: dialog.subjectCover
@@ -356,7 +358,8 @@ Dialog {
         var preferPikPak = release.subtitle !== "EXTERNAL"
         backend.openRelease(release.infohash || "", release.torrent_url || "",
                             preferPikPak, playTitle, subjectId, episodeNumber,
-                            episodeType, subjectTitle, episodeLabel, subjectCover)
+                            episodeType, subjectTitle, episodeLabel, subjectCover,
+                            episodeId)
         close()
         playRequested()
     }
@@ -366,7 +369,7 @@ Dialog {
             return
         backend.playBest(JSON.stringify(releases), playTitle, subjectId,
                          episodeNumber, episodeType, subjectTitle,
-                         episodeLabel, subjectCover)
+                         episodeLabel, subjectCover, episodeId)
         close()
         playRequested()
     }

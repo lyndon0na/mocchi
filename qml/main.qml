@@ -101,6 +101,7 @@ ApplicationWindow {
 
     onRouteChanged: {
         if (route !== 3) {
+            playerPage.cancelNext()
             subjectPage.cancelAutoPlay()
             if (backend.hasVideo) {
                 if (root.visibility === Window.FullScreen)
@@ -174,6 +175,7 @@ ApplicationWindow {
                     backend: backend
                     onBack: root.backFromDetail()
                     onPlayRequested: root.enterPlayer()
+                    onNextEpisodeReady: function (item) { playerPage.scheduleNext(item) }
                 }
 
                 SettingsPage {
@@ -191,6 +193,7 @@ ApplicationWindow {
     }
 
     PlayerPage {
+        id: playerPage
         anchors.fill: parent
         visible: root.playerMode
         active: root.playerMode
@@ -204,6 +207,7 @@ ApplicationWindow {
         onToggleFullscreen: root.toggleFullscreen()
         onRetrySearchRequested: subjectPage.retryEpisodePlay()
         onChooseSourceRequested: subjectPage.openEpisodeSourceDialog()
+        onNextPlayRequested: function (item) { subjectPage.playNextEpisode(item) }
     }
 
     LoginDialog {
@@ -224,6 +228,18 @@ ApplicationWindow {
             if ((pikpak.captchaUrl.length > 0 || pikpak.status === "需要人机验证")
                     && !pikpakLoginDialog.visible)
                 pikpakLoginDialog.open()
+        }
+    }
+
+    Connections {
+        target: backend
+        function onWatchedThresholdReached(subjectId, episodeId) {
+            subjectPage.markPlaybackWatched(subjectId, episodeId)
+        }
+        function onPlaybackEnded(subjectId, episodeId, episode, episodeType) {
+            if (!root.playerMode)
+                return
+            subjectPage.handlePlaybackEnded(subjectId, episode, episodeType)
         }
     }
 

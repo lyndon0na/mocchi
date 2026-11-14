@@ -106,6 +106,10 @@ pub mod qobject {
         fn toggle_episode_watched(self: Pin<&mut Self>, episode_id: i32, watched: bool);
 
         #[qinvokable]
+        #[cxx_name = "markEpisodeWatched"]
+        fn mark_episode_watched(self: Pin<&mut Self>, subject_id: i32, episode_id: i32);
+
+        #[qinvokable]
         #[cxx_name = "markEpisodesThrough"]
         fn mark_episodes_through(self: Pin<&mut Self>, episode_id: i32);
 
@@ -691,6 +695,51 @@ impl qobject::Bangumi {
             id,
             episode_id,
             watched,
+            generation,
+        });
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    /// 播放器自动标记：不弹错误、不打断播放。
+    /// 当前详情页就是该条目时走乐观更新；从历史续播等其他条目时只发请求，
+    /// 结果不污染正在看的页面。
+    pub fn mark_episode_watched(mut self: Pin<&mut Self>, subject_id: i32, episode_id: i32) {
+        if subject_id <= 0 || episode_id <= 0 {
+            return;
+        }
+        let mut rust = self.as_mut().rust_mut();
+        if !rust.logged_in {
+            eprintln!("[ani-qt] 跳过标记已看：未登录 Bangumi");
+            return;
+        }
+        let same_subject = rust.subject_id == subject_id;
+        if same_subject {
+            if !rust.episode_states_ready || rust.episode_state_pending_id != 0 {
+                eprintln!("[ani-qt] 跳过标记已看：本集状态还没加载完或正在提交");
+                return;
+            }
+            let previous = rust.episode_states.get(&episode_id).copied().unwrap_or(0);
+            if previous == 2 {
+                eprintln!("[ani-qt] 跳过标记已看：episode={episode_id} 本来就是已看");
+                return;
+            }
+            rust.episode_states.insert(episode_id, 2);
+            rust.episode_states_json = json_object_qstring(&rust.episode_states);
+            rust.episode_state_previous = previous;
+            rust.episode_state_pending_id = episode_id;
+            rust.error = QString::default();
+            rust.status = QString::from("正在标记已看…");
+        }
+        let generation = if same_subject {
+            rust.subject_generation
+        } else {
+            0
+        };
+        rust.enqueue(Command::SetEpisodeWatched {
+            id: subject_id,
+            episode_id,
+            watched: true,
             generation,
         });
         drop(rust);

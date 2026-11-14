@@ -352,6 +352,20 @@ Item {
                             font.pixelSize: theme.fontMeta
                             wrapMode: Text.Wrap
                         }
+
+                        CheckBox {
+                            Layout.fillWidth: true
+                            text: "看到 90% 后自动标记为看过"
+                            checked: page.backend ? page.backend.autoMarkWatched : false
+                            onClicked: if (page.backend) page.backend.setAutoMarkWatched(checked)
+                        }
+
+                        CheckBox {
+                            Layout.fillWidth: true
+                            text: "播完后自动播放下一集"
+                            checked: page.backend ? page.backend.autoPlayNext : false
+                            onClicked: if (page.backend) page.backend.setAutoPlayNext(checked)
+                        }
                     }
                 }
 
