@@ -39,6 +39,7 @@ pub mod qobject {
         #[qproperty(i32, search_offset, cxx_name = "searchOffset", READ, NOTIFY = changed)]
         #[qproperty(bool, search_has_more, cxx_name = "searchHasMore", READ, NOTIFY = changed)]
         #[qproperty(QString, search_sort, cxx_name = "searchSort", READ, NOTIFY = changed)]
+        #[qproperty(QString, search_history_json, cxx_name = "searchHistoryJson", READ, NOTIFY = changed)]
         #[qproperty(QString, collections_json, cxx_name = "collectionsJson", READ, NOTIFY = changed)]
         #[qproperty(i32, collections_total, cxx_name = "collectionsTotal", READ, NOTIFY = changed)]
         #[qproperty(i32, collections_offset, cxx_name = "collectionsOffset", READ, NOTIFY = changed)]
@@ -75,6 +76,14 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "setSearchSort"]
         fn set_search_sort(self: Pin<&mut Self>, sort: QString);
+
+        #[qinvokable]
+        #[cxx_name = "rememberSearch"]
+        fn remember_search(self: Pin<&mut Self>, keyword: QString);
+
+        #[qinvokable]
+        #[cxx_name = "clearSearchHistory"]
+        fn clear_search_history(self: Pin<&mut Self>);
 
         #[qinvokable]
         #[cxx_name = "loadCollections"]
@@ -156,6 +165,8 @@ pub struct BangumiRust {
     search_has_more: bool,
     search_sort: QString,
     search_keyword: String,
+    search_history: crate::search_history::SearchHistory,
+    search_history_json: QString,
     collections_json: QString,
     collections_total: i32,
     collections_offset: i32,
@@ -201,6 +212,8 @@ impl Default for BangumiRust {
     fn default() -> Self {
         let events = Arc::new(Mutex::new(Vec::new()));
         let sender = worker::spawn(Arc::clone(&events));
+        let search_history = crate::search_history::SearchHistory::new();
+        let search_history_json = QString::from(search_history.json().as_str());
         let auth_available = std::env::var("ANI_BANGUMI_CLIENT_ID")
             .ok()
             .is_some_and(|value| !value.trim().is_empty())
@@ -263,6 +276,8 @@ impl Default for BangumiRust {
             search_has_more: false,
             search_sort: QString::from("match"),
             search_keyword: String::new(),
+            search_history,
+            search_history_json,
             collections_json: QString::from(collections_json.as_str()),
             collections_total,
             collections_offset: 0,
@@ -528,6 +543,25 @@ impl qobject::Bangumi {
             offset: 0,
             generation,
         });
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    pub fn remember_search(mut self: Pin<&mut Self>, keyword: QString) {
+        let keyword = keyword.to_string();
+        let mut rust = self.as_mut().rust_mut();
+        if rust.search_history.record(&keyword) {
+            rust.search_history_json = QString::from(rust.search_history.json().as_str());
+        }
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    pub fn clear_search_history(mut self: Pin<&mut Self>) {
+        let mut rust = self.as_mut().rust_mut();
+        if rust.search_history.clear() {
+            rust.search_history_json = QString::from(rust.search_history.json().as_str());
+        }
         drop(rust);
         self.as_mut().notify();
     }

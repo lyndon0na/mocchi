@@ -9,6 +9,8 @@ Item {
     property var theme
     property var items: []
     property string lastSearchJson: ""
+    property var history: []
+    property string lastHistoryJson: ""
     signal openSubject(int id)
 
     function parseItems(text) {
@@ -20,13 +22,15 @@ Item {
         }
     }
 
-    function doSearch() {
+    function doSearch(remember) {
         debounce.stop()
         if (field.text.trim().length === 0) {
             items = []
             bangumi.search("", 0)
             return
         }
+        if (remember)
+            bangumi.rememberSearch(field.text)
         bangumi.search(field.text, 0)
     }
 
@@ -34,6 +38,10 @@ Item {
         if (bangumi.searchJson !== lastSearchJson) {
             lastSearchJson = bangumi.searchJson
             items = parseItems(lastSearchJson)
+        }
+        if (bangumi.searchHistoryJson !== lastHistoryJson) {
+            lastHistoryJson = bangumi.searchHistoryJson
+            history = parseItems(lastHistoryJson)
         }
     }
 
@@ -47,6 +55,8 @@ Item {
     Component.onCompleted: {
         lastSearchJson = bangumi.searchJson
         items = parseItems(lastSearchJson)
+        lastHistoryJson = bangumi.searchHistoryJson
+        history = parseItems(lastHistoryJson)
     }
 
     ColumnLayout {
@@ -74,6 +84,46 @@ Item {
 
         RowLayout {
             Layout.fillWidth: true
+            spacing: theme.gapXs
+            visible: field.text.trim().length === 0 && page.history.length > 0
+
+            Label {
+                text: "最近"
+                color: theme.textMuted
+                font.pixelSize: theme.fontMeta
+                Layout.rightMargin: theme.gapXs
+            }
+
+            Flow {
+                Layout.fillWidth: true
+                spacing: theme.gapXs
+
+                Repeater {
+                    model: page.history
+
+                    delegate: Button {
+                        text: modelData
+                        Accessible.name: "历史搜索 " + modelData
+                        focusPolicy: Qt.NoFocus
+                        font.pixelSize: theme.fontMeta
+                        onClicked: {
+                            field.text = modelData
+                            page.doSearch(true)
+                        }
+                    }
+                }
+            }
+
+            KFlatButton {
+                text: "清空"
+                Accessible.name: "清空搜索历史"
+                theme: page.theme
+                onClicked: bangumi.clearSearchHistory()
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
             spacing: theme.gapSm
 
             TextField {
@@ -81,7 +131,7 @@ Item {
                 Layout.fillWidth: true
                 placeholderText: "输入番剧名，回车搜索"
                 selectByMouse: true
-                onAccepted: page.doSearch()
+                onAccepted: page.doSearch(true)
                 onTextChanged: {
                     if (text.trim().length === 0) {
                         debounce.stop()
@@ -97,11 +147,12 @@ Item {
                 text: "搜索"
                 Accessible.name: "执行搜索"
                 enabled: field.text.trim().length > 0 && !bangumi.busy
-                onClicked: page.doSearch()
+                onClicked: page.doSearch(true)
             }
 
             Button {
                 text: "清空"
+                Accessible.name: "清空输入"
                 visible: field.text.length > 0
                 onClicked: {
                     field.text = ""
@@ -231,6 +282,6 @@ Item {
     Timer {
         id: debounce
         interval: 350
-        onTriggered: page.doSearch()
+        onTriggered: page.doSearch(false)
     }
 }
