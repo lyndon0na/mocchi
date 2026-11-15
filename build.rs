@@ -27,7 +27,7 @@ const QML_FILES: &[&str] = &[
     "qml/BtDialog.qml",
     "qml/BtEpisodeDialog.qml",
     "qml/SubjectCard.qml",
-    "qml/EpisodeRow.qml",
+    "qml/EpisodeTile.qml",
     "qml/StatusView.qml",
     "qml/ErrorBanner.qml",
     "qml/SettingsPage.qml",

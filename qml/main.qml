@@ -141,6 +141,8 @@ ApplicationWindow {
             Sidebar {
                 Layout.preferredWidth: 208
                 Layout.fillHeight: true
+                // 详情页铺满整窗，不显示侧栏。
+                visible: root.route !== 2
                 theme: theme
                 currentRoute: root.route
                 onNavigate: function (index) { root.navigate(index) }
