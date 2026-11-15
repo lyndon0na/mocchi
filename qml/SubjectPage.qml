@@ -35,17 +35,23 @@ Item {
     signal playRequested()
     signal nextEpisodeReady(var item)
 
-    // 横幅高度跟窗口走：矮窗口保底 260，高窗口最多 520，其余按 48% 取。
-    readonly property int heroHeight: Math.max(260, Math.min(520, Math.round(page.height * 0.48)))
+    // 详情内容列最大 1600：窗口再宽也不拉伸横幅与卡片，只增加两侧留白。
+    readonly property real contentWidth: Math.min(page.width, 1600)
+    // 横幅高度按内容宽度取比例，同时给矮窗口留出剧集区：保底 280，最多 460。
+    readonly property int heroHeight: Math.round(Math.max(280, Math.min(460,
+        Math.min(contentWidth * 0.3, page.height * 0.55))))
+    // 标题随内容宽度小幅放大：900 宽约 28px，1180 约 30px，1600 约 32px。
+    readonly property int titleSize: Math.round(28 + Math.max(0, Math.min(1,
+        (contentWidth - 900) / 540)) * 4)
     // 封面按横幅高度等比放大，宽度保持 1:1.414 的片源比例。
     readonly property real posterHeight: Math.max(160, Math.round(heroHeight * 0.62))
     readonly property real posterWidth: Math.round(posterHeight / 1.414)
     readonly property int totalEpisodes: subject && subject.total_episodes > 0
         ? subject.total_episodes : 0
     // 预留滚动条宽度，避免最右一列被悬浮滚动条压住。
-    readonly property real gridWidth: Math.max(0, page.width - theme.gapLg * 2
+    readonly property real gridWidth: Math.max(0, contentWidth - theme.gapLg * 2
                                                - theme.scrollBarThickness)
-    readonly property int gridColumns: Math.max(4, Math.min(8, Math.floor(gridWidth / 150)))
+    readonly property int gridColumns: Math.max(4, Math.min(10, Math.floor(gridWidth / 160)))
     readonly property real tileWidth: gridColumns > 0
         ? (gridWidth - gridColumns * theme.gapSm) / gridColumns : 0
 
@@ -649,12 +655,10 @@ Item {
                 }
 
                 RowLayout {
-                    anchors.left: parent.left
-                    anchors.right: parent.right
+                    anchors.horizontalCenter: parent.horizontalCenter
                     anchors.bottom: parent.bottom
-                    anchors.leftMargin: theme.gapLg + 4
-                    anchors.rightMargin: theme.gapLg + 4
                     anchors.bottomMargin: theme.gapLg
+                    width: page.contentWidth - (theme.gapLg + 4) * 2
                     spacing: theme.gapLg
 
                     Rectangle {
@@ -697,7 +701,7 @@ Item {
                             Layout.fillWidth: true
                             text: page.subject ? (page.subject.name_cn || page.subject.name) : ""
                             color: theme.videoText
-                                font.pixelSize: 30
+                                font.pixelSize: page.titleSize
                             font.bold: true
                             elide: Text.ElideRight
                         }
@@ -783,7 +787,7 @@ Item {
 
                         Label {
                             Layout.fillWidth: true
-                            Layout.maximumWidth: 720
+                            Layout.maximumWidth: Math.round(page.contentWidth * 0.62)
                             visible: text.length > 0
                             text: page.subject ? page.subject.summary || "" : ""
                             color: theme.videoTextSecondary
@@ -908,13 +912,12 @@ Item {
 
             // —— 剧集网格 ——
             ColumnLayout {
-                anchors.left: parent.left
-                anchors.right: parent.right
+                anchors.horizontalCenter: parent.horizontalCenter
                 anchors.top: hero.bottom
                 anchors.bottom: parent.bottom
-                anchors.leftMargin: theme.gapLg
                 anchors.bottomMargin: theme.gapSm
                 anchors.topMargin: theme.gapMd
+                width: page.gridWidth
                 spacing: theme.gapSm
 
                 RowLayout {
@@ -1010,7 +1013,7 @@ Item {
 
                         Flow {
                             id: epGrid
-                            width: epFlick.width - theme.gapLg
+                            width: epFlick.width
                             spacing: theme.gapSm
 
                             Repeater {
@@ -1072,12 +1075,10 @@ Item {
 
         // —— 浮层：返回与缓存状态压在横幅上 ——
         RowLayout {
-            anchors.left: parent.left
-            anchors.right: parent.right
+            anchors.horizontalCenter: parent.horizontalCenter
             anchors.top: parent.top
-            anchors.leftMargin: theme.gapLg + 4
-            anchors.rightMargin: theme.gapLg + 4
             anchors.topMargin: theme.gapMd
+            width: page.contentWidth - (theme.gapLg + 4) * 2
 
             Button {
                 id: backButton
@@ -1124,12 +1125,10 @@ Item {
         }
 
         ErrorBanner {
-            anchors.left: parent.left
-            anchors.right: parent.right
+            anchors.horizontalCenter: parent.horizontalCenter
             anchors.top: parent.top
-            anchors.leftMargin: theme.gapLg + 4
-            anchors.rightMargin: theme.gapLg + 4
             anchors.topMargin: 56
+            width: page.contentWidth - (theme.gapLg + 4) * 2
             theme: page.theme
             text: bangumi.error
             onDismissed: bangumi.clearError()
