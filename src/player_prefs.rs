@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::player::embed::Anime4kMode;
+use crate::settings;
 
 const STORE_VERSION: u32 = 1;
 pub const DEFAULT_VOLUME: i32 = 80;
@@ -15,6 +16,26 @@ pub const DEFAULT_SPEED: f64 = 1.0;
 
 fn default_true() -> bool {
     true
+}
+
+fn default_sub_font_size() -> i32 {
+    i32::from(settings::DEFAULT_SUB_FONT_SIZE)
+}
+
+fn default_sub_pos() -> i32 {
+    i32::from(settings::DEFAULT_SUB_POS)
+}
+
+fn default_sub_color() -> String {
+    settings::DEFAULT_SUB_COLOR.to_owned()
+}
+
+fn default_sub_outline_size() -> i32 {
+    i32::from(settings::DEFAULT_SUB_OUTLINE_SIZE)
+}
+
+fn default_sub_outline_color() -> String {
+    settings::DEFAULT_SUB_OUTLINE_COLOR.to_owned()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -29,6 +50,16 @@ pub struct PlayerPrefs {
     pub auto_mark_watched: bool,
     #[serde(default = "default_true")]
     pub auto_play_next: bool,
+    #[serde(default = "default_sub_font_size")]
+    pub sub_font_size: i32,
+    #[serde(default = "default_sub_pos")]
+    pub sub_pos: i32,
+    #[serde(default = "default_sub_color")]
+    pub sub_color: String,
+    #[serde(default = "default_sub_outline_size")]
+    pub sub_outline_size: i32,
+    #[serde(default = "default_sub_outline_color")]
+    pub sub_outline_color: String,
 }
 
 impl Default for PlayerPrefs {
@@ -40,6 +71,11 @@ impl Default for PlayerPrefs {
             anime4k: Anime4kMode::Off,
             auto_mark_watched: true,
             auto_play_next: true,
+            sub_font_size: default_sub_font_size(),
+            sub_pos: default_sub_pos(),
+            sub_color: default_sub_color(),
+            sub_outline_size: default_sub_outline_size(),
+            sub_outline_color: default_sub_outline_color(),
         }
     }
 }
@@ -52,6 +88,20 @@ impl PlayerPrefs {
         } else {
             DEFAULT_SPEED
         };
+        self.sub_font_size = self.sub_font_size.clamp(
+            i32::from(settings::SUB_FONT_SIZE_MIN),
+            i32::from(settings::SUB_FONT_SIZE_MAX),
+        );
+        self.sub_pos = self.sub_pos.clamp(0, i32::from(settings::SUB_POS_MAX));
+        self.sub_outline_size = self
+            .sub_outline_size
+            .clamp(0, i32::from(settings::SUB_OUTLINE_SIZE_MAX));
+        if !settings::valid_color(&self.sub_color) {
+            self.sub_color = default_sub_color();
+        }
+        if !settings::valid_color(&self.sub_outline_color) {
+            self.sub_outline_color = default_sub_outline_color();
+        }
         self
     }
 }
@@ -171,6 +221,11 @@ mod tests {
                 anime4k: Anime4kMode::B,
                 auto_mark_watched: false,
                 auto_play_next: false,
+                sub_font_size: 1,
+                sub_pos: 999,
+                sub_color: "not-a-color".to_owned(),
+                sub_outline_size: 99,
+                sub_outline_color: "#FF112233".to_owned(),
             })
             .expect("save");
         let reloaded = PlayerPrefsStore::at(path);
@@ -180,6 +235,17 @@ mod tests {
         assert_eq!(reloaded.prefs().anime4k, Anime4kMode::B);
         assert!(!reloaded.prefs().auto_mark_watched);
         assert!(!reloaded.prefs().auto_play_next);
+        assert_eq!(
+            reloaded.prefs().sub_font_size,
+            i32::from(settings::SUB_FONT_SIZE_MIN)
+        );
+        assert_eq!(reloaded.prefs().sub_pos, i32::from(settings::SUB_POS_MAX));
+        assert_eq!(reloaded.prefs().sub_color, settings::DEFAULT_SUB_COLOR);
+        assert_eq!(
+            reloaded.prefs().sub_outline_size,
+            i32::from(settings::SUB_OUTLINE_SIZE_MAX)
+        );
+        assert_eq!(reloaded.prefs().sub_outline_color, "#FF112233");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -198,6 +264,11 @@ mod tests {
         let store = PlayerPrefsStore::at(path);
         assert_eq!(store.prefs().volume, 70);
         assert_eq!(store.prefs().anime4k, Anime4kMode::Off);
+        assert_eq!(
+            store.prefs().sub_font_size,
+            i32::from(settings::DEFAULT_SUB_FONT_SIZE)
+        );
+        assert_eq!(store.prefs().sub_color, settings::DEFAULT_SUB_COLOR);
         let _ = fs::remove_dir_all(&dir);
     }
 

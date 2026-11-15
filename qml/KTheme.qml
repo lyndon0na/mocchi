@@ -100,14 +100,32 @@ Item {
     readonly property color bottomScrimSoft: Qt.rgba(theme.videoBackdrop.r,
                                                      theme.videoBackdrop.g,
                                                      theme.videoBackdrop.b, 0.34)
+    /// 播放器浮层 / 面板表面：压在视频上的深色玻璃，不跟随窗口浅色底。
+    readonly property color mediaSurface: Qt.rgba(theme.videoBackdrop.r,
+                                                  theme.videoBackdrop.g,
+                                                  theme.videoBackdrop.b, 0.93)
+    readonly property color mediaBorder: Qt.rgba(theme.mediaText.r, theme.mediaText.g,
+                                                 theme.mediaText.b, 0.15)
+    readonly property color mediaHover: Qt.rgba(theme.mediaText.r, theme.mediaText.g,
+                                                theme.mediaText.b, 0.12)
+    readonly property color mediaPressed: Qt.rgba(theme.mediaText.r, theme.mediaText.g,
+                                                  theme.mediaText.b, 0.2)
+    readonly property color mediaSelected: Qt.rgba(theme.mediaText.r, theme.mediaText.g,
+                                                   theme.mediaText.b, 0.08)
+    readonly property color mediaText: theme.chromeText
+    readonly property color mediaTextMuted: Qt.rgba(theme.mediaText.r, theme.mediaText.g,
+                                                    theme.mediaText.b, 0.6)
 
     // —— 圆角与间距 ——
+    readonly property int radiusSmall: 4
     readonly property int radiusControl: 5
     readonly property int radiusSurface: 8
+    readonly property int mediaRadius: 10
     readonly property int gapXs: 4
     readonly property int gapSm: 8
     readonly property int gapMd: 12
     readonly property int gapLg: 16
+    readonly property int gapXl: 24
 
     // —— 字号 ——
     readonly property int fontTitle: 18
@@ -116,6 +134,7 @@ Item {
     readonly property int fontSection: 14
     readonly property int fontBody: 13
     readonly property int fontMeta: 12
+    readonly property int fontCaption: 11
 
     // —— 动效 ——
     readonly property int motionFast: 120

@@ -3,6 +3,8 @@ import QtQuick.Controls
 import QtQuick.Controls.impl
 import QtQuick.Dialogs
 import QtQuick.Layouts
+import QtQuick.Shapes
+
 import io.ani 1.0
 
 Item {
@@ -28,7 +30,46 @@ Item {
     property bool episodeSearchFailed: false
     property string episodeSearchMessage: ""
 
+    property bool seeking: false
+    property bool volumeOpen: false
+    property bool speedOpen: false
+    property bool subStyleOpen: false
+    property int speedPercent: 100
+    property string osdText: ""
+    property var chapters: []
+    property int hoveredChapter: -1
+    property real chapterHoverX: 0
+    property real chapterTipY: 0
+
+    readonly property bool menuOpen: trackMenu.opened
+    readonly property bool overlayOpen: volumeOpen || speedOpen || subStyleOpen
+                                        || menuOpen || sourceMenu.opened || moreMenu.opened
+    readonly property bool chromePinned: backend === null || !backend.hasVideo
+        || backend.paused || backend.ended
+        || seekSlider.pressed || volumeOpen || speedOpen || subStyleOpen
+        || sourceMenu.opened || moreMenu.opened
+        || topHover.hovered || bottomHover.hovered
+    /// 底栏弹出层统一底边：贴着控制按钮上沿再留 8px。
+    readonly property real popupBottomY: bottomBar.y + 20
+
+    readonly property string statusLine: {
+        if (backend === null)
+            return ""
+        if (backend.error.length > 0)
+            return backend.error
+        if (backend.resolving)
+            return backend.resolveStatus
+        if (backend.btActive && !backend.hasVideo)
+            return backend.btStatus
+        if (backend.hasVideo && backend.fileName.length > 0
+                && backend.fileName !== backend.title)
+            return backend.fileName
+        return backend.hasVideo ? backend.status : ""
+    }
+
     function refreshSources() {
+        if (backend === null)
+            return
         var text = backend.sourcesJson || "[]"
         if (text === lastSourcesJson)
             return
@@ -38,6 +79,19 @@ Item {
             sources = Array.isArray(value) ? value : []
         } catch (error) {
             sources = []
+        }
+    }
+
+    function refreshChapters() {
+        if (backend === null) {
+            chapters = []
+            return
+        }
+        try {
+            var value = JSON.parse(backend.chaptersJson() || "[]")
+            chapters = Array.isArray(value) ? value : []
+        } catch (error) {
+            chapters = []
         }
     }
 
@@ -62,56 +116,61 @@ Item {
             nextPlayRequested(next.item)
     }
 
-    Connections {
-        target: page.backend
-        function onChanged() {
-            page.refreshSources()
-            if (!page.backend.ended)
-                page.cancelNext()
-        }
-    }
-
-    Component.onCompleted: refreshSources()
-
-    readonly property bool chromePinned: !backend.hasVideo
-        || backend.paused
-        || backend.ended
-        || seekSlider.pressed
-        || volumeControl.expanded
-        || volumeSlider.pressed
-        || topBar.hovered
-        || bottomBar.hovered
-        || sourceMenu.opened
-        || moreMenu.opened
-        || speedMenu.opened
-        || anime4kMenu.opened
-
-    readonly property string statusLine: {
-        if (backend.error.length > 0)
-            return backend.error
-        if (backend.resolving)
-            return backend.resolveStatus
-        if (backend.btActive && !backend.hasVideo)
-            return backend.btStatus
-        if (backend.hasVideo && backend.fileName.length > 0
-                && backend.fileName !== backend.title)
-            return backend.fileName
-        return backend.hasVideo ? backend.status : ""
-    }
-
     function showChrome() {
         chromeVisible = true
-        hideTimer.restart()
+        if (chromePinned)
+            hideTimer.stop()
+        else
+            hideTimer.restart()
     }
 
-    // 滚轮调音量：一格 5%，触控板的小增量也至少走一格，避免滚不动。
+    function syncFromBackend() {
+        if (backend === null)
+            return
+        refreshSources()
+        if (!page.speedOpen)
+            page.speedPercent = Math.round(backend.speed * 100)
+        if (page.active)
+            refreshChapters()
+    }
+
     function stepVolume(delta) {
-        if (!backend.hasVideo || delta === 0)
+        if (backend === null || !backend.hasVideo || delta === 0)
             return
         var steps = Math.sign(delta) * Math.max(1, Math.round(Math.abs(delta) / 120))
-        var next = Math.round(backend.volume + steps * 5)
-        backend.setVolume(Math.max(0, Math.min(100, next)))
-        showChrome()
+        page.setVolume(backend.volume + steps * 5)
+        page.showChrome()
+    }
+
+    function setVolume(value) {
+        if (backend === null || !backend.hasVideo)
+            return
+        value = Math.max(0, Math.min(100, Math.round(value)))
+        if (backend.muted)
+            backend.toggleMute()
+        backend.setVolume(value)
+        if (!volumeOpen)
+            flashOsd(qsTr("音量 %1%").arg(value))
+        page.showChrome()
+    }
+
+    function toggleMute() {
+        if (backend === null || !backend.hasVideo)
+            return
+        var muted = !backend.muted
+        backend.toggleMute()
+        flashOsd(muted ? qsTr("静音") : qsTr("音量 %1%").arg(backend.volume))
+        page.showChrome()
+    }
+
+    function volumeIconName() {
+        if (backend === null || backend.muted || backend.volume <= 0)
+            return "volume-x"
+        if (backend.volume < 34)
+            return "volume"
+        if (backend.volume < 67)
+            return "volume-2"
+        return "volume-3"
     }
 
     function clockText(seconds) {
@@ -127,201 +186,178 @@ Item {
     }
 
     function speedLabel(value) {
-        return Number(value).toFixed(2).replace(/\.?0+$/, "") + "×"
+        return (Number(value) / 100).toFixed(2).replace(/\.?0+$/, "") + "×"
     }
 
-    function anime4kLetter(mode) {
-        if (mode === 1)
-            return "A"
-        if (mode === 2)
-            return "B"
-        if (mode === 3)
-            return "C"
-        return ""
+    function chapterLabel(chapter, index) {
+        if (!chapter)
+            return ""
+        var title = chapter.title ? chapter.title.trim() : ""
+        return title.length > 0 ? title : qsTr("第 %1 章").arg(index + 1)
     }
 
-    component ChromeToolButton: ToolButton {
-        id: control
-
-        property int glyphSize: 21
-
-        implicitWidth: 39
-        implicitHeight: 39
-        padding: 0
-        icon.width: glyphSize
-        icon.height: glyphSize
-        icon.color: control.enabled ? page.theme.chromeText : page.theme.chromeTextMuted
-
-        contentItem: IconLabel {
-            spacing: 0
-            display: control.display
-            icon.name: control.icon.name
-            icon.source: control.icon.source
-            icon.width: control.icon.width
-            icon.height: control.icon.height
-            icon.color: control.icon.color
-            text: control.text
-            font: control.font
-            color: control.enabled ? page.theme.chromeText : page.theme.chromeTextMuted
-            mirrored: control.mirrored
-            alignment: Qt.AlignCenter
+    function updateChapterHover(x) {
+        chapterHoverX = x
+        chapterTipY = seekSlider.mapToItem(page, 0, seekSlider.height / 2).y
+        if (x < 0 || backend === null || backend.duration <= 0 || seeking
+                || overlayOpen || chapters.length === 0) {
+            hoveredChapter = -1
+            return
         }
-
-        background: Rectangle {
-            radius: page.theme.radiusControl
-            color: control.down
-                ? page.theme.chromePressed
-                : (control.hovered ? page.theme.chromeHover : "transparent")
-
-            Behavior on color {
-                ColorAnimation { duration: page.theme.motionFast }
+        var usable = seekSlider.availableWidth
+        if (usable <= 0) {
+            hoveredChapter = -1
+            return
+        }
+        var left = seekSlider.mapToItem(page, seekSlider.leftPadding, 0).x
+        var nearest = -1
+        var best = 6
+        for (var i = 0; i < chapters.length; ++i) {
+            var time = chapters[i].time
+            if (time <= 0.5 || time >= backend.duration)
+                continue
+            var distance = Math.abs(left + time / backend.duration * usable - x)
+            if (distance <= 6 && distance < best) {
+                best = distance
+                nearest = i
             }
         }
+        hoveredChapter = nearest
     }
 
-    component ChromeSlider: Slider {
-        id: control
-
-        implicitHeight: 34
-        leftPadding: 0
-        rightPadding: 0
-
-        background: Rectangle {
-            x: control.leftPadding
-            y: control.topPadding + (control.availableHeight - height) / 2
-            width: control.availableWidth
-            height: 4
-            radius: height / 2
-            color: page.theme.chromeTrack
-
-            Rectangle {
-                width: parent.width * control.visualPosition
-                height: parent.height
-                radius: parent.radius
-                color: page.theme.chromeText
-            }
-        }
-
-        handle: Rectangle {
-            x: control.leftPadding + control.visualPosition * (control.availableWidth - width)
-            y: control.topPadding + (control.availableHeight - height) / 2
-            width: control.pressed || control.hovered ? 16 : 10
-            height: width
-            radius: width / 2
-            color: page.theme.chromeText
-            opacity: control.enabled ? 1 : 0.35
-
-            Behavior on width {
-                NumberAnimation { duration: page.theme.motionFast }
-            }
-        }
+    function flashOsd(text) {
+        osdText = text
+        osdTimer.restart()
     }
 
-    component ChromeVolumeSlider: Slider {
-        id: control
-
-        orientation: Qt.Vertical
-        implicitWidth: 29
-        implicitHeight: 156
-        leftPadding: 0
-        rightPadding: 0
-        topPadding: 0
-        bottomPadding: 0
-
-        background: Rectangle {
-            x: (control.availableWidth - width) / 2
-            y: control.topPadding
-            width: 4
-            height: control.availableHeight
-            radius: width / 2
-            color: page.theme.chromeTrack
-
-            Rectangle {
-                anchors.bottom: parent.bottom
-                width: parent.width
-                height: parent.height * control.position
-                radius: parent.radius
-                color: page.theme.chromeText
-            }
-        }
-
-        handle: Rectangle {
-            x: (control.availableWidth - width) / 2
-            y: control.topPadding + control.visualPosition
-               * (control.availableHeight - height)
-            width: control.pressed || control.hovered ? 18 : 13
-            height: width
-            radius: width / 2
-            color: page.theme.chromeText
-            opacity: control.enabled ? 1 : 0.35
-
-            Behavior on width {
-                NumberAnimation { duration: page.theme.motionFast }
-            }
-        }
+    function seekBy(delta) {
+        if (backend === null || !backend.hasVideo || backend.duration <= 0)
+            return
+        backend.seek(Math.max(0, Math.min(backend.duration, backend.position + delta)))
+        page.showChrome()
     }
 
-    component ChromeButton: Button {
-        id: control
-
-        property color textColor: page.theme.chromeText
-
-        contentItem: IconLabel {
-            spacing: 6
-            display: control.display
-            icon.name: control.icon.name
-            icon.source: control.icon.source
-            icon.width: control.icon.width
-            icon.height: control.icon.height
-            icon.color: control.icon.color
-            text: control.text
-            font: control.font
-            color: control.textColor
-            mirrored: control.mirrored
-        }
+    function beginSeek() {
+        seeking = true
+        hideTimer.stop()
     }
 
-    component ChromeSpinner: Item {
-        id: spinner
+    function endSeek(target) {
+        seeking = false
+        backend.seek(target)
+        page.showChrome()
+    }
 
-        property bool running: true
-
-        implicitWidth: 30
-        implicitHeight: 30
-        width: implicitWidth
-        height: implicitHeight
-
-        RotationAnimator on rotation {
-            from: 0
-            to: 360
-            duration: 900
-            loops: Animation.Infinite
-            running: spinner.running && spinner.visible
+    function toggleVolumePanel() {
+        if (backend === null || !backend.hasVideo)
+            return
+        volumeOpen = !volumeOpen
+        if (volumeOpen) {
+            speedOpen = false
+            subStyleOpen = false
+            trackMenu.close()
         }
+        if (volumeOpen)
+            Qt.callLater(page.updateVolumePanelPosition)
+        page.showChrome()
+    }
 
-        Repeater {
-            model: 8
+    function updateVolumePanelPosition() {
+        if (!volumePanel || !volumeButton)
+            return
+        var origin = volumeButton.mapToItem(page, 0, 0)
+        volumePanel.x = Math.round(origin.x + volumeButton.width / 2 - volumePanel.width / 2)
+    }
 
-            delegate: Rectangle {
-                required property int index
-
-                width: 3
-                height: 7
-                radius: width / 2
-                color: page.theme.chromeText
-                opacity: 0.18 + 0.82 * (index / 8)
-                x: spinner.width / 2 - width / 2
-                   + Math.cos(index * Math.PI / 4 - Math.PI / 2) * 10
-                y: spinner.height / 2 - height / 2
-                   + Math.sin(index * Math.PI / 4 - Math.PI / 2) * 10
-
-                transform: Rotation {
-                    angle: index * 45
-                    origin.x: width / 2
-                    origin.y: height / 2
-                }
-            }
+    function toggleSpeedPanel() {
+        if (backend === null || !backend.hasVideo)
+            return
+        if (speedOpen) {
+            speedOpen = false
+            page.showChrome()
+            return
         }
+        volumeOpen = false
+        subStyleOpen = false
+        trackMenu.close()
+        speedPercent = Math.round(backend.speed * 100)
+        speedOpen = true
+        page.showChrome()
+    }
+
+    function previewSpeed(percent) {
+        if (backend === null || !backend.hasVideo)
+            return
+        percent = Math.max(50, Math.min(300, Math.round(percent)))
+        speedPercent = percent
+        backend.previewSpeed(percent / 100)
+    }
+
+    function commitSpeed(percent) {
+        if (backend === null || !backend.hasVideo)
+            return
+        percent = Math.max(50, Math.min(300, Math.round(percent)))
+        speedPercent = percent
+        backend.setSpeed(percent / 100)
+    }
+
+    function openTrackMenu(kind, anchor) {
+        if (backend === null || !backend.hasVideo)
+            return
+        volumeOpen = false
+        subStyleOpen = false
+        speedOpen = false
+        trackMenu.kind = kind
+        trackMenu.openAt(anchor)
+        page.showChrome()
+    }
+
+    function toggleSubtitleStyle() {
+        if (backend === null || !backend.hasVideo)
+            return
+        if (subStyleOpen) {
+            subStyleOpen = false
+            page.showChrome()
+            return
+        }
+        volumeOpen = false
+        speedOpen = false
+        trackMenu.close()
+        subStyleOpen = true
+        page.showChrome()
+    }
+
+    function handleEscape() {
+        if (trackMenu.opened || sourceMenu.opened || moreMenu.opened)
+            return
+        if (subStyleOpen) {
+            subStyleOpen = false
+            page.showChrome()
+            return
+        }
+        if (volumeOpen) {
+            volumeOpen = false
+            page.showChrome()
+            return
+        }
+        if (speedOpen) {
+            speedOpen = false
+            page.showChrome()
+            return
+        }
+        if (isFullscreen)
+            page.toggleFullscreen()
+    }
+
+    /// 点击浮层外部：先收起音量 / 倍速 / 字幕样式，不顺手暂停或切全屏。
+    function closeFloatingPanels() {
+        if (!volumeOpen && !speedOpen && !subStyleOpen)
+            return false
+        volumeOpen = false
+        speedOpen = false
+        subStyleOpen = false
+        page.showChrome()
+        return true
     }
 
     component PlayerActionButton: Button {
@@ -370,8 +406,49 @@ Item {
         }
     }
 
-    // 播放器菜单统一压在视频上，和控制条共用同一层深色玻璃，
-    // 不跟随系统浅色窗口表面，否则浅色主题会弹出亮色面板。
+    component ChromeSpinner: Item {
+        id: spinner
+
+        property bool running: true
+
+        implicitWidth: 30
+        implicitHeight: 30
+        width: implicitWidth
+        height: implicitHeight
+
+        RotationAnimator on rotation {
+            from: 0
+            to: 360
+            duration: 900
+            loops: Animation.Infinite
+            running: spinner.running && spinner.visible
+        }
+
+        Repeater {
+            model: 8
+
+            delegate: Rectangle {
+                required property int index
+
+                width: 3
+                height: 7
+                radius: width / 2
+                color: page.theme.chromeText
+                opacity: 0.18 + 0.82 * (index / 8)
+                x: spinner.width / 2 - width / 2
+                   + Math.cos(index * Math.PI / 4 - Math.PI / 2) * 10
+                y: spinner.height / 2 - height / 2
+                   + Math.sin(index * Math.PI / 4 - Math.PI / 2) * 10
+
+                transform: Rotation {
+                    angle: index * 45
+                    origin.x: width / 2
+                    origin.y: height / 2
+                }
+            }
+        }
+    }
+
     component PlayerMenu: Menu {
         topPadding: page.theme.gapXs
         bottomPadding: page.theme.gapXs
@@ -381,10 +458,10 @@ Item {
         background: Rectangle {
             implicitWidth: 184
             implicitHeight: 36
-            color: page.theme.chrome
-            radius: page.theme.radiusSurface
+            color: page.theme.mediaSurface
+            radius: page.theme.mediaRadius
             border.width: 1
-            border.color: page.theme.chromeHairline
+            border.color: page.theme.mediaBorder
         }
     }
 
@@ -398,13 +475,12 @@ Item {
             spacing: control.spacing
             display: control.display
             icon.name: control.icon.name
-            icon.source: control.icon.source
             icon.width: 20
             icon.height: 20
-            icon.color: control.enabled ? page.theme.chromeText : page.theme.chromeTextMuted
+            icon.color: control.enabled ? page.theme.mediaText : page.theme.mediaTextMuted
             text: control.text
             font: control.font
-            color: control.enabled ? page.theme.chromeText : page.theme.chromeTextMuted
+            color: control.enabled ? page.theme.mediaText : page.theme.mediaTextMuted
             mirrored: control.mirrored
             alignment: Qt.AlignLeft | Qt.AlignVCenter
             leftPadding: control.checkable ? control.indicator.width + control.spacing : 0
@@ -415,7 +491,7 @@ Item {
             y: control.topPadding + (control.availableHeight - height) / 2
             visible: control.checkable && control.checked
             text: "✓"
-            color: page.theme.chromeText
+            color: page.theme.mediaText
             font.pixelSize: 15
         }
 
@@ -424,8 +500,8 @@ Item {
             implicitHeight: 30
             radius: page.theme.radiusControl
             color: control.down
-                ? page.theme.chromePressed
-                : (control.highlighted ? page.theme.chromeHover : "transparent")
+                ? page.theme.mediaPressed
+                : (control.highlighted ? page.theme.mediaHover : "transparent")
 
             Behavior on color {
                 ColorAnimation { duration: page.theme.motionFast }
@@ -434,15 +510,13 @@ Item {
     }
 
     component PlayerMenuSeparator: MenuSeparator {
-        id: control
-
         topPadding: page.theme.gapXs
         bottomPadding: page.theme.gapXs
 
         contentItem: Rectangle {
             implicitWidth: 184
             implicitHeight: 1
-            color: page.theme.chromeHairline
+            color: page.theme.mediaBorder
         }
     }
 
@@ -483,31 +557,43 @@ Item {
 
     Shortcut {
         sequence: "Space"
-        enabled: page.active
+        enabled: page.active && !page.overlayOpen
         context: Qt.WindowShortcut
         onActivated: page.backend.ended ? page.backend.replay() : page.backend.togglePause()
     }
     Shortcut {
         sequence: "Left"
-        enabled: page.active
+        enabled: page.active && !page.overlayOpen
         context: Qt.WindowShortcut
-        onActivated: page.backend.seek(Math.max(0, page.backend.position - 10))
+        onActivated: page.seekBy(-10)
     }
     Shortcut {
         sequence: "Right"
-        enabled: page.active
+        enabled: page.active && !page.overlayOpen
         context: Qt.WindowShortcut
-        onActivated: page.backend.seek(page.backend.position + 10)
+        onActivated: page.seekBy(10)
+    }
+    Shortcut {
+        sequence: "Up"
+        enabled: page.active && !page.overlayOpen
+        context: Qt.WindowShortcut
+        onActivated: page.setVolume(page.backend.volume + 5)
+    }
+    Shortcut {
+        sequence: "Down"
+        enabled: page.active && !page.overlayOpen
+        context: Qt.WindowShortcut
+        onActivated: page.setVolume(page.backend.volume - 5)
     }
     Shortcut {
         sequence: "M"
-        enabled: page.active
+        enabled: page.active && !page.overlayOpen
         context: Qt.WindowShortcut
-        onActivated: page.backend.toggleMute()
+        onActivated: page.toggleMute()
     }
     Shortcut {
         sequence: "F"
-        enabled: page.active
+        enabled: page.active && !page.overlayOpen
         context: Qt.WindowShortcut
         onActivated: page.toggleFullscreen()
     }
@@ -515,10 +601,7 @@ Item {
         sequence: "Escape"
         enabled: page.active
         context: Qt.WindowShortcut
-        onActivated: {
-            if (page.isFullscreen)
-                page.toggleFullscreen()
-        }
+        onActivated: page.handleEscape()
     }
 
     Item {
@@ -543,13 +626,37 @@ Item {
             hoverEnabled: true
             cursorShape: page.chromeVisible ? Qt.ArrowCursor : Qt.BlankCursor
             onClicked: {
-                if (!page.backend.hasVideo)
+                if (!page.closeFloatingPanels())
+                    clickTimer.restart()
+            }
+            onDoubleClicked: {
+                if (page.closeFloatingPanels())
                     return
-                page.backend.ended ? page.backend.replay() : page.backend.togglePause()
+                clickTimer.stop()
+                page.toggleFullscreen()
             }
             onPositionChanged: page.showChrome()
             onEntered: page.showChrome()
             onExited: hideTimer.restart()
+        }
+
+        Timer {
+            id: clickTimer
+            interval: 220
+            onTriggered: {
+                if (!page.backend.hasVideo)
+                    return
+                page.backend.ended ? page.backend.replay() : page.backend.togglePause()
+            }
+        }
+
+        WheelHandler {
+            onWheel: function (event) {
+                if (event.angleDelta.y === 0 || page.overlayOpen)
+                    return
+                page.setVolume(page.backend.volume + (event.angleDelta.y > 0 ? 5 : -5))
+                event.accepted = true
+            }
         }
 
         Column {
@@ -584,63 +691,21 @@ Item {
                 anchors.horizontalCenter: parent.horizontalCenter
                 spacing: 8
 
-                ChromeButton {
+                PlayerActionButton {
                     id: openVideoButton
                     text: "打开视频"
+                    primary: true
                     icon.name: "folder-open-symbolic"
                     icon.width: 16
                     icon.height: 16
-                    icon.color: page.theme.accentForeground
-                    textColor: page.theme.accentForeground
-                    leftPadding: 14
-                    rightPadding: 14
-                    topPadding: 7
-                    bottomPadding: 7
-
-                    background: Rectangle {
-                        radius: page.theme.radiusControl
-                        color: openVideoButton.down
-                            ? Qt.darker(page.theme.accent, 1.15)
-                            : (openVideoButton.hovered
-                                ? Qt.lighter(page.theme.accent, 1.08)
-                                : page.theme.accent)
-
-                        Behavior on color {
-                            ColorAnimation { duration: page.theme.motionFast }
-                        }
-                    }
-
                     onClicked: videoDialog.open()
                 }
 
-                ChromeButton {
-                    id: magnetButton
+                PlayerActionButton {
                     text: "磁力链接"
                     icon.name: "insert-link"
                     icon.width: 16
                     icon.height: 16
-                    icon.color: page.theme.chromeText
-                    textColor: page.theme.chromeText
-                    leftPadding: 14
-                    rightPadding: 14
-                    topPadding: 7
-                    bottomPadding: 7
-
-                    background: Rectangle {
-                        radius: page.theme.radiusControl
-                        color: magnetButton.down
-                            ? page.theme.chromePressed
-                            : (magnetButton.hovered
-                                ? page.theme.chromeHover
-                                : page.theme.chrome)
-                        border.width: 1
-                        border.color: page.theme.chromeHairline
-
-                        Behavior on color {
-                            ColorAnimation { duration: page.theme.motionFast }
-                        }
-                    }
-
                     onClicked: btDialog.open()
                 }
             }
@@ -774,11 +839,20 @@ Item {
 
     Timer {
         id: hideTimer
-        interval: 2600
+        interval: 2500
         onTriggered: {
-            if (page.active && !page.chromePinned)
-                page.chromeVisible = false
+            if (page.chromePinned) {
+                restart()
+                return
+            }
+            page.chromeVisible = false
         }
+    }
+
+    Timer {
+        id: osdTimer
+        interval: 900
+        onTriggered: page.osdText = ""
     }
 
     Timer {
@@ -794,57 +868,46 @@ Item {
         }
     }
 
+    Connections {
+        target: page.backend
+        function onChanged() {
+            page.syncFromBackend()
+            if (!page.backend.ended)
+                page.cancelNext()
+        }
+    }
+
+    Component.onCompleted: {
+        refreshSources()
+        refreshChapters()
+        speedPercent = Math.round(backend.speed * 100)
+    }
+
     onActiveChanged: {
         if (active) {
             page.showChrome()
+            page.refreshChapters()
+            page.speedPercent = Math.round(page.backend.speed * 100)
         } else {
             page.cancelNext()
             page.chromeVisible = true
-            volumeControl.expanded = false
+            page.volumeOpen = false
+            page.speedOpen = false
+            page.subStyleOpen = false
             hideTimer.stop()
+            trackMenu.close()
         }
     }
 
     onChromePinnedChanged: {
         if (!page.active)
             return
-        if (chromePinned) {
-            chromeVisible = true
+        if (page.chromePinned) {
+            page.chromeVisible = true
             hideTimer.stop()
         } else {
             hideTimer.restart()
         }
-    }
-
-    ChromeToolButton {
-        id: centerPlayButton
-        anchors.centerIn: parent
-        width: 83
-        height: 83
-        glyphSize: 36
-        icon.name: page.backend.ended ? "view-refresh" : "media-playback-start"
-        visible: page.backend.hasVideo && (page.backend.paused || page.backend.ended)
-        opacity: page.chromeVisible ? 1 : 0
-        scale: page.chromeVisible ? 1 : 0.92
-
-        background: Rectangle {
-            radius: width / 2
-            color: centerPlayButton.down
-                ? page.theme.chromePressed
-                : (centerPlayButton.hovered ? page.theme.chromeHover : page.theme.chrome)
-            border.width: 1
-            border.color: page.theme.chromeHairline
-        }
-
-        Behavior on opacity {
-            NumberAnimation { duration: page.theme.motionFast; easing.type: Easing.OutCubic }
-        }
-
-        Behavior on scale {
-            NumberAnimation { duration: page.theme.motionFast; easing.type: Easing.OutCubic }
-        }
-
-        onClicked: page.backend.ended ? page.backend.replay() : page.backend.togglePause()
     }
 
     Rectangle {
@@ -852,12 +915,10 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        height: 56
-        color: "transparent"
+        height: 64
+        enabled: page.chromeVisible
         opacity: page.chromeVisible ? 1 : 0
-        visible: opacity > 0
-        property bool hovered: topHover.hovered
-
+        color: "transparent"
         Behavior on opacity {
             NumberAnimation { duration: page.theme.motionNormal; easing.type: Easing.OutCubic }
         }
@@ -876,31 +937,48 @@ Item {
 
         HoverHandler {
             id: topHover
+            onHoveredChanged: if (hovered) page.showChrome()
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton
+            hoverEnabled: true
+            onEntered: page.showChrome()
+            onPositionChanged: page.showChrome()
+            onClicked: {
+                if (!page.closeFloatingPanels())
+                    page.showChrome()
+            }
         }
 
         RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: 8
-            anchors.rightMargin: 8
-            spacing: 4
+            anchors.leftMargin: page.theme.gapLg
+            anchors.rightMargin: page.theme.gapMd
+            anchors.topMargin: page.theme.gapSm
+            spacing: page.theme.gapSm
 
-            ChromeToolButton {
-                icon.name: "go-previous"
+            PlayerIconButton {
+                theme: page.theme
+                iconName: "chevron-left"
+                iconSize: 20
+                iconOpacity: 1
+                Accessible.name: qsTr("返回")
                 onClicked: page.back()
             }
 
             Column {
                 Layout.fillWidth: true
-                Layout.leftMargin: 2
-                spacing: 0
+                spacing: 1
 
                 Label {
                     width: parent.width
                     text: page.backend.title
                     visible: text.length > 0
-                    color: page.theme.chromeText
-                    font.pixelSize: 13
-                    font.bold: true
+                    color: page.theme.mediaText
+                    font.pixelSize: page.theme.fontSection
+                    font.weight: Font.Medium
                     elide: Text.ElideRight
                 }
 
@@ -910,24 +988,37 @@ Item {
                     visible: text.length > 0
                     color: page.backend.error.length > 0
                         ? page.theme.chromeDanger
-                        : page.theme.chromeTextMuted
-                    font.pixelSize: 11
+                        : page.theme.mediaTextMuted
+                    font.pixelSize: page.theme.fontCaption
                     elide: Text.ElideRight
                 }
             }
 
-            ChromeToolButton {
+            PlayerIconButton {
                 id: sourceButton
                 visible: page.sources.length > 1
-                icon.name: "view-refresh"
-                Accessible.name: "切换片源"
-                onClicked: sourceMenu.open()
+                theme: page.theme
+                iconName: "refresh"
+                Accessible.name: qsTr("切换片源")
+                onClicked: {
+                    page.closeFloatingPanels()
+                    sourceMenu.open()
+                }
             }
 
-            ChromeToolButton {
+            PlayerIconButton {
                 id: moreButton
-                icon.name: "application-menu"
-                onClicked: moreMenu.opened ? moreMenu.close() : moreMenu.open()
+                theme: page.theme
+                iconName: "dots"
+                iconOpacity: 1
+                Accessible.name: qsTr("更多")
+                onClicked: {
+                    page.closeFloatingPanels()
+                    if (moreMenu.opened)
+                        moreMenu.close()
+                    else
+                        moreMenu.open()
+                }
             }
         }
     }
@@ -938,11 +1029,9 @@ Item {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         height: 84
-        color: "transparent"
+        enabled: page.chromeVisible
         opacity: page.chromeVisible ? 1 : 0
-        visible: opacity > 0
-        property bool hovered: bottomHover.hovered
-
+        color: "transparent"
         Behavior on opacity {
             NumberAnimation { duration: page.theme.motionNormal; easing.type: Easing.OutCubic }
         }
@@ -962,215 +1051,450 @@ Item {
 
         HoverHandler {
             id: bottomHover
+            onHoveredChanged: if (hovered) page.showChrome()
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton
+            hoverEnabled: true
+            onEntered: page.showChrome()
+            onPositionChanged: page.showChrome()
+            onClicked: {
+                if (!page.closeFloatingPanels())
+                    page.showChrome()
+            }
         }
 
         RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: 14
-            anchors.rightMargin: 14
-            spacing: 2
+            anchors.leftMargin: page.theme.gapLg
+            anchors.rightMargin: page.theme.gapLg
+            anchors.topMargin: page.theme.gapLg
+            anchors.bottomMargin: page.theme.gapMd
+            spacing: page.theme.gapMd
 
-            ChromeToolButton {
-                implicitWidth: 49
-                implicitHeight: 49
-                glyphSize: 29
-                icon.name: page.backend.ended
-                    ? "media-playback-start"
-                    : (page.backend.paused ? "media-playback-start" : "media-playback-pause")
+            PlayerIconButton {
+                theme: page.theme
+                iconName: "skip-back"
+                iconOpacity: 0.9
                 enabled: page.backend.hasVideo
-                onClicked: page.backend.ended ? page.backend.replay() : page.backend.togglePause()
+                Accessible.name: qsTr("快退 10 秒")
+                onClicked: {
+                    page.closeFloatingPanels()
+                    page.seekBy(-10)
+                }
             }
 
-            ChromeToolButton {
-                icon.name: "media-seek-backward"
+            PlayerIconButton {
+                theme: page.theme
+                iconName: page.backend.paused ? "play" : "pause"
+                iconFilled: true
+                iconSize: 20
+                iconOpacity: 1
                 enabled: page.backend.hasVideo
-                onClicked: page.backend.seek(Math.max(0, page.backend.position - 10))
+                Accessible.name: page.backend.paused ? qsTr("继续播放") : qsTr("暂停")
+                onClicked: {
+                    page.closeFloatingPanels()
+                    page.backend.ended
+                        ? page.backend.replay() : page.backend.togglePause()
+                }
             }
 
-            ChromeToolButton {
-                icon.name: "media-seek-forward"
+            PlayerIconButton {
+                theme: page.theme
+                iconName: "skip-forward"
+                iconOpacity: 0.9
                 enabled: page.backend.hasVideo
-                onClicked: page.backend.seek(page.backend.position + 10)
+                Accessible.name: qsTr("快进 10 秒")
+                onClicked: {
+                    page.closeFloatingPanels()
+                    page.seekBy(10)
+                }
             }
 
             Label {
-                Layout.leftMargin: 8
-                text: page.clockText(page.backend.position)
-                color: page.theme.chromeText
-                font.pixelSize: 16
+                text: page.clockText(seekSlider.pressed ? seekSlider.value
+                                                        : page.backend.position)
+                color: page.theme.mediaText
+                font.pixelSize: page.theme.fontMeta
                 font.features: ({ "tnum": 1 })
             }
 
-            ChromeSlider {
+            Slider {
                 id: seekSlider
                 Layout.fillWidth: true
-                Layout.minimumWidth: 96
+                Layout.fillHeight: true
+                implicitHeight: 32
+                focusPolicy: Qt.NoFocus
                 from: 0
-                to: Math.max(page.backend.duration, 1)
+                to: Math.max(1, page.backend.duration)
+                value: 0
                 enabled: page.backend.duration > 0
-                onMoved: page.backend.seek(value)
+                onPressedChanged: {
+                    if (pressed) {
+                        page.closeFloatingPanels()
+                        page.beginSeek()
+                    } else if (page.seeking) {
+                        page.endSeek(value)
+                    }
+                }
+
+                HoverHandler {
+                    onPointChanged: {
+                        var local = seekSlider.mapToItem(page, point.position.x,
+                                                         point.position.y)
+                        page.updateChapterHover(local.x)
+                    }
+                    onHoveredChanged: if (!hovered) page.updateChapterHover(-1)
+                }
+
+                background: Rectangle {
+                    x: seekSlider.leftPadding
+                    y: seekSlider.topPadding + seekSlider.availableHeight / 2 - height / 2
+                    width: seekSlider.availableWidth
+                    height: 3
+                    radius: height / 2
+                    color: page.theme.chromeTrack
+
+                    Rectangle {
+                        width: seekSlider.visualPosition * parent.width
+                        height: parent.height
+                        radius: parent.radius
+                        color: page.theme.mediaText
+                    }
+
+                    Repeater {
+                        model: page.chapters
+
+                        delegate: Shape {
+                            id: chapterMark
+                            readonly property bool active: index === page.hoveredChapter
+                            readonly property real fraction: modelData.time
+                                                              / Math.max(1, page.backend.duration)
+                            x: Math.round(fraction * parent.width - width / 2)
+                            y: -height - 3
+                            width: active ? 9 : 7
+                            height: active ? 5 : 4
+                            visible: modelData.time > 0.5
+                                     && modelData.time < page.backend.duration
+
+                            ShapePath {
+                                fillColor: chapterMark.active
+                                    ? page.theme.mediaText : page.theme.chromeTextMuted
+                                strokeWidth: 0
+                                startX: 0
+                                startY: 0
+                                PathLine { x: chapterMark.width; y: 0 }
+                                PathLine { x: chapterMark.width / 2; y: chapterMark.height }
+                                PathLine { x: 0; y: 0 }
+                            }
+                        }
+                    }
+                }
+
+                handle: Rectangle {
+                    x: seekSlider.leftPadding
+                       + seekSlider.visualPosition * (seekSlider.availableWidth - width)
+                    y: seekSlider.topPadding + seekSlider.availableHeight / 2 - height / 2
+                    width: 10
+                    height: 10
+                    radius: 5
+                    color: page.theme.mediaText
+                    visible: seekSlider.enabled
+                             && (seekSlider.pressed || seekSlider.hovered)
+                }
             }
 
             Label {
                 text: page.clockText(page.backend.duration)
-                color: page.theme.chromeTextMuted
-                font.pixelSize: 16
+                color: page.theme.mediaText
+                font.pixelSize: page.theme.fontMeta
                 font.features: ({ "tnum": 1 })
             }
 
-            // 音量：平时只留一个图标，悬浮才展开竖直滑条；两者都能用滚轮调。
-            Item {
-                id: volumeControl
-
-                implicitWidth: 39
-                implicitHeight: 39
-                property bool expanded: false
-
-                function showPanel() {
-                    volumeCloseTimer.stop()
-                    expanded = true
-                }
-
-                function hidePanelSoon() {
-                    if (!muteHover.hovered && !volumePanelHover.hovered && !volumeSlider.pressed)
-                        volumeCloseTimer.restart()
-                }
-
-                ChromeToolButton {
-                    id: muteButton
-
-                    anchors.fill: parent
-                    icon.name: page.backend.muted ? "audio-volume-muted" : "audio-volume-high"
-                    Accessible.name: page.backend.muted ? "取消静音" : "静音"
-                    enabled: page.backend.hasVideo
-                    onClicked: page.backend.toggleMute()
-
-                    HoverHandler {
-                        id: muteHover
-                        enabled: page.backend.hasVideo
-                        onHoveredChanged: hovered
-                            ? volumeControl.showPanel()
-                            : volumeControl.hidePanelSoon()
-                    }
-
-                    WheelHandler {
-                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                        onWheel: function(event) {
-                            event.accepted = true
-                            page.stepVolume(event.angleDelta.y)
-                        }
-                    }
-                }
-
-                Rectangle {
-                    id: volumePanel
-
-                    width: 57
-                    height: 192
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    anchors.bottom: parent.top
-                    anchors.bottomMargin: 3
-                    radius: page.theme.radiusSurface
-                    color: page.theme.chrome
-                    border.width: 1
-                    border.color: page.theme.chromeHairline
-                    visible: opacity > 0
-                    opacity: volumeControl.expanded ? 1 : 0
-
-                    Behavior on opacity {
-                        NumberAnimation { duration: page.theme.motionFast }
-                    }
-
-                    HoverHandler {
-                        id: volumePanelHover
-                        onHoveredChanged: hovered
-                            ? volumeControl.showPanel()
-                            : volumeControl.hidePanelSoon()
-                    }
-
-                    WheelHandler {
-                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                        onWheel: function(event) {
-                            event.accepted = true
-                            page.stepVolume(event.angleDelta.y)
-                        }
-                    }
-
-                    ChromeVolumeSlider {
-                        id: volumeSlider
-
-                        anchors.fill: parent
-                        anchors.topMargin: 18
-                        anchors.bottomMargin: 18
-                        anchors.leftMargin: 13
-                        anchors.rightMargin: 13
-                        from: 0
-                        to: 100
-                        Accessible.name: "音量"
-                        enabled: page.backend.hasVideo
-                        onMoved: page.backend.setVolume(Math.round(value))
-                    }
-                }
-
-                Timer {
-                    id: volumeCloseTimer
-                    interval: 260
-                    onTriggered: if (!muteHover.hovered && !volumePanelHover.hovered
-                                     && !volumeSlider.pressed)
-                        volumeControl.expanded = false
-                }
-            }
-
-            ChromeToolButton {
+            Rectangle {
                 id: speedButton
-                implicitWidth: 62
-                text: page.speedLabel(page.backend.speed)
-                display: AbstractButton.TextOnly
-                enabled: page.backend.hasVideo
-                onClicked: speedMenu.opened ? speedMenu.close() : speedMenu.open()
+                implicitWidth: 44
+                implicitHeight: 30
+                radius: page.theme.radiusSmall
+                color: speedHover.containsMouse ? page.theme.mediaHover : "transparent"
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("播放速度 %1").arg(page.speedLabel(page.speedPercent))
 
-                contentItem: Text {
-                    text: speedButton.text
-                    color: page.theme.chromeText
-                    font.pixelSize: 14
-                    font.weight: Font.DemiBold
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
+                MouseArea {
+                    id: speedHover
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    acceptedButtons: Qt.LeftButton
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: page.toggleSpeedPanel()
+                }
+
+                Label {
+                    anchors.centerIn: parent
+                    text: page.speedLabel(page.speedPercent)
+                    color: page.theme.mediaText
+                    opacity: page.speedPercent === 100 ? 0.75 : 1
+                    font.pixelSize: page.theme.fontMeta
+                    font.weight: page.speedPercent === 100 ? Font.Normal : Font.Medium
                 }
             }
 
-            ChromeToolButton {
-                id: anime4kButton
-                implicitWidth: 68
-                text: page.backend.anime4k === 0
-                    ? "超分"
-                    : "超分·" + page.anime4kLetter(page.backend.anime4k)
-                display: AbstractButton.TextOnly
+            PlayerIconButton {
+                id: audioButton
+                theme: page.theme
+                iconName: "music"
+                iconOpacity: 0.9
                 enabled: page.backend.hasVideo
-                Accessible.name: "超分（Anime4K）"
-                onClicked: anime4kMenu.opened ? anime4kMenu.close() : anime4kMenu.open()
+                Accessible.name: qsTr("音轨")
+                onClicked: page.openTrackMenu("audio", audioButton)
+            }
 
-                contentItem: Text {
-                    text: anime4kButton.text
-                    color: page.theme.chromeText
-                    font.pixelSize: 14
-                    font.weight: Font.DemiBold
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                    opacity: anime4kButton.enabled ? 1.0 : 0.5
+            PlayerIconButton {
+                id: subtitleButton
+                theme: page.theme
+                iconName: "subtitle"
+                iconOpacity: 0.9
+                enabled: page.backend.hasVideo
+                Accessible.name: qsTr("字幕")
+                onClicked: page.openTrackMenu("sub", subtitleButton)
+            }
+
+            PlayerIconButton {
+                id: volumeButton
+                theme: page.theme
+                iconName: page.volumeIconName()
+                iconOpacity: 1
+                enabled: page.backend.hasVideo
+                Accessible.name: qsTr("音量控制")
+                onClicked: page.toggleVolumePanel()
+            }
+
+            PlayerIconButton {
+                theme: page.theme
+                iconName: page.isFullscreen ? "minimize" : "maximize"
+                iconOpacity: 1
+                Accessible.name: page.isFullscreen ? qsTr("退出全屏") : qsTr("全屏")
+                onClicked: {
+                    page.closeFloatingPanels()
+                    page.toggleFullscreen()
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        id: volumePanel
+
+        y: page.popupBottomY - height
+        width: 56
+        height: 208
+        radius: page.theme.mediaRadius
+        color: page.theme.mediaSurface
+        border.width: 1
+        border.color: page.theme.mediaBorder
+        opacity: page.volumeOpen ? 1 : 0
+        visible: opacity > 0
+        z: 5
+        Behavior on opacity { NumberAnimation { duration: page.theme.motionFast } }
+
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: page.theme.gapSm
+            spacing: page.theme.gapSm
+
+            Label {
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                text: page.backend.volume + "%"
+                color: page.theme.mediaText
+                font.pixelSize: page.theme.fontCaption
+                font.features: ({ "tnum": 1 })
+            }
+
+            Slider {
+                id: volumeSlider
+                orientation: Qt.Vertical
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                implicitWidth: 34
+                focusPolicy: Qt.NoFocus
+                from: 0
+                to: 100
+                stepSize: 5
+                value: 0
+                onMoved: page.setVolume(value)
+
+                background: Rectangle {
+                    x: (volumeSlider.availableWidth - width) / 2
+                    y: volumeSlider.topPadding
+                    width: 4
+                    height: volumeSlider.availableHeight
+                    radius: width / 2
+                    color: page.theme.chromeTrack
+
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: parent.height * volumeSlider.visualPosition
+                        radius: parent.radius
+                        color: page.theme.mediaText
+                    }
+                }
+
+                handle: Rectangle {
+                    x: (volumeSlider.availableWidth - width) / 2
+                    y: volumeSlider.topPadding + volumeSlider.visualPosition
+                       * (volumeSlider.availableHeight - height)
+                    width: volumeSlider.pressed || volumeSlider.hovered ? 16 : 12
+                    height: width
+                    radius: width / 2
+                    color: page.theme.mediaText
+                    visible: true
                 }
             }
 
-            ChromeToolButton {
-                icon.name: "add-subtitle"
-                enabled: page.backend.hasVideo
-                onClicked: subtitleDialog.open()
+            PlayerIconButton {
+                theme: page.theme
+                iconName: page.backend.muted ? "volume-x" : "volume-2"
+                iconSize: 16
+                iconOpacity: 1
+                implicitWidth: 28
+                implicitHeight: 28
+                Layout.alignment: Qt.AlignHCenter
+                Accessible.name: page.backend.muted ? qsTr("取消静音") : qsTr("静音")
+                onClicked: page.toggleMute()
             }
+        }
+    }
 
-            ChromeToolButton {
-                icon.name: page.isFullscreen ? "view-restore" : "view-fullscreen"
-                onClicked: page.toggleFullscreen()
-            }
+    Connections {
+        target: volumeButton
+        function onXChanged() { page.updateVolumePanelPosition() }
+        function onWidthChanged() { page.updateVolumePanelPosition() }
+    }
+
+    Connections {
+        target: bottomBar
+        function onWidthChanged() { page.updateVolumePanelPosition() }
+    }
+
+    PlaybackTrackMenu {
+        id: trackMenu
+        parent: page
+        theme: page.theme
+        backend: page.backend
+        maxPopupHeight: Math.max(140, page.height - 180)
+
+        onTrackSelected: function (kind, id, label) {
+            if (page.backend !== null)
+                page.backend.selectTrack(kind, id)
+            if (kind === "audio")
+                page.flashOsd(qsTr("音轨：%1").arg(label))
+            else if (id < 0)
+                page.flashOsd(qsTr("字幕已关闭"))
+            else
+                page.flashOsd(qsTr("字幕：%1").arg(label))
+            page.showChrome()
+        }
+
+        onStyleRequested: {
+            page.toggleSubtitleStyle()
+            page.showChrome()
+        }
+
+        onLoadSubtitleRequested: {
+            trackMenu.close()
+            page.showChrome()
+            subtitleDialog.open()
+        }
+    }
+
+    PlaybackSpeedPanel {
+        id: speedPanel
+        theme: page.theme
+        backend: page.backend
+        open: page.speedOpen
+        current: page.speedPercent
+        popupBottom: page.popupBottomY
+        z: 5
+
+        onSpeedEdited: function (percent) { page.previewSpeed(percent) }
+        onSpeedCommitted: function (percent) { page.commitSpeed(percent) }
+    }
+
+    PlaybackSubtitlePanel {
+        id: subtitlePanel
+        theme: page.theme
+        backend: page.backend
+        open: page.subStyleOpen
+        anchorItem: bottomBar
+        popupBottom: page.popupBottomY
+        z: 5
+
+        onCloseRequested: {
+            page.subStyleOpen = false
+            page.showChrome()
+        }
+    }
+
+    Rectangle {
+        id: osd
+
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: bottomBar.top
+        anchors.bottomMargin: page.theme.gapMd
+        width: osdLabel.implicitWidth + page.theme.gapXl
+        height: 32
+        radius: page.theme.radiusControl
+        color: page.theme.mediaSurface
+        opacity: page.osdText.length > 0 ? 1 : 0
+        visible: opacity > 0
+        z: 6
+        Behavior on opacity { NumberAnimation { duration: page.theme.motionFast } }
+
+        Label {
+            id: osdLabel
+            anchors.centerIn: parent
+            text: page.osdText
+            color: page.theme.mediaText
+            font.pixelSize: page.theme.fontMeta
+        }
+    }
+
+    Rectangle {
+        id: chapterTip
+
+        readonly property var chapter: page.hoveredChapter >= 0
+                                       && page.hoveredChapter < page.chapters.length
+                                       ? page.chapters[page.hoveredChapter] : null
+        readonly property bool shown: chapter !== null && !page.seeking
+                                      && !page.overlayOpen && page.osdText.length === 0
+        y: Math.round(page.chapterTipY - height - page.theme.gapMd)
+        width: tipLabel.implicitWidth + page.theme.gapXl
+        height: 32
+        radius: page.theme.radiusControl
+        color: page.theme.mediaSurface
+        visible: shown
+        z: 7
+        x: Math.max(page.theme.gapSm, Math.min(page.width - width - page.theme.gapSm,
+                                                page.chapterHoverX - width / 2))
+
+        Label {
+            id: tipLabel
+            anchors.centerIn: parent
+            text: chapterTip.chapter
+                  ? page.chapterLabel(chapterTip.chapter, page.hoveredChapter) + " · "
+                    + page.clockText(chapterTip.chapter.time)
+                  : ""
+            color: page.theme.mediaText
+            font.pixelSize: page.theme.fontMeta
         }
     }
 
@@ -1179,14 +1503,14 @@ Item {
         visible: page.pendingNext !== null
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: 88
+        anchors.bottomMargin: 92
         width: Math.min(parent.width - 32, 460)
         implicitHeight: nextRow.implicitHeight + 20
-        radius: page.theme.radiusSurface
-        color: page.theme.surfaceRaised
+        radius: page.theme.mediaRadius
+        color: page.theme.mediaSurface
         border.width: 1
-        border.color: page.theme.hairline
-        z: 10
+        border.color: page.theme.mediaBorder
+        z: 8
 
         MouseArea {
             anchors.fill: parent
@@ -1205,7 +1529,7 @@ Item {
                 Label {
                     Layout.fillWidth: true
                     text: page.pendingNext ? "即将播放 " + page.pendingNext.label : ""
-                    color: page.theme.textPrimary
+                    color: page.theme.mediaText
                     font.pixelSize: page.theme.fontBody
                     font.bold: true
                     elide: Text.ElideRight
@@ -1214,7 +1538,7 @@ Item {
                 Label {
                     Layout.fillWidth: true
                     text: page.pendingNextSeconds + " 秒后开始"
-                    color: page.theme.textMuted
+                    color: page.theme.mediaTextMuted
                     font.pixelSize: page.theme.fontMeta
                 }
             }
@@ -1236,7 +1560,7 @@ Item {
         target: seekSlider
         property: "value"
         value: page.backend.position
-        when: !seekSlider.pressed
+        when: !seekSlider.pressed && !page.seeking
     }
 
     Binding {
@@ -1298,11 +1622,34 @@ Item {
             onTriggered: btDialog.open()
         }
 
+        PlayerMenuSeparator {}
+
         PlayerMenuItem {
-            text: "载入字幕"
-            icon.name: "add-subtitle"
-            enabled: page.backend.hasVideo
-            onTriggered: subtitleDialog.open()
+            text: "超分：关闭"
+            checkable: true
+            checked: page.backend.anime4k === 0
+            onTriggered: page.backend.setAnime4k(0)
+        }
+
+        PlayerMenuItem {
+            text: "超分：A · 高画质"
+            checkable: true
+            checked: page.backend.anime4k === 1
+            onTriggered: page.backend.setAnime4k(1)
+        }
+
+        PlayerMenuItem {
+            text: "超分：B · 均衡"
+            checkable: true
+            checked: page.backend.anime4k === 2
+            onTriggered: page.backend.setAnime4k(2)
+        }
+
+        PlayerMenuItem {
+            text: "超分：C · 轻量"
+            checkable: true
+            checked: page.backend.anime4k === 3
+            onTriggered: page.backend.setAnime4k(3)
         }
 
         PlayerMenuSeparator {}
@@ -1312,61 +1659,6 @@ Item {
             icon.name: "media-playback-stop"
             enabled: page.backend.hasVideo || page.backend.btActive || page.backend.resolving
             onTriggered: page.backend.stop()
-        }
-    }
-
-    PlayerMenu {
-        id: speedMenu
-        parent: page
-
-        onAboutToShow: {
-            var anchor = speedButton.mapToItem(page, 0, 0)
-            x = Math.max(8, Math.min(page.width - width - 8,
-                                     anchor.x + speedButton.width / 2 - width / 2))
-            y = anchor.y - height
-        }
-
-        Repeater {
-            model: [0.75, 1.0, 1.25, 1.5, 2.0]
-
-            delegate: PlayerMenuItem {
-                required property var modelData
-
-                text: page.speedLabel(modelData)
-                checkable: true
-                checked: Math.abs(page.backend.speed - modelData) < 0.01
-                onTriggered: page.backend.setSpeed(modelData)
-            }
-        }
-    }
-
-    PlayerMenu {
-        id: anime4kMenu
-        parent: page
-
-        onAboutToShow: {
-            var anchor = anime4kButton.mapToItem(page, 0, 0)
-            x = Math.max(8, Math.min(page.width - width - 8,
-                                     anchor.x + anime4kButton.width / 2 - width / 2))
-            y = anchor.y - height
-        }
-
-        Repeater {
-            model: [
-                { "mode": 0, "label": "关闭" },
-                { "mode": 1, "label": "A · 高画质" },
-                { "mode": 2, "label": "B · 均衡" },
-                { "mode": 3, "label": "C · 轻量" }
-            ]
-
-            delegate: PlayerMenuItem {
-                required property var modelData
-
-                text: modelData.label
-                checkable: true
-                checked: page.backend.anime4k === modelData.mode
-                onTriggered: page.backend.setAnime4k(modelData.mode)
-            }
         }
     }
 

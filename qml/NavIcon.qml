@@ -1,0 +1,65 @@
+import QtQuick
+import QtQuick.Shapes
+
+// 单色线稿图标：路径来自 Tabler Icons（MIT），不依赖系统图标主题。
+Item {
+    id: icon
+
+    property string name: ""
+    property color color: "transparent"
+    property bool filled: false
+
+    implicitWidth: 18
+    implicitHeight: 18
+
+    readonly property var pathData: ({
+        "chevron-left": "M15 6l-6 6l6 6",
+        "chevron-right": "M9 6l6 6l-6 6",
+        "skip-back": "M20 5v14l-12 -7z M4 5l0 14",
+        "skip-forward": "M4 5v14l12 -7z M20 5l0 14",
+        play: "M7 4v16l13 -8z",
+        pause: "M6 4h3v16h-3z M15 4h3v16h-3z",
+        volume: "M11 5l-4 4h-3v6h3l4 4z",
+        "volume-2": "M11 5l-4 4h-3v6h3l4 4z M15 9a4 4 0 0 1 0 6",
+        "volume-3": "M11 5l-4 4h-3v6h3l4 4z M15 9a4 4 0 0 1 0 6 M18 6a8 8 0 0 1 0 12",
+        "volume-x": "M11 5l-4 4h-3v6h3l4 4z M16 9l4 6 M20 9l-4 6",
+        music: "M8 17a3 3 0 1 0 6 0a3 3 0 1 0 -6 0 M14 17v-13h4",
+        subtitle: "M18 5a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12"
+                  + " M7 15h5 M15 15h2 M17 12h-3 M11 12h-1",
+        maximize: "M4 8v-2a2 2 0 0 1 2 -2h2 M4 16v2a2 2 0 0 0 2 2h2"
+                  + " M16 4h2a2 2 0 0 1 2 2v2 M16 20h2a2 2 0 0 0 2 -2v-2",
+        minimize: "M15 19v-2a2 2 0 0 1 2 -2h2 M15 5v2a2 2 0 0 0 2 2h2"
+                  + " M5 15h2a2 2 0 0 1 2 2v2 M5 9h2a2 2 0 0 0 2 -2v-2",
+        x: "M18 6l-12 12 M6 6l12 12",
+        minus: "M5 12l14 0",
+        plus: "M12 5l0 14 M5 12l14 0",
+        check: "M5 12l5 5l9 -9",
+        refresh: "M19.933 13.041a8 8 0 1 1 -9.925 -8.788c3.899 -1 7.935 1.007 9.425 4.747"
+                 + " M20 4v5h-5",
+        dots: "M5 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"
+              + " M12 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"
+              + " M19 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"
+    })
+
+    Shape {
+        anchors.fill: parent
+        antialiasing: true
+
+        transform: Scale {
+            xScale: icon.width / 24
+            yScale: icon.height / 24
+        }
+
+        ShapePath {
+            fillColor: icon.filled ? icon.color : "transparent"
+            strokeColor: icon.color
+            strokeWidth: 2.16
+            capStyle: ShapePath.RoundCap
+            joinStyle: ShapePath.RoundJoin
+
+            PathSvg {
+                path: icon.pathData[icon.name] || ""
+            }
+        }
+    }
+}

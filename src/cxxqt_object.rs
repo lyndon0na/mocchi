@@ -52,6 +52,11 @@ pub mod qobject {
         #[qproperty(i32, volume, READ, NOTIFY = changed)]
         #[qproperty(bool, muted, READ, NOTIFY = changed)]
         #[qproperty(f64, speed, READ, NOTIFY = changed)]
+        #[qproperty(i32, sub_font_size, cxx_name = "subFontSize", READ, NOTIFY = changed)]
+        #[qproperty(i32, sub_position, cxx_name = "subPosition", READ, NOTIFY = changed)]
+        #[qproperty(QString, sub_color, cxx_name = "subColor", READ, NOTIFY = changed)]
+        #[qproperty(i32, sub_outline_size, cxx_name = "subOutlineSize", READ, NOTIFY = changed)]
+        #[qproperty(QString, sub_outline_color, cxx_name = "subOutlineColor", READ, NOTIFY = changed)]
         #[qproperty(i32, anime4k, READ, NOTIFY = changed)]
         #[qproperty(bool, auto_mark_watched, cxx_name = "autoMarkWatched", READ, NOTIFY = changed)]
         #[qproperty(bool, auto_play_next, cxx_name = "autoPlayNext", READ, NOTIFY = changed)]
@@ -217,6 +222,46 @@ pub mod qobject {
         #[cxx_name = "setSpeed"]
         fn set_speed(self: Pin<&mut Self>, speed: f64);
 
+        /// 拖动倍速滑块时只改当前会话，不写设置。
+        #[qinvokable]
+        #[cxx_name = "previewSpeed"]
+        fn preview_speed(self: &Self, speed: f64);
+
+        /// 当前音轨 / 字幕轨：JSON 数组，每项 `{ id, kind, label, lang, selected }`。
+        #[qinvokable]
+        #[cxx_name = "tracksJson"]
+        fn tracks_json(self: &Self) -> QString;
+
+        /// 当前章节：JSON 数组，每项 `{ time, title }`。
+        #[qinvokable]
+        #[cxx_name = "chaptersJson"]
+        fn chapters_json(self: &Self) -> QString;
+
+        /// 切换音轨 / 字幕轨；`id < 0` 表示关闭字幕。
+        #[qinvokable]
+        #[cxx_name = "selectTrack"]
+        fn select_track(self: &Self, kind: QString, id: i32);
+
+        #[qinvokable]
+        #[cxx_name = "setSubtitleFontSize"]
+        fn set_subtitle_font_size(self: Pin<&mut Self>, value: i32);
+
+        #[qinvokable]
+        #[cxx_name = "setSubtitlePosition"]
+        fn set_subtitle_position(self: Pin<&mut Self>, value: i32);
+
+        #[qinvokable]
+        #[cxx_name = "setSubtitleColor"]
+        fn set_subtitle_color(self: Pin<&mut Self>, value: QString);
+
+        #[qinvokable]
+        #[cxx_name = "setSubtitleOutlineSize"]
+        fn set_subtitle_outline_size(self: Pin<&mut Self>, value: i32);
+
+        #[qinvokable]
+        #[cxx_name = "setSubtitleOutlineColor"]
+        fn set_subtitle_outline_color(self: Pin<&mut Self>, value: QString);
+
         #[qinvokable]
         #[cxx_name = "setAnime4k"]
         fn set_anime4k(self: Pin<&mut Self>, mode: i32);
@@ -265,6 +310,11 @@ pub struct PlayerRust {
     volume: i32,
     muted: bool,
     speed: f64,
+    sub_font_size: i32,
+    sub_position: i32,
+    sub_color: QString,
+    sub_outline_size: i32,
+    sub_outline_color: QString,
     anime4k: i32,
     auto_mark_watched: bool,
     auto_play_next: bool,
@@ -328,6 +378,11 @@ impl Default for PlayerRust {
             volume: saved.volume,
             muted: saved.muted,
             speed: saved.speed,
+            sub_font_size: saved.sub_font_size,
+            sub_position: saved.sub_pos,
+            sub_color: QString::from(saved.sub_color.as_str()),
+            sub_outline_size: saved.sub_outline_size,
+            sub_outline_color: QString::from(saved.sub_outline_color.as_str()),
             anime4k: saved.anime4k.index(),
             auto_mark_watched: saved.auto_mark_watched,
             auto_play_next: saved.auto_play_next,
@@ -552,6 +607,18 @@ fn history_json(history: &HistoryStore) -> QString {
     QString::from(history.active_json().as_str())
 }
 
+fn subtitle_style(rust: &PlayerRust) -> embed::SubtitleStyle {
+    let color = rust.sub_color.to_string();
+    let outline_color = rust.sub_outline_color.to_string();
+    embed::SubtitleStyle::new(
+        rust.sub_font_size,
+        rust.sub_position,
+        &color,
+        rust.sub_outline_size,
+        &outline_color,
+    )
+}
+
 impl PlayerRust {
     fn save_prefs(&mut self) {
         let prefs = PlayerPrefs {
@@ -561,6 +628,11 @@ impl PlayerRust {
             anime4k: embed::Anime4kMode::from_index(self.anime4k),
             auto_mark_watched: self.auto_mark_watched,
             auto_play_next: self.auto_play_next,
+            sub_font_size: self.sub_font_size,
+            sub_pos: self.sub_position,
+            sub_color: self.sub_color.to_string(),
+            sub_outline_size: self.sub_outline_size,
+            sub_outline_color: self.sub_outline_color.to_string(),
         };
         if let Err(error) = self.prefs.save(prefs) {
             eprintln!("[ani-qt] 写入播放器设置失败：{error}");
@@ -809,7 +881,7 @@ impl qobject::Player {
             self.volume,
             self.muted,
             self.speed,
-            embed::SubtitleStyle::default(),
+            subtitle_style(&self),
             String::new(),
             String::new(),
             Vec::new(),
@@ -1596,6 +1668,120 @@ impl qobject::Player {
         self.as_mut().notify();
     }
 
+    pub fn preview_speed(&self, speed: f64) {
+        if speed.is_finite() {
+            embed::set_speed(speed.clamp(0.5, 3.0));
+        }
+    }
+
+    pub fn tracks_json(&self) -> QString {
+        let tracks: Vec<_> = embed::tracks()
+            .into_iter()
+            .map(|track| {
+                serde_json::json!({
+                    "id": track.id,
+                    "kind": if track.audio { "audio" } else { "sub" },
+                    "label": track.label,
+                    "lang": track.lang,
+                    "selected": track.selected,
+                })
+            })
+            .collect();
+        let text = serde_json::to_string(&tracks).unwrap_or_else(|_| "[]".to_owned());
+        QString::from(text.as_str())
+    }
+
+    pub fn chapters_json(&self) -> QString {
+        let chapters: Vec<_> = embed::chapters()
+            .into_iter()
+            .map(|chapter| {
+                serde_json::json!({
+                    "time": chapter.time,
+                    "title": chapter.title,
+                })
+            })
+            .collect();
+        let text = serde_json::to_string(&chapters).unwrap_or_else(|_| "[]".to_owned());
+        QString::from(text.as_str())
+    }
+
+    pub fn select_track(&self, kind: QString, id: i32) {
+        embed::select_track(kind.to_string() == "audio", i64::from(id));
+    }
+
+    pub fn set_subtitle_font_size(mut self: Pin<&mut Self>, value: i32) {
+        let value = value.clamp(
+            i32::from(crate::settings::SUB_FONT_SIZE_MIN),
+            i32::from(crate::settings::SUB_FONT_SIZE_MAX),
+        );
+        if self.sub_font_size == value {
+            return;
+        }
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.sub_font_size = value;
+            rust.save_prefs();
+        }
+        embed::set_subtitle_style(subtitle_style(&self));
+        self.as_mut().notify();
+    }
+
+    pub fn set_subtitle_position(mut self: Pin<&mut Self>, value: i32) {
+        let value = value.clamp(0, i32::from(crate::settings::SUB_POS_MAX));
+        if self.sub_position == value {
+            return;
+        }
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.sub_position = value;
+            rust.save_prefs();
+        }
+        embed::set_subtitle_style(subtitle_style(&self));
+        self.as_mut().notify();
+    }
+
+    pub fn set_subtitle_color(mut self: Pin<&mut Self>, value: QString) {
+        let value = value.to_string();
+        if !crate::settings::valid_color(&value) || self.sub_color.to_string() == value {
+            return;
+        }
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.sub_color = QString::from(value.as_str());
+            rust.save_prefs();
+        }
+        embed::set_subtitle_style(subtitle_style(&self));
+        self.as_mut().notify();
+    }
+
+    pub fn set_subtitle_outline_size(mut self: Pin<&mut Self>, value: i32) {
+        let value = value.clamp(0, i32::from(crate::settings::SUB_OUTLINE_SIZE_MAX));
+        if self.sub_outline_size == value {
+            return;
+        }
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.sub_outline_size = value;
+            rust.save_prefs();
+        }
+        embed::set_subtitle_style(subtitle_style(&self));
+        self.as_mut().notify();
+    }
+
+    pub fn set_subtitle_outline_color(mut self: Pin<&mut Self>, value: QString) {
+        let value = value.to_string();
+        if !crate::settings::valid_color(&value) || self.sub_outline_color.to_string() == value {
+            return;
+        }
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.sub_outline_color = QString::from(value.as_str());
+            rust.save_prefs();
+        }
+        embed::set_subtitle_style(subtitle_style(&self));
+        self.as_mut().notify();
+    }
+
     pub fn set_anime4k(mut self: Pin<&mut Self>, mode: i32) {
         let mode = embed::Anime4kMode::from_index(mode);
         {
@@ -1900,7 +2086,7 @@ impl qobject::Player {
                         rust.volume,
                         rust.muted,
                         rust.speed,
-                        embed::SubtitleStyle::default(),
+                        subtitle_style(&rust),
                         String::new(),
                         String::new(),
                         rust.bt_tags.clone(),
@@ -2141,7 +2327,7 @@ impl qobject::Player {
                         rust.volume,
                         rust.muted,
                         rust.speed,
-                        embed::SubtitleStyle::default(),
+                        subtitle_style(&rust),
                         String::new(),
                         String::new(),
                         Vec::new(),
