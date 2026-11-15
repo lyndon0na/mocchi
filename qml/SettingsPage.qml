@@ -9,7 +9,10 @@ Item {
     property var pikpak
     property var backend
     property var theme
-    signal pikpakLoginRequested()
+    property bool pikpakWasLoggedIn: false
+    property string pikpakPrefilledUser: ""
+    readonly property string pikpakPasswordMask: "••••••••••"
+    property bool pikpakPasswordMasked: false
     signal bangumiLoginRequested()
     signal bangumiLogoutRequested()
 
@@ -33,7 +36,7 @@ Item {
             }
 
             Label {
-                text: "账号、播放器与本地数据"
+                text: "账号、BT、播放器与本地数据"
                 color: theme.textMuted
                 font.pixelSize: theme.fontMeta
             }
@@ -72,125 +75,6 @@ Item {
                             color: theme.textPrimary
                             font.pixelSize: theme.fontSection
                             font.bold: true
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: theme.gapMd
-
-                            Rectangle {
-                                Layout.preferredWidth: 40
-                                Layout.preferredHeight: 40
-                                radius: 20
-                                color: theme.selected
-
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: "P"
-                                    color: theme.accent
-                                    font.pixelSize: theme.fontTitle
-                                    font.bold: true
-                                }
-                            }
-
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 2
-
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: "PikPak"
-                                    color: theme.textPrimary
-                                    font.pixelSize: theme.fontBody
-                                    font.bold: true
-                                }
-
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: page.pikpak.loggedIn
-                                        ? "@" + page.pikpak.username + " · 磁力秒传与取链"
-                                        : "磁力秒传与播放取链"
-                                    color: theme.textMuted
-                                    font.pixelSize: theme.fontMeta
-                                    elide: Text.ElideRight
-                                }
-                            }
-
-                            Label {
-                                text: page.pikpak.status
-                                color: page.pikpak.loggedIn
-                                    ? theme.textSecondary
-                                    : theme.textMuted
-                                font.pixelSize: theme.fontMeta
-                            }
-
-                            Button {
-                                text: page.pikpak.restoring
-                                    ? "连接中…"
-                                    : (page.pikpak.loggedIn ? "退出登录" : "登录 PikPak")
-                                enabled: !page.pikpak.busy && !page.pikpak.restoring
-                                onClicked: {
-                                    if (page.pikpak.loggedIn)
-                                        page.pikpak.logout()
-                                    else
-                                        page.pikpakLoginRequested()
-                                }
-                            }
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            visible: page.pikpak.error.length > 0
-                            spacing: theme.gapSm
-
-                            Label {
-                                Layout.fillWidth: true
-                                text: page.pikpak.error
-                                color: theme.danger
-                                font.pixelSize: theme.fontMeta
-                                wrapMode: Text.Wrap
-                            }
-
-                            Button {
-                                text: "清除"
-                                onClicked: page.pikpak.clearError()
-                            }
-                        }
-
-                        Label {
-                            Layout.fillWidth: true
-                            text: page.pikpak.credentialsSaved
-                                ? "已记住密码，登录过期时会自动重新登录；凭据只保存在系统钥匙串。"
-                                : "账号令牌只保存在系统钥匙串；勾选「记住密码」后才会保存密码。"
-                            color: theme.textMuted
-                            font.pixelSize: theme.fontMeta
-                            wrapMode: Text.Wrap
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            visible: page.pikpak.credentialsSaved
-                            spacing: theme.gapSm
-
-                            Label {
-                                Layout.fillWidth: true
-                                text: "自动登录账号：" + page.pikpak.savedUsername
-                                color: theme.textSecondary
-                                font.pixelSize: theme.fontMeta
-                                elide: Text.ElideRight
-                            }
-
-                            Button {
-                                text: "忘记密码"
-                                enabled: !page.pikpak.busy
-                                onClicked: page.pikpak.forgetCredentials()
-                            }
-                        }
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 1
-                            color: theme.hairline
                         }
 
                         RowLayout {
@@ -268,6 +152,203 @@ Item {
                                     else
                                         page.bangumiLoginRequested()
                                 }
+                            }
+                        }
+                    }
+                }
+
+                // —— BT ——
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: btSettings.implicitHeight + theme.gapLg * 2
+                    radius: theme.radiusSurface
+                    color: theme.surfaceRaised
+                    border.color: theme.hairline
+
+                    ColumnLayout {
+                        id: btSettings
+                        anchors.fill: parent
+                        anchors.margins: theme.gapLg
+                        spacing: theme.gapMd
+
+                        Label {
+                            text: "BT"
+                            color: theme.textPrimary
+                            font.pixelSize: theme.fontSection
+                            font.bold: true
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: "磁力播放优先通过 PikPak 秒传取链；未登录、没有缓存或取链失败时自动回退 BT。"
+                            color: theme.textSecondary
+                            font.pixelSize: theme.fontBody
+                            wrapMode: Text.Wrap
+                            lineHeight: 1.4
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: theme.gapMd
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: theme.gapXs
+
+                                Label {
+                                    text: "PikPak 账号"
+                                    color: theme.textMuted
+                                    font.pixelSize: theme.fontMeta
+                                }
+
+                                TextField {
+                                    id: pikpakUserField
+                                    Layout.fillWidth: true
+                                    placeholderText: "邮箱或用户名"
+                                    selectByMouse: true
+                                    enabled: !page.pikpak.busy
+                                    onTextEdited: page.syncPikPakPasswordMask()
+                                    onEditingFinished: {
+                                        if (pikpakUserField.text.length === 0)
+                                            page.clearPikPakCredentials()
+                                        else
+                                            pikpakAutoSave.restart()
+                                    }
+                                    onAccepted: pikpakPasswordField.forceActiveFocus()
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: theme.gapXs
+
+                                Label {
+                                    text: "密码"
+                                    color: theme.textMuted
+                                    font.pixelSize: theme.fontMeta
+                                }
+
+                                TextField {
+                                    id: pikpakPasswordField
+                                    Layout.fillWidth: true
+                                    placeholderText: page.pikpak.busy
+                                        ? "正在登录…"
+                                        : (page.savedPikPakPassword()
+                                            ? page.pikpakPasswordMask
+                                            : "PikPak 密码")
+                                    echoMode: TextInput.Password
+                                    selectByMouse: true
+                                    enabled: !page.pikpak.busy
+                                    onActiveFocusChanged: {
+                                        if (!activeFocus)
+                                            page.syncPikPakPasswordMask()
+                                    }
+                                    onTextEdited: page.handlePikPakPasswordEdited()
+                                    onEditingFinished: pikpakAutoSave.restart()
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: theme.gapSm
+
+                            Label {
+                                visible: page.pikpak.loggedIn
+                                text: "连接正常，可以秒传取链"
+                                color: theme.success
+                                font.pixelSize: theme.fontMeta
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            Button {
+                                text: page.pikpak.busy ? "连接中…" : "测试"
+                                enabled: !page.pikpak.busy
+                                    && page.pikpak.captchaUrl.length === 0
+                                    && pikpakUserField.text.trim().length > 0
+                                    && (page.pikpakPasswordMasked
+                                        || pikpakPasswordField.text.length > 0
+                                        || page.savedPikPakPassword())
+                                onClicked: page.submitPikPakCredentials()
+                            }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: page.pikpak.credentialsSaved
+                                ? "账号和密码已自动保存在系统钥匙串，令牌过期会自动重登；清空账号就不再使用 PikPak。"
+                                : "填入账号和密码后会自动保存到系统钥匙串；清空账号就不再使用 PikPak。"
+                            color: theme.textMuted
+                            font.pixelSize: theme.fontMeta
+                            wrapMode: Text.Wrap
+                        }
+
+                        Timer {
+                            id: pikpakAutoSave
+                            interval: 500
+                            repeat: false
+                            onTriggered: page.autoSavePikPak()
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            visible: page.pikpak.captchaUrl.length > 0
+                            spacing: theme.gapSm
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: "PikPak 要求先完成人机验证"
+                                color: theme.textPrimary
+                                font.pixelSize: theme.fontBody
+                                font.bold: true
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: "在浏览器完成验证后，把页面给出的验证令牌粘贴到下面。"
+                                color: theme.textMuted
+                                font.pixelSize: theme.fontMeta
+                                wrapMode: Text.Wrap
+                            }
+
+                            Button {
+                                text: "打开验证页面"
+                                onClicked: Qt.openUrlExternally(page.pikpak.captchaUrl)
+                            }
+
+                            TextField {
+                                id: pikpakCaptchaField
+                                Layout.fillWidth: true
+                                placeholderText: "粘贴验证令牌（可选）"
+                                selectByMouse: true
+                                enabled: !page.pikpak.busy
+                                onAccepted: page.submitPikPakCaptcha()
+                            }
+
+                            Button {
+                                text: "验证后重试"
+                                enabled: !page.pikpak.busy
+                                onClicked: page.submitPikPakCaptcha()
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: page.pikpak.error.length > 0
+                            spacing: theme.gapSm
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: page.pikpak.error
+                                color: theme.danger
+                                font.pixelSize: theme.fontMeta
+                                wrapMode: Text.Wrap
+                            }
+
+                            Button {
+                                text: "清除"
+                                onClicked: page.pikpak.clearError()
                             }
                         }
                     }
@@ -467,5 +548,146 @@ Item {
         if (mode === 3)
             return "C：适合低分辨率或本身干净的片源，是增强档里 GPU 占用最低的一档。"
         return "当前不启用 Anime4K；GPU 占用最低。"
+    }
+
+    function submitPikPakCredentials() {
+        if (!page.pikpak)
+            return
+        pikpakAutoSave.stop()
+        var password = page.pikpakPasswordMasked ? "" : pikpakPasswordField.text
+        if (password.length === 0 && page.savedPikPakPassword()) {
+            if (page.pikpak.captchaUrl.length > 0)
+                page.pikpak.retryCaptcha(pikpakCaptchaField.text)
+            else
+                page.pikpak.loginWithSaved()
+            return
+        }
+        page.pikpak.login(pikpakUserField.text, password,
+                          pikpakCaptchaField.text, true)
+    }
+
+    function submitPikPakCaptcha() {
+        if (!page.pikpak)
+            return
+        var password = page.pikpakPasswordMasked ? "" : pikpakPasswordField.text
+        if (password.length > 0)
+            page.pikpak.login(pikpakUserField.text, password,
+                              pikpakCaptchaField.text, true)
+        else
+            page.pikpak.retryCaptcha(pikpakCaptchaField.text)
+    }
+
+    function clearPikPakCredentials() {
+        if (!page.pikpak)
+            return
+        pikpakAutoSave.stop()
+        page.pikpakPasswordMasked = false
+        pikpakUserField.text = ""
+        pikpakPasswordField.text = ""
+        pikpakCaptchaField.text = ""
+        page.pikpakPrefilledUser = ""
+        page.pikpak.clearError()
+        if (page.pikpak.loggedIn || page.pikpak.credentialsSaved)
+            page.pikpak.logout()
+    }
+
+    function autoSavePikPak() {
+        if (!page.pikpak || page.pikpak.busy)
+            return
+        if (pikpakUserField.text.trim().length === 0
+                || page.pikpakPasswordMasked
+                || pikpakPasswordField.text.length === 0)
+            return
+        page.submitPikPakCredentials()
+    }
+
+    function savedPikPakPassword() {
+        return page.pikpak
+            && page.pikpak.credentialsSaved
+            && page.pikpak.savedUsername.length > 0
+            && pikpakUserField.text.trim() === page.pikpak.savedUsername
+    }
+
+    function syncPikPakAccount() {
+        if (!page.pikpak)
+            return
+        var saved = page.pikpak.credentialsSaved ? page.pikpak.savedUsername : ""
+        if (saved.length === 0) {
+            if (!page.pikpak.loggedIn
+                    && pikpakUserField.text === page.pikpakPrefilledUser)
+                pikpakUserField.text = ""
+            page.pikpakPrefilledUser = ""
+            return
+        }
+        if (pikpakUserField.text.length === 0
+                || pikpakUserField.text === page.pikpakPrefilledUser) {
+            pikpakUserField.text = saved
+            page.pikpakPrefilledUser = saved
+        }
+    }
+
+    function syncPikPakPasswordMask() {
+        if (!page.pikpak)
+            return
+        if (page.pikpak.busy) {
+            if (page.pikpakPasswordMasked) {
+                page.pikpakPasswordMasked = false
+                pikpakPasswordField.text = ""
+            }
+            return
+        }
+        if (page.savedPikPakPassword()) {
+            if (pikpakPasswordField.text.length === 0 || page.pikpakPasswordMasked) {
+                page.pikpakPasswordMasked = true
+                pikpakPasswordField.text = page.pikpakPasswordMask
+            }
+        } else if (page.pikpakPasswordMasked) {
+            page.pikpakPasswordMasked = false
+            pikpakPasswordField.text = ""
+        }
+    }
+
+    function handlePikPakPasswordEdited() {
+        if (!page.pikpakPasswordMasked)
+            return
+        page.pikpakPasswordMasked = false
+        var typed = pikpakPasswordField.text.split(page.pikpakPasswordMask).join("")
+        if (typed.length > 0 && typed.indexOf("•") === -1) {
+            pikpakPasswordField.text = typed
+            pikpakPasswordField.cursorPosition = typed.length
+        } else {
+            pikpakPasswordField.text = ""
+        }
+    }
+
+    Connections {
+        target: page.pikpak
+        function onChanged() {
+            if (!page.pikpak)
+                return
+            if (page.pikpak.loggedIn && !page.pikpakWasLoggedIn) {
+                page.pikpakPasswordMasked = false
+                pikpakPasswordField.text = ""
+                pikpakCaptchaField.text = ""
+            }
+            page.pikpakWasLoggedIn = page.pikpak.loggedIn
+            page.syncPikPakAccount()
+            page.syncPikPakPasswordMask()
+        }
+    }
+
+    Component.onCompleted: {
+        page.syncPikPakAccount()
+        page.syncPikPakPasswordMask()
+    }
+
+    onVisibleChanged: {
+        if (!visible) {
+            page.pikpakPasswordMasked = false
+            pikpakPasswordField.text = ""
+            pikpakCaptchaField.text = ""
+        } else {
+            page.syncPikPakPasswordMask()
+        }
     }
 }

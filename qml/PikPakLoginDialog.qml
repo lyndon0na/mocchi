@@ -26,8 +26,7 @@ Dialog {
         if (useSavedPassword)
             pikpak.retryCaptcha(captchaField.text)
         else
-            pikpak.login(usernameField.text, passwordField.text, captchaField.text,
-                         rememberBox.checked)
+            pikpak.login(usernameField.text, passwordField.text, captchaField.text, true)
     }
 
     background: Rectangle {
@@ -165,17 +164,9 @@ Dialog {
             wrapMode: Text.Wrap
         }
 
-        CheckBox {
-            id: rememberBox
-            Layout.fillWidth: true
-            text: "记住密码，过期后自动重新登录"
-            checked: true
-            enabled: !dialog.pikpak.busy
-        }
-
         Label {
             Layout.fillWidth: true
-            text: "勾选后，账号和密码只保存在系统钥匙串，用于令牌失效时自动重新登录；"
+            text: "账号和密码只保存在系统钥匙串，用于令牌失效时自动重新登录；"
                 + "遇到人机验证仍需要你确认。"
             color: dialog.theme.textMuted
             font.pixelSize: dialog.theme.fontMeta

@@ -47,6 +47,10 @@ pub mod qobject {
         );
 
         #[qinvokable]
+        #[cxx_name = "loginWithSaved"]
+        fn login_with_saved(self: Pin<&mut Self>);
+
+        #[qinvokable]
         fn logout(self: Pin<&mut Self>);
 
         #[qinvokable]
@@ -235,6 +239,17 @@ impl qobject::PikPak {
             let mut rust = self.as_mut().rust_mut();
             rust.status = QString::from("正在退出…");
             rust.enqueue(Command::Logout);
+        }
+        self.as_mut().notify();
+    }
+
+    pub fn login_with_saved(mut self: Pin<&mut Self>) {
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.error = QString::default();
+            rust.captcha_url = QString::default();
+            rust.status = QString::from("正在使用保存的密码登录…");
+            rust.enqueue(Command::LoginSaved);
         }
         self.as_mut().notify();
     }

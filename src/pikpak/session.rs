@@ -502,6 +502,14 @@ impl PikPakSessionManager {
         )
     }
 
+    /// 设置页「用已保存的密码登录」：账号回填、密码留空时走这里。
+    pub fn login_with_saved(&mut self, config: &Config) -> Result<SessionView, SessionError> {
+        let view = self.login_with_remembered(config)?;
+        self.auto_login_attempted = false;
+        self.recovery_attempted = false;
+        Ok(view)
+    }
+
     /// 用户显式选择「记住密码」后才有值；密码本身不暴露给界面。
     pub fn remembered_username(&self) -> Option<String> {
         self.remembered

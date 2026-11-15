@@ -189,7 +189,6 @@ ApplicationWindow {
                     pikpak: pikpak
                     backend: backend
                     theme: theme
-                    onPikpakLoginRequested: pikpakLoginDialog.open()
                     onBangumiLoginRequested: loginDialog.open()
                     onBangumiLogoutRequested: bangumi.logout()
                 }
@@ -241,7 +240,7 @@ ApplicationWindow {
         target: pikpak
         function onChanged() {
             if ((pikpak.captchaUrl.length > 0 || pikpak.status === "需要人机验证")
-                    && !pikpakLoginDialog.visible)
+                    && !pikpakLoginDialog.visible && root.route !== 4)
                 pikpakLoginDialog.open()
         }
     }

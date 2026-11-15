@@ -63,6 +63,9 @@ Item {
     readonly property color dangerSurface: Qt.rgba(theme.danger.r,
                                                    theme.danger.g,
                                                    theme.danger.b, 0.12)
+    /// 成功 / 可用状态：与 danger 对称，用正文色叠一层绿色 tint。
+    readonly property color success: Qt.tint(theme.textPrimary,
+                                             Qt.rgba(0.06, 0.52, 0.30, 0.55))
     /// 视频底幕取正文色压到最暗，保持中性黑，避免界面色相把画面染色。
     readonly property color videoBackdrop: Qt.darker(theme.textPrimary, 20)
     /// 视频底幕始终接近黑色，这里的文字取系统 palette 里与底幕反差最大的一侧。

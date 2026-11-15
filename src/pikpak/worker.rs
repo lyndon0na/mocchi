@@ -59,6 +59,7 @@ pub enum Command {
         captcha: String,
         remember: bool,
     },
+    LoginSaved,
     Logout,
     ForgetCredentials,
     RetryCaptcha {
@@ -82,6 +83,7 @@ impl Command {
         match self {
             Self::RestoreSession => "恢复会话",
             Self::Login { .. } => "登录",
+            Self::LoginSaved => "用保存的密码登录",
             Self::Logout => "退出登录",
             Self::ForgetCredentials => "忘记密码",
             Self::RetryCaptcha { .. } => "验证后重试",
@@ -183,6 +185,7 @@ fn run(
                 captcha,
                 remember,
             } => worker.login(&username, &password, &captcha, remember),
+            Command::LoginSaved => worker.login_saved(),
             Command::Logout => worker.logout(),
             Command::ForgetCredentials => worker.forget_credentials(),
             Command::RetryCaptcha { captcha } => worker.retry_captcha(&captcha),
@@ -303,6 +306,17 @@ impl Worker {
             Err(error) => {
                 self.emit_error(error);
             }
+        }
+    }
+
+    fn login_saved(&mut self) {
+        eprintln!("[ani-qt] PikPak 后台：使用保存的密码登录");
+        match self.sessions.login_with_saved(&self.config) {
+            Ok(view) => {
+                self.magnet_cache.clear();
+                self.emit_view(Some(view), None);
+            }
+            Err(error) => self.emit_error(error),
         }
     }
 
