@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bangumi::auth::SessionView;
 use crate::bangumi::cache::Cache;
+use crate::bangumi::model::{Episode, EpisodeItem, Page};
 
 const SNAPSHOT_KEY: &str = "session-snapshot";
 const SNAPSHOT_TTL: Duration = Duration::from_secs(365 * 24 * 60 * 60);
@@ -102,6 +103,16 @@ impl SnapshotStore {
         }
         snapshot.collection_type = collection_type;
         let _ = self.save(&snapshot);
+    }
+
+    /// 同步读取剧集快照，让详情页在后台刷新开始前就能渲染旧列表。
+    pub fn load_episodes(&self, id: i32) -> Option<(Vec<EpisodeItem>, i32)> {
+        let key = format!("episodes-{id}-0");
+        let page = self.cache.load::<Page<Episode>>(&key, Duration::ZERO)?.data;
+        Some((
+            page.data.iter().map(EpisodeItem::from).collect(),
+            page.total,
+        ))
     }
 
     pub fn load_collections(&self, collection_type: i32) -> Option<CollectionSnapshot> {
@@ -249,5 +260,31 @@ mod tests {
         for collection_type in 0..=5 {
             assert!(store.load_collections(collection_type).is_none());
         }
+    }
+
+    #[test]
+    fn episode_snapshot_is_read_even_when_it_is_stale() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cache = Cache::at(dir.path());
+        let page = Page {
+            total: 12,
+            limit: 100,
+            offset: 0,
+            data: vec![Episode {
+                id: 7,
+                ep: 1.0,
+                name: "第一话".to_owned(),
+                ..Episode::default()
+            }],
+        };
+        cache.store("episodes-42-0", &page).expect("store");
+
+        let store = SnapshotStore::at(Cache::at(dir.path()));
+        let (items, total) = store.load_episodes(42).expect("episode snapshot");
+        assert_eq!(total, 12);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, 7);
+        assert_eq!(items[0].number, "1");
+        assert!(store.load_episodes(43).is_none());
     }
 }

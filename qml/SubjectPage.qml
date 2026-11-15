@@ -18,6 +18,14 @@ Item {
     property var metaItems: []
     property var tagItems: []
     property int activeType: 0
+    readonly property bool episodesLoading: bangumi ? bangumi.episodesLoading === true : false
+    readonly property bool bangumiBusy: bangumi ? bangumi.busy === true : false
+    property bool skeletonArmed: false
+    property bool detailSkeletonArmed: false
+    readonly property bool showEpisodeSkeleton: skeletonArmed
+        && episodes.length === 0 && episodesLoading
+    readonly property bool showDetailSkeleton: subjectId > 0 && subject === null
+        && bangumiBusy && detailSkeletonArmed
     property string lastSubjectJson: ""
     property string lastEpisodesJson: ""
     property string lastEpisodeStatesJson: ""
@@ -140,6 +148,28 @@ Item {
         }
     }
 
+    function syncEpisodeSkeleton() {
+        var waiting = episodes.length === 0 && episodesLoading
+        if (!waiting) {
+            skeletonDelay.stop()
+            skeletonArmed = false
+            return
+        }
+        if (!skeletonArmed && !skeletonDelay.running)
+            skeletonDelay.start()
+    }
+
+    function syncDetailSkeleton() {
+        var waiting = subjectId > 0 && subject === null && bangumiBusy
+        if (!waiting) {
+            detailSkeletonDelay.stop()
+            detailSkeletonArmed = false
+            return
+        }
+        if (!detailSkeletonArmed && !detailSkeletonDelay.running)
+            detailSkeletonDelay.start()
+    }
+
     function typeCount(type) {
         var count = 0
         for (var i = 0; i < episodes.length; i++) {
@@ -185,7 +215,9 @@ Item {
             return "▶ 继续 第 " + Math.round(resumeItem.episode) + " 集 · "
                 + Math.round((resumeItem.progress || 0) * 100) + "%"
         var item = firstPlayable()
-        return item ? "▶ 播放 第 " + episodeNumber(item) + " 集" : "暂无可播剧集"
+        if (item)
+            return "▶ 播放 第 " + episodeNumber(item) + " 集"
+        return episodesLoading ? "正在读取剧集…" : "暂无可播剧集"
     }
 
     function playPrimary() {
@@ -483,8 +515,27 @@ Item {
         resumeItem = null
         load()
         syncResume()
+        syncDetailSkeleton()
     }
     onActiveTypeChanged: refreshShown()
+    onEpisodesChanged: syncEpisodeSkeleton()
+    onEpisodesLoadingChanged: syncEpisodeSkeleton()
+    onSubjectChanged: syncDetailSkeleton()
+    onBangumiBusyChanged: syncDetailSkeleton()
+
+    Timer {
+        id: skeletonDelay
+        interval: 120
+        repeat: false
+        onTriggered: page.skeletonArmed = true
+    }
+
+    Timer {
+        id: detailSkeletonDelay
+        interval: 120
+        repeat: false
+        onTriggered: page.detailSkeletonArmed = true
+    }
 
     Connections {
         target: bangumi
@@ -517,16 +568,24 @@ Item {
         refreshEpisodes()
         refreshEpisodeStates()
         syncResume()
+        syncEpisodeSkeleton()
+        syncDetailSkeleton()
     }
     Item {
         anchors.fill: parent
 
-        StatusView {
+        DetailSkeleton {
             anchors.fill: parent
             theme: page.theme
-            visible: !page.subject && bangumi.busy
-            detail: "正在读取番剧详情…"
-            busy: true
+            visible: page.showDetailSkeleton
+            contentWidth: page.contentWidth
+            heroHeight: page.heroHeight
+            posterHeight: page.posterHeight
+            posterWidth: page.posterWidth
+            titleSize: page.titleSize
+            gridWidth: page.gridWidth
+            gridColumns: page.gridColumns
+            tileWidth: page.tileWidth
         }
 
         StatusView {
@@ -970,6 +1029,13 @@ Item {
                         }
                     }
 
+                    Label {
+                        visible: page.episodes.length > 0 && page.episodesLoading
+                        text: "更新中…"
+                        color: theme.textMuted
+                        font.pixelSize: 11
+                    }
+
                     Item { Layout.fillWidth: true }
 
                     KFlatButton {
@@ -1008,7 +1074,8 @@ Item {
                         anchors.fill: parent
                         clip: true
                         contentWidth: width
-                        contentHeight: epGrid.height + theme.gapSm
+                        contentHeight: (page.showEpisodeSkeleton
+                            ? epSkeleton.height : epGrid.height) + theme.gapSm
                         boundsBehavior: Flickable.StopAtBounds
                         ScrollBar.vertical: KScrollBar { theme: page.theme }
 
@@ -1016,6 +1083,7 @@ Item {
                             id: epGrid
                             width: epFlick.width
                             spacing: theme.gapSm
+                            visible: !page.showEpisodeSkeleton
 
                             Repeater {
                                 model: page.shownEpisodes
@@ -1047,12 +1115,49 @@ Item {
                             }
                         }
 
+                        Flow {
+                            id: epSkeleton
+                            width: epFlick.width
+                            spacing: theme.gapSm
+                            visible: page.showEpisodeSkeleton
+
+                            Repeater {
+                                model: Math.max(1, page.gridColumns * 2)
+
+                                delegate: EpisodeSkeletonTile {
+                                    theme: page.theme
+                                    tileWidth: page.tileWidth
+                                }
+                            }
+
+                            SequentialAnimation on opacity {
+                                running: epSkeleton.visible
+                                loops: Animation.Infinite
+
+                                NumberAnimation {
+                                    from: 1
+                                    to: 0.55
+                                    duration: 900
+                                    easing.type: Easing.InOutSine
+                                }
+
+                                NumberAnimation {
+                                    from: 0.55
+                                    to: 1
+                                    duration: 900
+                                    easing.type: Easing.InOutSine
+                                }
+                            }
+                        }
+
                     }
 
                     StatusView {
                         anchors.fill: parent
                         theme: page.theme
-                        visible: page.shownEpisodes.length === 0 && !bangumi.busy
+                        visible: page.shownEpisodes.length === 0
+                            && !page.showEpisodeSkeleton
+                            && (!page.episodesLoading || page.episodes.length > 0)
                         title: "这个分类还没有剧集"
                         detail: "换一个剧集分类看看，或稍后刷新。"
                     }
@@ -1061,7 +1166,7 @@ Item {
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.rightMargin: theme.gapLg
-                    visible: bangumi.episodesHasMore
+                    visible: bangumi.episodesHasMore && !page.episodesLoading
 
                     Item { Layout.fillWidth: true }
 

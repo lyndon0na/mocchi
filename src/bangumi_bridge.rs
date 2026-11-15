@@ -55,6 +55,7 @@ pub mod qobject {
         #[qproperty(i32, episodes_total, cxx_name = "episodesTotal", READ, NOTIFY = changed)]
         #[qproperty(i32, episodes_offset, cxx_name = "episodesOffset", READ, NOTIFY = changed)]
         #[qproperty(bool, episodes_has_more, cxx_name = "episodesHasMore", READ, NOTIFY = changed)]
+        #[qproperty(bool, episodes_loading, cxx_name = "episodesLoading", READ, NOTIFY = changed)]
         #[qproperty(QString, episode_states_json, cxx_name = "episodeStatesJson", READ, NOTIFY = changed)]
         #[qproperty(bool, episode_states_ready, cxx_name = "episodeStatesReady", READ, NOTIFY = changed)]
         #[qproperty(bool, episode_states_collected, cxx_name = "episodeStatesCollected", READ, NOTIFY = changed)]
@@ -197,6 +198,8 @@ pub struct BangumiRust {
     episodes_total: i32,
     episodes_offset: i32,
     episodes_has_more: bool,
+    episodes_loading: bool,
+    episodes_subject_id: i32,
     episode_states_json: QString,
     episode_states_ready: bool,
     episode_states_collected: bool,
@@ -309,6 +312,8 @@ impl Default for BangumiRust {
             episodes_total: 0,
             episodes_offset: 0,
             episodes_has_more: false,
+            episodes_loading: false,
+            episodes_subject_id: 0,
             episode_states_json: QString::from("{}"),
             episode_states_ready: false,
             episode_states_collected: false,
@@ -675,6 +680,7 @@ impl qobject::Bangumi {
         rust.subject_generation = rust.subject_generation.wrapping_add(1);
         let generation = rust.subject_generation;
         rust.subject_id = id;
+        rust.episodes_loading = false;
         rust.clear_subject_collection();
         rust.subject_view = None;
         rust.subject_json = QString::from("null");
@@ -691,12 +697,31 @@ impl qobject::Bangumi {
         rust.episodes_generation = rust.episodes_generation.wrapping_add(1);
         let generation = rust.episodes_generation;
         let offset = offset.max(0);
-        if offset == 0 {
+        // 同一部番刷新时保留上一份快照，等新数据到了再整体替换；
+        // 切换条目或分页加载才清空列表。
+        let same_subject = rust.episodes_subject_id == id;
+        if !same_subject {
             rust.episode_items.clear();
             rust.episodes_json = QString::from("[]");
+            rust.episodes_total = 0;
+            rust.episodes_offset = 0;
+            rust.episodes_has_more = false;
         }
-        rust.episodes_offset = offset;
-        rust.episodes_has_more = false;
+        if offset == 0 && rust.episode_items.is_empty() {
+            if let Some((items, total)) = rust.snapshot.load_episodes(id) {
+                rust.episode_items = items;
+                rust.episodes_json = json_qstring(&rust.episode_items);
+                rust.episodes_total = total;
+                rust.episodes_offset = rust.episode_items.len() as i32;
+                rust.episodes_has_more = rust.episodes_offset < rust.episodes_total;
+            }
+        }
+        rust.episodes_subject_id = id;
+        if offset > 0 {
+            rust.episodes_offset = offset;
+            rust.episodes_has_more = false;
+        }
+        rust.episodes_loading = true;
         rust.error = QString::default();
         rust.status = QString::from("正在读取剧集…");
         rust.enqueue(Command::Episodes {
@@ -1261,6 +1286,7 @@ impl qobject::Bangumi {
                                 }
                             }
                             rust.episodes_json = json_qstring(&rust.episode_items);
+                            rust.episodes_subject_id = id;
                             rust.episodes_total = total;
                             rust.episodes_offset = offset + rust.episode_items.len() as i32;
                             rust.episodes_has_more = rust.episodes_offset < rust.episodes_total;
@@ -1281,6 +1307,9 @@ impl qobject::Bangumi {
                             } else {
                                 QString::from("离线，显示缓存")
                             };
+                        }
+                        if final_event {
+                            rust.episodes_loading = false;
                         }
                     }
                     if final_event {

@@ -30,6 +30,8 @@ const QML_FILES: &[&str] = &[
     "qml/BtEpisodeDialog.qml",
     "qml/SubjectCard.qml",
     "qml/EpisodeTile.qml",
+    "qml/EpisodeSkeletonTile.qml",
+    "qml/DetailSkeleton.qml",
     "qml/StatusView.qml",
     "qml/ErrorBanner.qml",
     "qml/SettingsPage.qml",
