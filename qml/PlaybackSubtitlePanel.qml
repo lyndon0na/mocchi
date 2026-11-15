@@ -11,6 +11,7 @@ Rectangle {
     property bool open: false
     property Item anchorItem: null
     property real popupBottom: 0
+    property real rightInset: 0
 
     signal closeRequested()
 
@@ -37,7 +38,7 @@ Rectangle {
     ]
 
     anchors.right: parent.right
-    anchors.rightMargin: theme ? theme.gapLg : 16
+    anchors.rightMargin: (theme ? theme.gapLg : 16) + rightInset
     y: popupBottom - height
     width: 320
     height: Math.min(body.implicitHeight + (theme ? theme.gapLg : 16) * 2,

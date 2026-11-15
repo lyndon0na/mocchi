@@ -11,6 +11,9 @@ ToolButton {
     property int iconSize: 18
     property real iconOpacity: 0.9
     property color iconColor: theme ? theme.mediaText : "transparent"
+    property color hoverColor: theme ? theme.mediaHover : "transparent"
+    property color pressedColor: theme ? theme.mediaPressed : "transparent"
+    property color selectedColor: theme ? theme.mediaSelected : "transparent"
     property bool selected: false
 
     implicitWidth: 34
@@ -21,9 +24,9 @@ ToolButton {
     background: Rectangle {
         radius: control.theme ? control.theme.radiusSmall : 4
         color: !control.enabled ? "transparent"
-             : control.down ? (control.theme ? control.theme.mediaPressed : "transparent")
-             : control.hovered ? (control.theme ? control.theme.mediaHover : "transparent")
-             : control.selected ? (control.theme ? control.theme.mediaSelected : "transparent")
+             : control.down ? control.pressedColor
+             : control.hovered ? control.hoverColor
+             : control.selected ? control.selectedColor
              : "transparent"
     }
 

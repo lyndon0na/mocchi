@@ -71,6 +71,8 @@ pub mod qobject {
         #[qproperty(QString, resolve_status, cxx_name = "resolveStatus", READ, NOTIFY = changed)]
         #[qproperty(i32, context_subject_id, cxx_name = "contextSubjectId", READ, NOTIFY = changed)]
         #[qproperty(f64, context_episode, cxx_name = "contextEpisode", READ, NOTIFY = changed)]
+        #[qproperty(i32, context_episode_type, cxx_name = "contextEpisodeType", READ, NOTIFY = changed)]
+        #[qproperty(QString, context_episode_label, cxx_name = "contextEpisodeLabel", READ, NOTIFY = changed)]
         #[qproperty(QString, continue_json, cxx_name = "continueJson", READ, NOTIFY = changed)]
         #[qproperty(bool, can_try_next_source, cxx_name = "canTryNextSource", READ, NOTIFY = changed)]
         #[qproperty(QString, sources_json, cxx_name = "sourcesJson", READ, NOTIFY = changed)]
@@ -339,6 +341,8 @@ pub struct PlayerRust {
     playback_source: String,
     context_subject_id: i32,
     context_episode: f64,
+    context_episode_type: i32,
+    context_episode_label: QString,
     continue_json: QString,
     can_try_next_source: bool,
     sources_json: QString,
@@ -407,6 +411,8 @@ impl Default for PlayerRust {
             playback_source: String::new(),
             context_subject_id: 0,
             context_episode: 0.0,
+            context_episode_type: 0,
+            context_episode_label: QString::default(),
             continue_json,
             can_try_next_source: false,
             sources_json: QString::from("[]"),
@@ -851,6 +857,10 @@ impl qobject::Player {
             context.meta.title = file_name.clone();
         }
         let title = context.meta.title.clone();
+        let subject_id = context.meta.subject_id;
+        let episode = context.meta.episode;
+        let episode_type = context.meta.episode_type;
+        let episode_label = context.meta.episode_label.clone();
         let history_key = context.key();
 
         {
@@ -893,6 +903,10 @@ impl qobject::Player {
             rust.status = QString::from("正在打开…");
             rust.title = QString::from(title.as_str());
             rust.file_name = QString::from(file_name.as_str());
+            rust.context_subject_id = subject_id;
+            rust.context_episode = episode;
+            rust.context_episode_type = episode_type;
+            rust.context_episode_label = QString::from(episode_label.as_str());
             rust.playing = false;
             rust.paused = false;
             rust.position = 0.0;
@@ -1118,6 +1132,8 @@ impl qobject::Player {
             .collect::<Vec<_>>();
         let display_title = base.meta.title.clone();
         let context_episode = base.meta.episode;
+        let context_episode_type = base.meta.episode_type;
+        let context_episode_label = base.meta.episode_label.clone();
 
         {
             let mut rust = self.as_mut().rust_mut();
@@ -1165,6 +1181,8 @@ impl qobject::Player {
             rust.file_name = QString::default();
             rust.context_subject_id = subject_id;
             rust.context_episode = context_episode;
+            rust.context_episode_type = context_episode_type;
+            rust.context_episode_label = QString::from(context_episode_label.as_str());
             rust.playing = false;
             rust.paused = false;
             rust.position = 0.0;
@@ -1433,6 +1451,8 @@ impl qobject::Player {
         let title = context.meta.title.clone();
         let subject_id = context.meta.subject_id;
         let episode = context.meta.episode;
+        let episode_type = context.meta.episode_type;
+        let episode_label = context.meta.episode_label.clone();
         let generation = worker::service().begin_playback();
         {
             let mut rust = self.as_mut().rust_mut();
@@ -1460,6 +1480,8 @@ impl qobject::Player {
             rust.file_name = QString::default();
             rust.context_subject_id = subject_id;
             rust.context_episode = episode;
+            rust.context_episode_type = episode_type;
+            rust.context_episode_label = QString::from(episode_label.as_str());
             rust.playing = false;
             rust.paused = false;
             rust.position = 0.0;
@@ -1537,6 +1559,8 @@ impl qobject::Player {
         let title = context.meta.title.clone();
         let subject_id = context.meta.subject_id;
         let episode = context.meta.episode;
+        let episode_type = context.meta.episode_type;
+        let episode_label = context.meta.episode_label.clone();
         let episode_hint = episode_number(context.meta.episode);
         {
             let mut rust = self.as_mut().rust_mut();
@@ -1560,6 +1584,8 @@ impl qobject::Player {
             rust.file_name = QString::default();
             rust.context_subject_id = subject_id;
             rust.context_episode = episode;
+            rust.context_episode_type = episode_type;
+            rust.context_episode_label = QString::from(episode_label.as_str());
             rust.playing = false;
             rust.paused = false;
             rust.position = 0.0;

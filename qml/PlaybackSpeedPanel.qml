@@ -11,6 +11,7 @@ Rectangle {
     property bool open: false
     property int current: 100
     property real popupBottom: 0
+    property real rightInset: 0
 
     signal speedEdited(int percent)
     signal speedCommitted(int percent)
@@ -18,7 +19,7 @@ Rectangle {
     readonly property int speedStep: 5
 
     anchors.right: parent.right
-    anchors.rightMargin: theme ? theme.gapLg : 16
+    anchors.rightMargin: (theme ? theme.gapLg : 16) + rightInset
     y: popupBottom - height
     width: 300
     height: 106

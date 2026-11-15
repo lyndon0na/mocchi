@@ -12,6 +12,7 @@ Item {
 
     property var backend
     property var theme
+    property var episodePage: null
     property bool active: false
     property bool isFullscreen: false
     signal back()
@@ -19,6 +20,7 @@ Item {
     signal retrySearchRequested()
     signal chooseSourceRequested()
     signal nextPlayRequested(var item)
+    signal episodePlayRequested(var item)
 
     property string currentVideo: ""
     property bool chromeVisible: true
@@ -29,6 +31,16 @@ Item {
     property bool episodeSearchBusy: false
     property bool episodeSearchFailed: false
     property string episodeSearchMessage: ""
+    property bool episodePanelOpen: true
+
+    readonly property int episodePanelWidth: 300
+    readonly property bool episodePanelAvailable: backend !== null
+        && backend.contextSubjectId > 0
+        && episodePage !== null
+        && episodePage.subjectId === backend.contextSubjectId
+    // 全屏时强制收起侧栏，退出全屏后再恢复用户之前的展开状态。
+    readonly property bool episodePanelShown: episodePanelAvailable
+        && episodePanelOpen && !isFullscreen
 
     property bool seeking: false
     property bool volumeOpen: false
@@ -69,6 +81,8 @@ Item {
 
     function refreshSources() {
         if (backend === null)
+            return
+        if (episodeSearchBusy)
             return
         var text = backend.sourcesJson || "[]"
         if (text === lastSourcesJson)
@@ -128,10 +142,21 @@ Item {
         if (backend === null)
             return
         refreshSources()
+        syncEpisodeContext()
         if (!page.speedOpen)
             page.speedPercent = Math.round(backend.speed * 100)
         if (page.active)
             refreshChapters()
+    }
+
+    // 从“继续观看”进入播放器时，详情页可能还停在上一条目；
+    // 这里按播放上下文把详情页切到当前番剧，右侧面板才能列出本篇。
+    function syncEpisodeContext() {
+        if (backend === null || episodePage === null)
+            return
+        var id = backend.contextSubjectId
+        if (id > 0 && episodePage.subjectId !== id)
+            episodePage.ensureSubject(id)
     }
 
     function stepVolume(delta) {
@@ -607,6 +632,7 @@ Item {
     Item {
         id: videoArea
         anchors.fill: parent
+        anchors.rightMargin: page.episodePanelShown ? page.episodePanelWidth : 0
 
         MpvVideo {
             id: video
@@ -837,6 +863,39 @@ Item {
         }
     }
 
+    PlayerEpisodePanel {
+        id: episodePanel
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.right: parent.right
+        width: page.episodePanelWidth
+        visible: page.episodePanelShown
+        z: 1
+        theme: page.theme
+        backend: page.backend
+        episodePage: page.episodePage
+        sources: page.sources
+        searchBusy: page.episodeSearchBusy
+        searchFailed: page.episodeSearchFailed
+        searchMessage: page.episodeSearchMessage
+
+        onCloseRequested: page.episodePanelOpen = false
+        onEpisodeRequested: function (item) {
+            page.episodePlayRequested(item)
+            page.showChrome()
+        }
+        onSourceRequested: function (index) {
+            if (page.backend !== null)
+                page.backend.playSource(index)
+            page.showChrome()
+        }
+        onNextSourceRequested: {
+            if (page.backend !== null)
+                page.backend.playNextSource()
+            page.showChrome()
+        }
+    }
+
     Timer {
         id: hideTimer
         interval: 2500
@@ -881,6 +940,7 @@ Item {
         refreshSources()
         refreshChapters()
         speedPercent = Math.round(backend.speed * 100)
+        syncEpisodeContext()
     }
 
     onActiveChanged: {
@@ -888,6 +948,7 @@ Item {
             page.showChrome()
             page.refreshChapters()
             page.speedPercent = Math.round(page.backend.speed * 100)
+            page.syncEpisodeContext()
         } else {
             page.cancelNext()
             page.chromeVisible = true
@@ -897,6 +958,25 @@ Item {
             hideTimer.stop()
             trackMenu.close()
         }
+    }
+
+    onEpisodePageChanged: {
+        if (page.active)
+            page.syncEpisodeContext()
+    }
+
+    onEpisodeSearchBusyChanged: {
+        if (!page.episodeSearchBusy || page.backend === null)
+            return
+        // 切集后先清掉上一集的候选，避免面板在搜源期间还显示旧片源。
+        page.sources = []
+        page.lastSourcesJson = ""
+    }
+
+    onEpisodeSearchFailedChanged: {
+        // 搜源失败时旧片源通常还在播，恢复它的候选方便继续换源。
+        if (page.episodeSearchFailed)
+            page.refreshSources()
     }
 
     onChromePinnedChanged: {
@@ -914,6 +994,7 @@ Item {
         id: topBar
         anchors.left: parent.left
         anchors.right: parent.right
+        anchors.rightMargin: page.episodePanelShown ? page.episodePanelWidth : 0
         anchors.top: parent.top
         height: 64
         enabled: page.chromeVisible
@@ -995,6 +1076,19 @@ Item {
             }
 
             PlayerIconButton {
+                id: episodeButton
+                visible: page.episodePanelAvailable && !page.isFullscreen
+                selected: page.episodePanelOpen
+                theme: page.theme
+                iconName: "layout-sidebar"
+                Accessible.name: qsTr("剧集与片源")
+                onClicked: {
+                    page.closeFloatingPanels()
+                    page.episodePanelOpen = !page.episodePanelOpen
+                }
+            }
+
+            PlayerIconButton {
                 id: sourceButton
                 visible: page.sources.length > 1
                 theme: page.theme
@@ -1027,6 +1121,7 @@ Item {
         id: bottomBar
         anchors.left: parent.left
         anchors.right: parent.right
+        anchors.rightMargin: page.episodePanelShown ? page.episodePanelWidth : 0
         anchors.bottom: parent.bottom
         height: 84
         enabled: page.chromeVisible
@@ -1423,6 +1518,7 @@ Item {
         open: page.speedOpen
         current: page.speedPercent
         popupBottom: page.popupBottomY
+        rightInset: page.episodePanelShown ? page.episodePanelWidth : 0
         z: 5
 
         onSpeedEdited: function (percent) { page.previewSpeed(percent) }
@@ -1436,6 +1532,7 @@ Item {
         open: page.subStyleOpen
         anchorItem: bottomBar
         popupBottom: page.popupBottomY
+        rightInset: page.episodePanelShown ? page.episodePanelWidth : 0
         z: 5
 
         onCloseRequested: {
@@ -1447,7 +1544,7 @@ Item {
     Rectangle {
         id: osd
 
-        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.horizontalCenter: videoArea.horizontalCenter
         anchors.bottom: bottomBar.top
         anchors.bottomMargin: page.theme.gapMd
         width: osdLabel.implicitWidth + page.theme.gapXl
@@ -1483,7 +1580,7 @@ Item {
         color: page.theme.mediaSurface
         visible: shown
         z: 7
-        x: Math.max(page.theme.gapSm, Math.min(page.width - width - page.theme.gapSm,
+        x: Math.max(page.theme.gapSm, Math.min(videoArea.width - width - page.theme.gapSm,
                                                 page.chapterHoverX - width / 2))
 
         Label {
@@ -1501,10 +1598,10 @@ Item {
     Rectangle {
         id: nextOverlay
         visible: page.pendingNext !== null
-        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.horizontalCenter: videoArea.horizontalCenter
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 92
-        width: Math.min(parent.width - 32, 460)
+        width: Math.min(videoArea.width - 32, 460)
         implicitHeight: nextRow.implicitHeight + 20
         radius: page.theme.mediaRadius
         color: page.theme.mediaSurface

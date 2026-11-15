@@ -238,6 +238,22 @@ Item {
         bangumi.loadEpisodes(subjectId, 0)
     }
 
+    // 播放器右侧面板可能从“继续观看”进入，此时详情页不一定是同一条目。
+    // 切过去时先清空旧条目，避免面板短暂显示上一部番的剧集。
+    function ensureSubject(id) {
+        if (id <= 0)
+            return
+        if (subjectId !== id) {
+            subject = null
+            episodes = []
+            shownEpisodes = []
+            episodeStates = ({})
+            subjectId = id
+        } else if (episodes.length === 0) {
+            load()
+        }
+    }
+
     function syncFromBackend() {
         if (bangumi.subjectJson !== lastSubjectJson) {
             lastSubjectJson = bangumi.subjectJson
@@ -289,6 +305,12 @@ Item {
             if (subject.name_cn && titles.indexOf(subject.name_cn) < 0)
                 titles.push(subject.name_cn)
         }
+        // 从播放器右侧面板切集时，剧集可能比条目详情先到；用播放上下文里的标题兜底。
+        if (titles.length === 0 && backend && backend.contextSubjectId === subjectId
+                && backend.title.length > 0) {
+            var split = backend.title.indexOf(" · ")
+            titles.push(split > 0 ? backend.title.slice(0, split) : backend.title)
+        }
         return titles
     }
 
@@ -313,7 +335,7 @@ Item {
     }
 
     function startAutoPlay(number, label, titles, episodeId) {
-        var title = subject ? subject.title : ""
+        var title = subject ? subject.title : (titles.length > 0 ? titles[0] : "")
         var playTitle = title.length > 0 ? title + " · " + label : label
         episodeRequest = {
             subjectId: subjectId,

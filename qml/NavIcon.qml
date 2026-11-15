@@ -30,6 +30,7 @@ Item {
                   + " M16 4h2a2 2 0 0 1 2 2v2 M16 20h2a2 2 0 0 0 2 -2v-2",
         minimize: "M15 19v-2a2 2 0 0 1 2 -2h2 M15 5v2a2 2 0 0 0 2 2h2"
                   + " M5 15h2a2 2 0 0 1 2 2v2 M5 9h2a2 2 0 0 0 2 -2v-2",
+        "layout-sidebar": "M4 4h16v16h-16z M9 4v16",
         x: "M18 6l-12 12 M6 6l12 12",
         minus: "M5 12l14 0",
         plus: "M12 5l0 14 M5 12l14 0",

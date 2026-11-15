@@ -213,6 +213,7 @@ ApplicationWindow {
         active: root.playerMode
         backend: backend
         theme: theme
+        episodePage: subjectPage
         episodeSearchBusy: subjectPage.episodeSearchBusy
         episodeSearchFailed: subjectPage.episodeSearchFailed
         episodeSearchMessage: subjectPage.episodeSearchMessage
@@ -222,6 +223,7 @@ ApplicationWindow {
         onRetrySearchRequested: subjectPage.retryEpisodePlay()
         onChooseSourceRequested: subjectPage.openEpisodeSourceDialog()
         onNextPlayRequested: function (item) { subjectPage.playNextEpisode(item) }
+        onEpisodePlayRequested: function (item) { subjectPage.playNextEpisode(item) }
     }
 
     LoginDialog {
