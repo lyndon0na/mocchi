@@ -96,7 +96,7 @@ Item {
                 spacing: 2
 
                 Label {
-                    text: "我的番剧"
+                    text: "追番"
                     color: theme.textPrimary
                     font.pixelSize: theme.fontDisplay
                     font.bold: true

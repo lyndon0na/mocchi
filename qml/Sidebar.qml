@@ -9,24 +9,32 @@ Rectangle {
     property int currentRoute: 0
     signal navigate(int index)
 
-    color: "transparent"
-    implicitWidth: 208
+    color: Qt.tint(theme.surface, Qt.rgba(theme.textPrimary.r,
+                                          theme.textPrimary.g,
+                                          theme.textPrimary.b, 0.04))
+    implicitWidth: 188
+
+    Rectangle {
+        anchors.right: parent.right
+        width: 1
+        height: parent.height
+        color: theme.hairline
+    }
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.leftMargin: theme.gapLg
-        anchors.rightMargin: theme.gapMd
-        anchors.topMargin: theme.gapLg
-        anchors.bottomMargin: theme.gapLg
-        spacing: theme.gapSm
+        anchors.leftMargin: theme.gapSm
+        anchors.rightMargin: theme.gapSm
+        anchors.topMargin: theme.gapMd
+        anchors.bottomMargin: theme.gapMd
+        spacing: theme.gapXs
 
         Repeater {
             model: [
-                { label: "番剧库", route: 0 },
-                { label: "我的番剧", route: 5 },
-                { label: "搜索", route: 1 },
-                { label: "播放器", route: 3 },
-                { label: "设置", route: 4 }
+                { label: "首页", route: 0, icon: "layout-grid" },
+                { label: "追番", route: 5, icon: "heart" },
+                { label: "搜索", route: 1, icon: "search" },
+                { label: "设置", route: 4, icon: "settings" }
             ]
 
             delegate: Button {
@@ -38,15 +46,33 @@ Rectangle {
                 text: modelData.label
                 onClicked: sidebar.navigate(modelData.route)
 
-                contentItem: Text {
-                    text: navButton.text
-                    color: sidebar.currentRoute === modelData.route
-                        ? sidebar.theme.accent
-                        : sidebar.theme.textSecondary
-                    font.pixelSize: sidebar.theme.fontBody
-                    font.bold: sidebar.currentRoute === modelData.route
-                    leftPadding: sidebar.theme.gapMd
-                    verticalAlignment: Text.AlignVCenter
+                contentItem: Item {
+                    Row {
+                        anchors.left: parent.left
+                        anchors.leftMargin: sidebar.theme.gapMd
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: sidebar.theme.gapSm
+
+                        NavIcon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 18
+                            height: 18
+                            name: modelData.icon
+                            color: sidebar.currentRoute === modelData.route
+                                ? sidebar.theme.accent
+                                : sidebar.theme.textSecondary
+                        }
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: navButton.text
+                            color: sidebar.currentRoute === modelData.route
+                                ? sidebar.theme.accent
+                                : sidebar.theme.textSecondary
+                            font.pixelSize: sidebar.theme.fontBody
+                            font.bold: sidebar.currentRoute === modelData.route
+                        }
+                    }
                 }
 
                 background: Rectangle {
