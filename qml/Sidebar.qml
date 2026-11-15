@@ -23,6 +23,7 @@ Rectangle {
         Repeater {
             model: [
                 { label: "番剧库", route: 0 },
+                { label: "我的番剧", route: 5 },
                 { label: "搜索", route: 1 },
                 { label: "播放器", route: 3 },
                 { label: "设置", route: 4 }

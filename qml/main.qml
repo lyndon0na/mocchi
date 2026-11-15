@@ -11,11 +11,16 @@ ApplicationWindow {
     minimumWidth: 900
     minimumHeight: 620
     visible: true
-    readonly property string sectionTitle: root.route === 0
-        ? "番剧库"
-        : (root.route === 1 ? "搜索"
-            : (root.route === 2 ? "番剧详情"
-                : (root.route === 4 ? "设置" : "播放器")))
+    readonly property string sectionTitle: {
+        switch (root.route) {
+        case 0: return "番剧库"
+        case 1: return "搜索"
+        case 2: return "番剧详情"
+        case 4: return "设置"
+        case 5: return "我的番剧"
+        default: return "播放器"
+        }
+    }
     title: root.playerMode && backend.title.length > 0
         ? backend.title + " · ani-qt"
         : "ani-qt · " + root.sectionTitle
@@ -55,13 +60,15 @@ ApplicationWindow {
         id: pikpak
     }
 
-    // 0 番剧库 / 1 搜索 / 2 详情 / 3 播放器 / 4 设置
+    // 0 番剧库 / 1 搜索 / 2 详情 / 3 播放器 / 4 设置 / 5 我的番剧
     property int route: 0
     property int previousRoute: 0
     property int detailReturnRoute: 0
     readonly property bool playerMode: route === 3
-    // StackLayout 不含播放器页，设置页固定在第 4 个位置。
-    readonly property int sectionIndex: route === 4 ? 3 : Math.min(route, 2)
+    // StackLayout 不含播放器页：设置页固定在第 4 个位置，我的番剧页紧随其后。
+    readonly property int sectionIndex: route === 4
+        ? 3
+        : (route === 5 ? 4 : Math.min(route, 2))
 
     function navigate(index) {
         if (index === 3 && route !== 3)
@@ -146,11 +153,8 @@ ApplicationWindow {
 
                 LibraryPage {
                     id: libraryPage
-                    bangumi: bangumi
                     backend: backend
                     theme: theme
-                    onOpenSubject: function (id) { root.openSubject(id) }
-                    onLoginRequested: loginDialog.open()
                     onResumeRequested: function (key) {
                         backend.resumeHistory(key)
                         root.enterPlayer()
@@ -187,6 +191,14 @@ ApplicationWindow {
                     onPikpakLoginRequested: pikpakLoginDialog.open()
                     onBangumiLoginRequested: loginDialog.open()
                     onBangumiLogoutRequested: bangumi.logout()
+                }
+
+                MyAnimePage {
+                    id: myAnimePage
+                    bangumi: bangumi
+                    theme: theme
+                    onOpenSubject: function (id) { root.openSubject(id) }
+                    onLoginRequested: loginDialog.open()
                 }
             }
         }
