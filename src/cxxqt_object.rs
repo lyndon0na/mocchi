@@ -492,6 +492,14 @@ fn episode_number(episode: f64) -> Option<u32> {
     None
 }
 
+/// 候选片源在本地已有完整 BT 缓存时直接走本地，省掉一次 PikPak 取链。
+///
+/// 只读缓存的元数据和目标文件已分配的磁盘块，不联网。点集、自动回退和
+/// 手动换源都走这里，行为和续播保持同一套判断。
+fn has_complete_cache(source: &str, episode: f64) -> bool {
+    local_cache(&BtConfig::from_env(), source, episode_number(episode)).is_complete()
+}
+
 fn file_title(path: &str) -> String {
     let clean = path.split(['?', '#']).next().unwrap_or(path);
     clean
@@ -965,11 +973,20 @@ impl qobject::Player {
         } else {
             Some(SourceKind::Torrent)
         };
+        if prefer_pikpak && is_pikpak_source && has_complete_cache(&source, episode) {
+            self.as_mut().open_bt_with_context_note(
+                source,
+                context,
+                Some(String::from("本地缓存")),
+            );
+            return;
+        }
         self.as_mut()
             .open_playback_source(source, context, prefer_pikpak && is_pikpak_source);
     }
 
-    /// 自动选一条片源开播：先探测前两条 PikPak 缓存，再只启动一条候选。
+    /// 自动选一条片源开播：本地已有完整缓存的候选直接开本地，否则先探测
+    /// 前两条 PikPak 缓存，再只启动一条候选。
     #[allow(clippy::too_many_arguments)]
     pub fn play_best(
         mut self: Pin<&mut Self>,
@@ -1006,13 +1023,22 @@ impl qobject::Player {
             cover.to_string(),
             String::new(),
         );
-        let probe_indices = candidates
-            .iter()
-            .enumerate()
-            .filter(|(_, candidate)| candidate.prefer_pikpak)
-            .map(|(index, _)| index)
-            .take(2)
-            .collect::<Vec<_>>();
+        // 按候选顺序找第一条本地已完整缓存的片源；命中就不必再探测 PikPak，
+        // 也不该因为探测结果换成另一条需要重新取链的候选。
+        let cached_index = candidates.iter().position(|candidate| {
+            candidate.prefer_pikpak && has_complete_cache(&candidate.source, episode)
+        });
+        let probe_indices = if cached_index.is_some() {
+            Vec::new()
+        } else {
+            candidates
+                .iter()
+                .enumerate()
+                .filter(|(_, candidate)| candidate.prefer_pikpak)
+                .map(|(index, _)| index)
+                .take(2)
+                .collect::<Vec<_>>()
+        };
         let probing = !probe_indices.is_empty();
         let magnets = probe_indices
             .iter()
@@ -1031,7 +1057,7 @@ impl qobject::Player {
                 base: base.clone(),
                 candidates,
                 probe_indices,
-                index: 0,
+                index: cached_index.unwrap_or(0),
                 phase: if probing {
                     AutoPhase::Probing
                 } else {
@@ -1047,7 +1073,8 @@ impl qobject::Player {
         self.as_mut().stop_bt();
 
         if !probing {
-            self.as_mut().start_auto_candidate(0, None);
+            self.as_mut()
+                .start_auto_candidate(cached_index.unwrap_or(0), None);
             return;
         }
 
@@ -1102,7 +1129,7 @@ impl qobject::Player {
     }
 
     fn start_auto_candidate(mut self: Pin<&mut Self>, index: usize, note: Option<String>) {
-        let (source, context, prefer_pikpak, label) = {
+        let (source, context, prefer_pikpak, label, cached) = {
             let mut rust = self.as_mut().rust_mut();
             let (candidate, context) = {
                 let Some(plan) = rust.auto_plan.as_mut() else {
@@ -1125,13 +1152,17 @@ impl qobject::Player {
                 });
                 (candidate, context)
             };
+            // 完整缓存命中的候选直接走 BT，PikPak 只服务没缓存的片源。
+            let cached = candidate.prefer_pikpak
+                && has_complete_cache(&candidate.source, context.meta.episode);
             rust.auto_probe_generation = 0;
             rust.refresh_auto_props();
             (
                 candidate.source,
                 context,
-                candidate.prefer_pikpak,
+                candidate.prefer_pikpak && !cached,
                 candidate.label,
+                cached,
             )
         };
 
@@ -1153,10 +1184,10 @@ impl qobject::Player {
                 }
                 if rust.bt_active {
                     let reason = note.unwrap_or_default();
-                    rust.bt_note = if reason.is_empty() {
-                        label
-                    } else {
-                        format!("{label} · {reason}")
+                    rust.bt_note = match (cached, reason.is_empty()) {
+                        (_, false) => format!("{label} · {reason}"),
+                        (true, true) => format!("{label} · 本地缓存"),
+                        (false, true) => label,
                     };
                     rust.bt_status =
                         QString::from(format!("正在准备 BT… · {}", rust.bt_note).as_str());
