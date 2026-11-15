@@ -7,6 +7,7 @@ Rectangle {
 
     property var item: ({})
     property var theme
+    property bool unaired: false
     property bool markable: false
     property bool watched: false
     property bool pending: false
@@ -34,6 +35,7 @@ Rectangle {
         anchors.leftMargin: theme.gapMd
         anchors.rightMargin: theme.gapMd
         spacing: theme.gapSm
+        opacity: row.unaired ? 0.45 : 1
 
         Item {
             Layout.preferredWidth: 22
@@ -44,6 +46,7 @@ Rectangle {
             Accessible.role: Accessible.CheckBox
             Accessible.name: (row.item.type_label || "") + " " + (row.item.number || "")
                 + (row.watched ? "，已看" : "，未看")
+                + (row.unaired ? "，未开播" : "")
             Accessible.checkable: true
             Accessible.checked: row.watched
             Accessible.onPressAction: row.watchedToggled(row.item, !row.watched)
@@ -130,4 +133,7 @@ Rectangle {
             horizontalAlignment: Text.AlignRight
         }
     }
+
+    ToolTip.visible: row.unaired && hover.hovered
+    ToolTip.text: "未开播"
 }

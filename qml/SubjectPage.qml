@@ -75,6 +75,8 @@ Item {
             return
         }
         var meta = []
+        if (subject.total_episodes > 0)
+            meta.push(subject.total_episodes + " 集")
         if (subject.date)
             meta.push(subject.date)
         if (subject.platform)
@@ -83,8 +85,6 @@ Item {
             meta.push(subject.score.toFixed(1) + " 分")
         if (subject.rank > 0)
             meta.push("排名 " + subject.rank)
-        if (subject.total_episodes > 0)
-            meta.push(subject.total_episodes + " 集")
         metaItems = meta
 
         var tags = []
@@ -197,6 +197,11 @@ Item {
 
     function episodeNumber(item) {
         return item.ep > 0 ? Math.round(item.ep) : Math.round(item.sort || 0)
+    }
+
+    function isUnaired(item) {
+        return !!item.airdate
+            && item.airdate > Qt.formatDate(new Date(), "yyyy-MM-dd")
     }
 
     function episodeLabel(item) {
@@ -887,6 +892,7 @@ Item {
                                 width: content.width
                                 item: modelData
                                 theme: page.theme
+                                unaired: page.isUnaired(modelData)
                                 markable: bangumi.episodeStatesReady
                                 watched: page.episodeStates[modelData.id] === 2
                                 pending: bangumi.episodeStatePendingId === modelData.id
