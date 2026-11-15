@@ -9,6 +9,7 @@ Popup {
     property int bodyHeight: 0
     property int popupWidth: 260
     property int maxPopupHeight: 420
+    readonly property int scrollThickness: theme ? theme.scrollBarThickness : 10
 
     default property alias items: column.data
     property alias headerItems: headerColumn.data
@@ -41,7 +42,7 @@ Popup {
 
         Column {
             id: headerColumn
-            width: parent.width - (popover.scrollVisible ? 10 : 0)
+            width: parent.width - (popover.scrollVisible ? popover.scrollThickness : 0)
             anchors.top: parent.top
         }
 
@@ -56,20 +57,21 @@ Popup {
             clip: true
             interactive: contentHeight > height
 
-            ScrollBar.vertical: ScrollBar {
-                policy: ScrollBar.AsNeeded
+            ScrollBar.vertical: KScrollBar {
+                theme: popover.theme
+                handleColor: popover.theme ? popover.theme.mediaTextMuted : "transparent"
             }
 
             Column {
                 id: column
-                width: flick.width - (popover.scrollVisible ? 10 : 0)
+                width: flick.width - (popover.scrollVisible ? popover.scrollThickness : 0)
                 spacing: 0
             }
         }
 
         Column {
             id: footerColumn
-            width: parent.width - (popover.scrollVisible ? 10 : 0)
+            width: parent.width - (popover.scrollVisible ? popover.scrollThickness : 0)
             anchors.bottom: parent.bottom
         }
     }

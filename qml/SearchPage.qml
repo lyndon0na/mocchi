@@ -61,11 +61,14 @@ Item {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: theme.gapLg
+        anchors.leftMargin: theme.gapLg
+        anchors.topMargin: theme.gapLg
+        anchors.bottomMargin: theme.gapLg
         spacing: theme.gapMd
 
         ColumnLayout {
             Layout.fillWidth: true
+            Layout.rightMargin: theme.gapLg
             spacing: 2
 
             Label {
@@ -84,6 +87,7 @@ Item {
 
         RowLayout {
             Layout.fillWidth: true
+            Layout.rightMargin: theme.gapLg
             spacing: theme.gapXs
             visible: field.text.trim().length === 0 && page.history.length > 0
 
@@ -124,6 +128,7 @@ Item {
 
         RowLayout {
             Layout.fillWidth: true
+            Layout.rightMargin: theme.gapLg
             spacing: theme.gapSm
 
             TextField {
@@ -163,6 +168,7 @@ Item {
 
         RowLayout {
             Layout.fillWidth: true
+            Layout.rightMargin: theme.gapLg
             spacing: theme.gapXs
 
             Label {
@@ -196,6 +202,7 @@ Item {
 
         ErrorBanner {
             Layout.fillWidth: true
+            Layout.rightMargin: theme.gapLg
             theme: page.theme
             text: bangumi.error
             onDismissed: bangumi.clearError()
@@ -237,11 +244,12 @@ Item {
                 clip: true
                 contentWidth: width
                 contentHeight: grid.height
-                ScrollBar.vertical: ScrollBar { }
+                ScrollBar.vertical: KScrollBar { theme: page.theme }
 
                 Flow {
                     id: grid
-                    width: parent.width
+                    x: theme.gapLg
+                    width: parent.width - theme.gapLg * 2
                     spacing: theme.gapLg
 
                     Repeater {
@@ -260,6 +268,7 @@ Item {
 
         RowLayout {
             Layout.fillWidth: true
+            Layout.rightMargin: theme.gapLg
             visible: page.items.length > 0
 
             Label {

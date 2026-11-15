@@ -51,6 +51,11 @@ Item {
     readonly property color selected: Qt.rgba(theme.accent.r,
                                              theme.accent.g,
                                              theme.accent.b, 0.16)
+    /// 滚动条手柄：不画轨道，只用正文色叠一点透明度，贴着内容边缘。
+    readonly property color scrollHandle: Qt.rgba(theme.textPrimary.r,
+                                                  theme.textPrimary.g,
+                                                  theme.textPrimary.b,
+                                                  theme.darkMode ? 0.36 : 0.3)
     /// 错误 / 失败提示：palette 没有语义槽位，用正文色叠一层红色 tint，
     /// 明度仍然跟随系统主题，不在页面里写死颜色。
     readonly property color danger: Qt.tint(theme.textPrimary,
@@ -121,6 +126,7 @@ Item {
     readonly property int radiusControl: 5
     readonly property int radiusSurface: 8
     readonly property int mediaRadius: 10
+    readonly property int scrollBarThickness: 10
     readonly property int gapXs: 4
     readonly property int gapSm: 8
     readonly property int gapMd: 12

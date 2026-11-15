@@ -3,6 +3,7 @@ use cxx_qt_build::{CxxQtBuilder, QmlModule};
 const QML_FILES: &[&str] = &[
     "qml/main.qml",
     "qml/KTheme.qml",
+    "qml/KScrollBar.qml",
     "qml/KFlatButton.qml",
     "qml/PlayerPage.qml",
     "qml/PlayerEpisodePanel.qml",

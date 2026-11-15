@@ -15,11 +15,14 @@ Item {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: theme.gapLg
+        anchors.leftMargin: theme.gapLg
+        anchors.topMargin: theme.gapLg
+        anchors.bottomMargin: theme.gapLg
         spacing: theme.gapMd
 
         ColumnLayout {
             Layout.fillWidth: true
+            Layout.rightMargin: theme.gapLg
             spacing: 2
 
             Label {
@@ -42,7 +45,7 @@ Item {
             clip: true
             contentWidth: width
             contentHeight: content.height
-            ScrollBar.vertical: ScrollBar { }
+            ScrollBar.vertical: KScrollBar { theme: page.theme }
 
             ColumnLayout {
                 id: content

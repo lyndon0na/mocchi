@@ -83,11 +83,14 @@ Item {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: theme.gapLg
+        anchors.leftMargin: theme.gapLg
+        anchors.topMargin: theme.gapLg
+        anchors.bottomMargin: theme.gapLg
         spacing: theme.gapMd
 
         RowLayout {
             Layout.fillWidth: true
+            Layout.rightMargin: theme.gapLg
 
             ColumnLayout {
                 spacing: 2
@@ -125,6 +128,7 @@ Item {
         RowLayout {
             Layout.fillWidth: true
             Layout.preferredHeight: 40
+            Layout.rightMargin: theme.gapLg
             spacing: theme.gapXs
 
             Button {
@@ -182,6 +186,7 @@ Item {
 
         ErrorBanner {
             Layout.fillWidth: true
+            Layout.rightMargin: theme.gapLg
             theme: page.theme
             text: bangumi.error
             onDismissed: bangumi.clearError()
@@ -234,11 +239,12 @@ Item {
                 clip: true
                 contentWidth: width
                 contentHeight: grid.height
-                ScrollBar.vertical: ScrollBar { }
+                ScrollBar.vertical: KScrollBar { theme: page.theme }
 
                 FluidFlow {
                     id: grid
-                    width: parent.width
+                    x: theme.gapLg
+                    width: parent.width - theme.gapLg * 2
                     minItemWidth: 210
                     spacing: theme.gapLg
 
@@ -258,6 +264,7 @@ Item {
 
         RowLayout {
             Layout.fillWidth: true
+            Layout.rightMargin: theme.gapLg
             visible: bangumi.loggedIn && page.items.length > 0
 
             Item { Layout.fillWidth: true }

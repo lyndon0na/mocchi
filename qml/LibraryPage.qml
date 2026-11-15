@@ -44,11 +44,14 @@ Item {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: theme.gapLg
+        anchors.leftMargin: theme.gapLg
+        anchors.topMargin: theme.gapLg
+        anchors.bottomMargin: theme.gapLg
         spacing: theme.gapMd
 
         RowLayout {
             Layout.fillWidth: true
+            Layout.rightMargin: theme.gapLg
 
             ColumnLayout {
                 spacing: 2
@@ -95,11 +98,12 @@ Item {
                 clip: true
                 contentWidth: width
                 contentHeight: continueGrid.height
-                ScrollBar.vertical: ScrollBar { }
+                ScrollBar.vertical: KScrollBar { theme: page.theme }
 
                 FluidFlow {
                     id: continueGrid
-                    width: parent.width
+                    x: theme.gapLg
+                    width: parent.width - theme.gapLg * 2
                     minItemWidth: 272
                     spacing: theme.gapMd
 

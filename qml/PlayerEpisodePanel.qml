@@ -161,12 +161,12 @@ Rectangle {
     ColumnLayout {
         anchors.fill: parent
         anchors.leftMargin: panel.theme ? panel.theme.gapMd : 12
-        anchors.rightMargin: panel.theme ? panel.theme.gapMd : 12
         anchors.bottomMargin: panel.theme ? panel.theme.gapMd : 12
         spacing: panel.theme ? panel.theme.gapMd : 12
 
         Item {
             Layout.fillWidth: true
+            Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
             Layout.preferredHeight: 64
             implicitHeight: 64
 
@@ -195,6 +195,7 @@ Rectangle {
 
         RowLayout {
             Layout.fillWidth: true
+            Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
             spacing: panel.theme ? panel.theme.gapSm : 8
 
             Rectangle {
@@ -252,6 +253,7 @@ Rectangle {
 
         Rectangle {
             Layout.fillWidth: true
+            Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
             implicitHeight: currentColumn.implicitHeight
                 + (panel.theme ? panel.theme.gapSm * 2 : 16)
             radius: panel.theme ? panel.theme.radiusControl : 5
@@ -303,6 +305,7 @@ Rectangle {
 
         RowLayout {
             Layout.fillWidth: true
+            Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
             spacing: panel.theme ? panel.theme.gapSm : 8
 
             Label {
@@ -340,9 +343,7 @@ Rectangle {
 
             onHeightChanged: panel.ensureCurrentVisible()
 
-            ScrollBar.vertical: ScrollBar {
-                policy: ScrollBar.AsNeeded
-            }
+            ScrollBar.vertical: KScrollBar { theme: panel.theme }
 
             delegate: Rectangle {
                 id: episodeRow
@@ -388,7 +389,8 @@ Rectangle {
                 RowLayout {
                     anchors.fill: parent
                     anchors.leftMargin: panel.theme ? panel.theme.gapSm : 8
-                    anchors.rightMargin: panel.theme ? panel.theme.gapSm : 8
+                    anchors.rightMargin: panel.theme
+                        ? panel.theme.gapSm + panel.theme.gapMd : 20
                     spacing: panel.theme ? panel.theme.gapSm : 8
 
                     Label {
@@ -436,12 +438,14 @@ Rectangle {
 
         Rectangle {
             Layout.fillWidth: true
+            Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
             implicitHeight: 1
             color: panel.theme ? panel.theme.hairline : "transparent"
         }
 
         RowLayout {
             Layout.fillWidth: true
+            Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
             spacing: panel.theme ? panel.theme.gapSm : 8
 
             Label {
@@ -475,6 +479,7 @@ Rectangle {
 
         Label {
             Layout.fillWidth: true
+            Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
             visible: panel.sources.length === 0 || panel.searchBusy
             text: panel.searchBusy
                 ? "正在搜索本集片源…"
@@ -496,9 +501,7 @@ Rectangle {
             model: panel.sources
             boundsBehavior: Flickable.StopAtBounds
 
-            ScrollBar.vertical: ScrollBar {
-                policy: ScrollBar.AsNeeded
-            }
+            ScrollBar.vertical: KScrollBar { theme: panel.theme }
 
             delegate: Rectangle {
                 id: sourceRow
@@ -529,7 +532,8 @@ Rectangle {
                 RowLayout {
                     anchors.fill: parent
                     anchors.leftMargin: panel.theme ? panel.theme.gapSm : 8
-                    anchors.rightMargin: panel.theme ? panel.theme.gapSm : 8
+                    anchors.rightMargin: panel.theme
+                        ? panel.theme.gapSm + panel.theme.gapMd : 20
                     spacing: panel.theme ? panel.theme.gapSm : 8
 
                     Label {

@@ -43,7 +43,8 @@ Item {
     readonly property int totalEpisodes: subject && subject.total_episodes > 0
         ? subject.total_episodes : 0
     // 预留滚动条宽度，避免最右一列被悬浮滚动条压住。
-    readonly property real gridWidth: Math.max(0, page.width - theme.gapLg * 2 - 14)
+    readonly property real gridWidth: Math.max(0, page.width - theme.gapLg * 2
+                                               - theme.scrollBarThickness)
     readonly property int gridColumns: Math.max(4, Math.min(8, Math.floor(gridWidth / 150)))
     readonly property real tileWidth: gridColumns > 0
         ? (gridWidth - gridColumns * theme.gapSm) / gridColumns : 0
@@ -912,13 +913,13 @@ Item {
                 anchors.top: hero.bottom
                 anchors.bottom: parent.bottom
                 anchors.leftMargin: theme.gapLg
-                anchors.rightMargin: theme.gapLg
                 anchors.bottomMargin: theme.gapSm
                 anchors.topMargin: theme.gapMd
                 spacing: theme.gapSm
 
                 RowLayout {
                     Layout.fillWidth: true
+                    Layout.rightMargin: theme.gapLg
                     spacing: theme.gapXs
 
                     Repeater {
@@ -1005,11 +1006,11 @@ Item {
                         contentWidth: width
                         contentHeight: epGrid.height + theme.gapSm
                         boundsBehavior: Flickable.StopAtBounds
-                        ScrollBar.vertical: ScrollBar { }
+                        ScrollBar.vertical: KScrollBar { theme: page.theme }
 
                         Flow {
                             id: epGrid
-                            width: epFlick.width
+                            width: epFlick.width - theme.gapLg
                             spacing: theme.gapSm
 
                             Repeater {
@@ -1055,6 +1056,7 @@ Item {
 
                 RowLayout {
                     Layout.fillWidth: true
+                    Layout.rightMargin: theme.gapLg
                     visible: bangumi.episodesHasMore
 
                     Item { Layout.fillWidth: true }
