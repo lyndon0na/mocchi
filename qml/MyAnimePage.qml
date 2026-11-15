@@ -7,6 +7,7 @@ Item {
 
     property var bangumi
     property var theme
+    property bool active: false
     property var items: []
     property int activeType: 3
     property bool lastLoggedIn: false
@@ -25,8 +26,21 @@ Item {
     }
 
     function reload() {
-        if (bangumi.loggedIn && !bangumi.restoring)
+        if (!active)
+            return
+        bangumi.ensureSession()
+        if (bangumi.loggedIn && bangumi.sessionChecked && !bangumi.restoring)
             bangumi.loadCollections(activeType, 0)
+    }
+
+    function ensureLoaded() {
+        if (!active)
+            return
+        if (bangumi.sessionChecked) {
+            reload()
+        } else {
+            bangumi.ensureSession()
+        }
     }
 
     function selectType(type) {
@@ -56,7 +70,7 @@ Item {
             if (!lastRestoring && bangumi.loggedIn && bangumi.error.length === 0)
                 becameReady = true
         }
-        if (becameReady)
+        if (becameReady && active && bangumi.sessionChecked)
             reload()
         if (bangumi.collectionsJson !== lastCollectionsJson) {
             lastCollectionsJson = bangumi.collectionsJson
@@ -77,8 +91,12 @@ Item {
         lastRestoring = bangumi.restoring
         lastCollectionsJson = bangumi.collectionsJson
         items = parseItems(lastCollectionsJson)
-        if (bangumi.loggedIn && !bangumi.restoring)
-            reload()
+        ensureLoaded()
+    }
+
+    onActiveChanged: {
+        if (active)
+            ensureLoaded()
     }
 
     ColumnLayout {

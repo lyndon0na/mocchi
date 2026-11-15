@@ -241,6 +241,7 @@ Item {
     function load() {
         if (subjectId <= 0)
             return
+        bangumi.ensureSession()
         bangumi.loadSubject(subjectId)
         bangumi.loadEpisodes(subjectId, 0)
     }

@@ -173,6 +173,7 @@ fn run(
         playback_events,
         generation,
         magnet_cache: MagnetCache::new(),
+        restore_attempted: false,
     };
     eprintln!("[ani-qt] PikPak 后台线程已启动");
     for command in receiver {
@@ -211,6 +212,7 @@ struct Worker {
     playback_events: Arc<Mutex<Vec<PlaybackEvent>>>,
     generation: Arc<AtomicU64>,
     magnet_cache: MagnetCache,
+    restore_attempted: bool,
 }
 
 impl Worker {
@@ -263,6 +265,7 @@ impl Worker {
     }
 
     fn restore_session(&mut self) {
+        self.restore_attempted = true;
         eprintln!("[ani-qt] PikPak 后台：开始恢复会话");
         match self.sessions.restore(&self.config) {
             Ok(outcome) => {
@@ -273,9 +276,20 @@ impl Worker {
                 self.emit_view(outcome.view, outcome.notice);
             }
             Err(error) => {
+                if !error.expired && error.captcha_url.is_none() {
+                    // 网络 / 钥匙串暂时失败：下次需要 PikPak 时再自动重试一次。
+                    self.restore_attempted = false;
+                }
                 eprintln!("[ani-qt] PikPak 后台：会话恢复失败：{}", error.message);
                 self.emit_error(error);
             }
+        }
+    }
+
+    /// 播放取链前按需恢复一次会话；未登录时仍保持原有的 BT 回退。
+    fn ensure_session_for_playback(&mut self) {
+        if !self.restore_attempted {
+            self.restore_session();
         }
     }
 
@@ -348,6 +362,7 @@ impl Worker {
         if request_cancelled(self.generation.load(Ordering::Acquire), generation) {
             return;
         }
+        self.ensure_session_for_playback();
         let Some(client) = self.sessions.client() else {
             self.emit_playback(PlaybackEvent::Probe {
                 generation,
@@ -387,6 +402,7 @@ impl Worker {
             eprintln!("[ani-qt] PikPak 后台：丢弃过期的播放请求 {generation}");
             return;
         }
+        self.ensure_session_for_playback();
         if self.sessions.client().is_none() {
             eprintln!("[ani-qt] PikPak 后台：未登录，播放直接回退 BT");
             self.emit_playback(PlaybackEvent::Fallback {

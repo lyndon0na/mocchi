@@ -17,6 +17,21 @@ const COLLECTION_LIMIT: i32 = 24;
 const EPISODE_LIMIT: i32 = 100;
 const SUBJECT_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const EPISODE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const API_RETRY_ATTEMPTS: u32 = 3;
+
+/// 网络类错误在后台线程内短暂退避重试，避免一次抖动就落到错误提示。
+fn retry_api<T>(mut call: impl FnMut() -> Result<T, ApiError>) -> Result<T, ApiError> {
+    let mut attempt = 1;
+    loop {
+        match call() {
+            Err(error) if error.is_transient() && attempt < API_RETRY_ATTEMPTS => {
+                thread::sleep(Duration::from_millis(300 * u64::from(attempt)));
+                attempt += 1;
+            }
+            result => return result,
+        }
+    }
+}
 
 pub enum Command {
     RestoreSession,
@@ -260,9 +275,10 @@ impl Worker {
             });
             return;
         }
-        let result = self
-            .api
-            .search_subjects(&keyword, &sort, SEARCH_LIMIT, offset, None);
+        let result = retry_api(|| {
+            self.api
+                .search_subjects(&keyword, &sort, SEARCH_LIMIT, offset, None)
+        });
         self.emit_search(generation, offset, result);
     }
 
@@ -401,7 +417,7 @@ impl Worker {
             }
         }
 
-        match self.api.subject(id, None) {
+        match retry_api(|| self.api.subject(id, None)) {
             Ok(detail) => {
                 let _ = self.cache.store(&key, &detail);
                 self.emit(Event::Subject {
@@ -445,7 +461,7 @@ impl Worker {
             }
         }
 
-        match self.api.episodes(id, EPISODE_LIMIT, offset, None) {
+        match retry_api(|| self.api.episodes(id, EPISODE_LIMIT, offset, None)) {
             Ok(page) => {
                 let _ = self.cache.store(&key, &page);
                 self.emit(Event::Episodes {
@@ -688,7 +704,7 @@ impl Worker {
             .sessions
             .access_token(&self.api)?
             .ok_or_else(|| AuthError::new("请先登录 Bangumi"))?;
-        match call(&self.api, Some(&token)) {
+        match retry_api(|| call(&self.api, Some(&token))) {
             Ok(value) => Ok(value),
             Err(error) if error.is_unauthorized() => {
                 self.sessions.refresh_now(&self.api)?;
@@ -696,7 +712,7 @@ impl Worker {
                     .sessions
                     .access_token(&self.api)?
                     .ok_or_else(|| AuthError::expired("登录已失效，请重新登录"))?;
-                call(&self.api, Some(&token)).map_err(AuthError::from)
+                retry_api(|| call(&self.api, Some(&token))).map_err(AuthError::from)
             }
             Err(error) => Err(error.into()),
         }

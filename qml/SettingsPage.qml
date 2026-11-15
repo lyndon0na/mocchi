@@ -9,6 +9,7 @@ Item {
     property var pikpak
     property var backend
     property var theme
+    property bool active: false
     property bool pikpakWasLoggedIn: false
     property string pikpakPrefilledUser: ""
     readonly property string pikpakPasswordMask: "••••••••••"
@@ -679,6 +680,18 @@ Item {
     Component.onCompleted: {
         page.syncPikPakAccount()
         page.syncPikPakPasswordMask()
+        if (page.active)
+            page.ensureSessions()
+    }
+
+    function ensureSessions() {
+        page.bangumi.ensureSession()
+        page.pikpak.ensureSession()
+    }
+
+    onActiveChanged: {
+        if (active)
+            ensureSessions()
     }
 
     onVisibleChanged: {

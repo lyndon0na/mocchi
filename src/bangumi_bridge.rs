@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::pin::Pin;
 use std::sync::{mpsc::Sender, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::QString;
@@ -12,6 +13,8 @@ use crate::bangumi::auth::SessionView;
 use crate::bangumi::model::{CollectionCard, EpisodeItem, SubjectCard, SubjectView};
 use crate::bangumi::snapshot::{SessionSnapshot, SnapshotStore};
 use crate::bangumi::worker::{self, Command, Event};
+
+const SESSION_RETRY_LIMIT: u8 = 3;
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -27,6 +30,7 @@ pub mod qobject {
         #[qproperty(QString, error, READ, NOTIFY = changed)]
         #[qproperty(bool, busy, READ, NOTIFY = changed)]
         #[qproperty(bool, restoring, READ, NOTIFY = changed)]
+        #[qproperty(bool, session_checked, cxx_name = "sessionChecked", READ, NOTIFY = changed)]
         #[qproperty(bool, logged_in, cxx_name = "loggedIn", READ, NOTIFY = changed)]
         #[qproperty(bool, session_expired, cxx_name = "sessionExpired", READ, NOTIFY = changed)]
         #[qproperty(QString, username, READ, NOTIFY = changed)]
@@ -69,6 +73,14 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "restoreSession"]
         fn restore_session(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "hydrateLocal"]
+        fn hydrate_local(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "ensureSession"]
+        fn ensure_session(self: Pin<&mut Self>);
 
         #[qinvokable]
         fn search(self: Pin<&mut Self>, keyword: QString, offset: i32);
@@ -154,6 +166,9 @@ pub struct BangumiRust {
     busy: bool,
     busy_count: i32,
     restoring: bool,
+    session_checked: bool,
+    session_retry_at: Option<Instant>,
+    session_retries: u8,
     optimistic: bool,
     logged_in: bool,
     session_expired: bool,
@@ -255,16 +270,17 @@ impl Default for BangumiRust {
             .unwrap_or_else(|| ("[]".to_owned(), 0));
         Self {
             status: QString::from(if has_snapshot {
-                "正在验证登录…"
-            } else if !disable_auth {
-                "正在恢复登录…"
+                "本地缓存 · 未校验登录"
             } else {
                 "未登录"
             }),
             error: QString::default(),
             busy: false,
             busy_count: 0,
-            restoring: !disable_auth,
+            restoring: false,
+            session_checked: false,
+            session_retry_at: None,
+            session_retries: 0,
             optimistic: has_snapshot,
             logged_in: has_snapshot,
             session_expired: false,
@@ -339,6 +355,17 @@ impl BangumiRust {
     fn finish_one(&mut self) {
         self.busy_count = self.busy_count.saturating_sub(1);
         self.busy = self.busy_count > 0;
+    }
+
+    fn start_session_check(&mut self) {
+        self.restoring = true;
+        self.error = QString::default();
+        self.status = QString::from(if self.logged_in {
+            "正在验证登录…"
+        } else {
+            "正在恢复登录…"
+        });
+        self.enqueue(Command::RestoreSession);
     }
 
     fn clear_episode_states(&mut self) {
@@ -470,6 +497,36 @@ impl qobject::Bangumi {
         self.as_mut().changed();
     }
 
+    /// 启动时只恢复到本地快照，不读钥匙串、不联网。
+    pub fn hydrate_local(mut self: Pin<&mut Self>) {
+        let mut rust = self.as_mut().rust_mut();
+        rust.restoring = false;
+        rust.session_retry_at = None;
+        rust.status = QString::from(if rust.disable_auth {
+            "未登录"
+        } else if rust.logged_in {
+            "本地缓存 · 未校验登录"
+        } else {
+            "未登录"
+        });
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    /// 真正需要账号时（追番、详情、设置）才校验一次会话。
+    pub fn ensure_session(mut self: Pin<&mut Self>) {
+        let mut rust = self.as_mut().rust_mut();
+        if rust.disable_auth || rust.restoring || rust.session_checked {
+            drop(rust);
+            return;
+        }
+        rust.session_retries = 0;
+        rust.session_retry_at = None;
+        rust.start_session_check();
+        drop(rust);
+        self.as_mut().notify();
+    }
+
     pub fn restore_session(mut self: Pin<&mut Self>) {
         let mut rust = self.as_mut().rust_mut();
         if rust.disable_auth {
@@ -479,14 +536,9 @@ impl qobject::Bangumi {
             self.as_mut().notify();
             return;
         }
-        rust.restoring = true;
-        rust.error = QString::default();
-        rust.status = QString::from(if rust.logged_in {
-            "正在验证登录…"
-        } else {
-            "正在恢复登录…"
-        });
-        rust.enqueue(Command::RestoreSession);
+        rust.session_retries = 0;
+        rust.session_retry_at = None;
+        rust.start_session_check();
         drop(rust);
         self.as_mut().notify();
     }
@@ -987,6 +1039,17 @@ impl qobject::Bangumi {
     }
 
     pub fn tick(mut self: Pin<&mut Self>) {
+        {
+            let mut rust = self.as_mut().rust_mut();
+            if !rust.restoring
+                && rust
+                    .session_retry_at
+                    .is_some_and(|retry_at| Instant::now() >= retry_at)
+            {
+                rust.session_retry_at = None;
+                rust.start_session_check();
+            }
+        }
         let events = {
             let mut queue = self
                 .events
@@ -1011,14 +1074,33 @@ impl qobject::Bangumi {
                     let keep_optimistic =
                         view.is_none() && !expired && rust.optimistic && error.is_some();
                     if let Some(view) = view {
+                        rust.session_checked = true;
+                        rust.session_retries = 0;
+                        rust.session_retry_at = None;
                         rust.set_session(Some(view), error, false);
                     } else if keep_optimistic {
                         rust.session_expired = false;
-                        rust.status = QString::from("无法验证登录，显示上次内容");
-                        if let Some(error) = error {
-                            rust.error = QString::from(error.as_str());
+                        if rust.session_retries < SESSION_RETRY_LIMIT {
+                            rust.session_retries += 1;
+                            let seconds = 1u64 << u32::from(rust.session_retries - 1);
+                            rust.session_retry_at =
+                                Some(Instant::now() + Duration::from_secs(seconds));
+                            rust.status = QString::from(
+                                format!("网络不可用，{seconds} 秒后自动重试…").as_str(),
+                            );
+                            rust.error = QString::default();
+                        } else {
+                            rust.session_checked = false;
+                            rust.session_retry_at = None;
+                            rust.status = QString::from("无法验证登录，显示上次内容");
+                            if let Some(error) = error {
+                                rust.error = QString::from(error.as_str());
+                            }
                         }
                     } else {
+                        rust.session_checked = true;
+                        rust.session_retries = 0;
+                        rust.session_retry_at = None;
                         rust.set_session(None, error, expired);
                     }
                     if final_event {

@@ -38,6 +38,10 @@ pub mod qobject {
         fn restore_session(self: Pin<&mut Self>);
 
         #[qinvokable]
+        #[cxx_name = "ensureSession"]
+        fn ensure_session(self: Pin<&mut Self>);
+
+        #[qinvokable]
         fn login(
             self: Pin<&mut Self>,
             username: QString,
@@ -80,6 +84,7 @@ pub struct PikPakRust {
     busy: bool,
     busy_count: i32,
     restoring: bool,
+    session_checked: bool,
     status: QString,
     error: QString,
     captcha_url: QString,
@@ -102,12 +107,9 @@ impl Default for PikPakRust {
             user_id: QString::default(),
             busy: false,
             busy_count: 0,
-            restoring: !disable_restore,
-            status: QString::from(if disable_restore {
-                "未登录"
-            } else {
-                "正在恢复登录…"
-            }),
+            restoring: false,
+            session_checked: false,
+            status: QString::from("未登录"),
             error: QString::default(),
             captcha_url: QString::default(),
             credentials_saved: false,
@@ -132,6 +134,11 @@ impl PikPakRust {
 
     fn apply(&mut self, event: Event) {
         self.restoring = false;
+        let retryable = event.view.is_none()
+            && event.error.is_some()
+            && !event.expired
+            && event.captcha_url.is_none();
+        self.session_checked = !retryable;
         self.busy_count = self.busy_count.saturating_sub(1);
         self.busy = self.busy_count > 0;
         self.credentials_saved = event.credentials_saved;
@@ -193,6 +200,22 @@ impl qobject::PikPak {
                 rust.captcha_url = QString::default();
                 rust.enqueue(Command::RestoreSession);
             }
+        }
+        self.as_mut().notify();
+    }
+
+    /// 首次需要 PikPak（打开设置账号区或开始播放）时才恢复会话。
+    pub fn ensure_session(mut self: Pin<&mut Self>) {
+        {
+            let mut rust = self.as_mut().rust_mut();
+            if rust.disable_restore || rust.restoring || rust.session_checked {
+                return;
+            }
+            rust.restoring = true;
+            rust.status = QString::from("正在恢复登录…");
+            rust.error = QString::default();
+            rust.captcha_url = QString::default();
+            rust.enqueue(Command::RestoreSession);
         }
         self.as_mut().notify();
     }

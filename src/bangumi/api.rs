@@ -28,6 +28,14 @@ impl ApiError {
     pub fn is_unauthorized(&self) -> bool {
         self.status == 401
     }
+
+    /// 网络中断、超时、限流或服务端 5xx 都属于可以稍后重试的错误。
+    pub fn is_transient(&self) -> bool {
+        self.status == 0
+            || self.status == 408
+            || self.status == 429
+            || (500..600).contains(&self.status)
+    }
 }
 
 impl fmt::Display for ApiError {
@@ -506,6 +514,15 @@ fn network_error_message(error: &ureq::Error) -> String {
 mod tests {
     use super::*;
     use httpmock::prelude::*;
+
+    #[test]
+    fn transient_errors_cover_network_rate_limit_and_server_failures() {
+        assert!(ApiError::new(0, "网络请求失败").is_transient());
+        assert!(ApiError::new(429, "请求太频繁").is_transient());
+        assert!(ApiError::new(503, "服务不可用").is_transient());
+        assert!(!ApiError::new(401, "登录失效").is_transient());
+        assert!(!ApiError::new(404, "没有找到").is_transient());
+    }
 
     fn client(server: &MockServer) -> BangumiClient {
         let config = ureq::Agent::config_builder()

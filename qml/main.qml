@@ -189,6 +189,7 @@ ApplicationWindow {
                     pikpak: pikpak
                     backend: backend
                     theme: theme
+                    active: root.route === 4
                     onBangumiLoginRequested: loginDialog.open()
                     onBangumiLogoutRequested: bangumi.logout()
                 }
@@ -197,6 +198,7 @@ ApplicationWindow {
                     id: myAnimePage
                     bangumi: bangumi
                     theme: theme
+                    active: root.route === 5
                     onOpenSubject: function (id) { root.openSubject(id) }
                     onLoginRequested: loginDialog.open()
                 }
@@ -276,8 +278,7 @@ ApplicationWindow {
     }
 
     Component.onCompleted: {
-        bangumi.restoreSession()
-        pikpak.restoreSession()
+        bangumi.hydrateLocal()
         backend.openInitial()
         if (Qt.application.arguments.length > 1)
             root.route = 3
