@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -14,6 +16,19 @@ Item {
     property string pikpakPrefilledUser: ""
     readonly property string pikpakPasswordMask: "••••••••••"
     property bool pikpakPasswordMasked: false
+    readonly property var languageChoices: [
+        { "value": "zh", "label": "中文" },
+        { "value": "yue", "label": "粤语" },
+        { "value": "en", "label": "英语" },
+        { "value": "ja", "label": "日语" },
+        { "value": "ko", "label": "韩语" }
+    ]
+    readonly property var audioLanguageOptions: [
+        { "value": "auto", "label": "默认" }
+    ].concat(languageChoices)
+    readonly property var subtitleLanguageOptions: [
+        { "value": "auto", "label": "自动" }
+    ].concat(languageChoices)
     signal bangumiLoginRequested()
     signal bangumiLogoutRequested()
 
@@ -438,6 +453,85 @@ Item {
                             wrapMode: Text.Wrap
                         }
 
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.topMargin: theme.gapSm
+                            text: "音轨默认使用视频自身的默认轨；字幕默认跟随当前系统语言。"
+                                  + "手动指定只影响下次开播。"
+                            color: theme.textSecondary
+                            font.pixelSize: theme.fontBody
+                            wrapMode: Text.Wrap
+                            lineHeight: 1.4
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: theme.gapMd
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: "音轨语言"
+                                color: theme.textMuted
+                                font.pixelSize: theme.fontBody
+                            }
+
+                            ComboBox {
+                                id: audioLangBox
+
+                                Layout.preferredWidth: 200
+                                model: page.audioLanguageOptions
+                                textRole: "label"
+                                valueRole: "value"
+                                focusPolicy: Qt.NoFocus
+
+                                Component.onCompleted: syncFromBackend()
+                                onActivated: if (page.backend)
+                                    page.backend.setAudioLang(currentValue)
+
+                                function syncFromBackend() {
+                                    if (!page.backend)
+                                        return
+                                    var index = indexOfValue(page.backend.audioLang)
+                                    if (index >= 0 && index !== currentIndex)
+                                        currentIndex = index
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: theme.gapMd
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: "字幕语言"
+                                color: theme.textMuted
+                                font.pixelSize: theme.fontBody
+                            }
+
+                            ComboBox {
+                                id: subLangBox
+
+                                Layout.preferredWidth: 200
+                                model: page.subtitleLanguageOptions
+                                textRole: "label"
+                                valueRole: "value"
+                                focusPolicy: Qt.NoFocus
+
+                                Component.onCompleted: syncFromBackend()
+                                onActivated: if (page.backend)
+                                    page.backend.setSubLang(currentValue)
+
+                                function syncFromBackend() {
+                                    if (!page.backend)
+                                        return
+                                    var index = indexOfValue(page.backend.subLang)
+                                    if (index >= 0 && index !== currentIndex)
+                                        currentIndex = index
+                                }
+                            }
+                        }
+
                         CheckBox {
                             Layout.fillWidth: true
                             text: "看到 90% 后自动标记为看过"
@@ -674,6 +768,14 @@ Item {
             page.pikpakWasLoggedIn = page.pikpak.loggedIn
             page.syncPikPakAccount()
             page.syncPikPakPasswordMask()
+        }
+    }
+
+    Connections {
+        target: page.backend
+        function onChanged() {
+            audioLangBox.syncFromBackend()
+            subLangBox.syncFromBackend()
         }
     }
 

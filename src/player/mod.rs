@@ -1,5 +1,6 @@
 pub mod embed;
 pub mod ipc;
+pub mod language;
 pub mod progress;
 pub mod screensaver;
 pub mod subtitles;

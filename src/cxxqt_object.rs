@@ -12,6 +12,7 @@ use ani_bt::{local_cache, Config as BtConfig, Event as BtEvent, Session as BtSes
 use crate::history::{is_finished, HistoryStore, PlaybackMeta, SourceKind};
 use crate::pikpak::worker::{self, Command as PikPakCommand, PlaybackEvent};
 use crate::player::embed;
+use crate::player::language::PreferredLanguage;
 use crate::player::subtitles::{SubtitleAssets, SubtitleSlot};
 use crate::player::{EndReason, PlaybackExtras, StartEvent};
 use crate::player_prefs::{PlayerPrefs, PlayerPrefsStore};
@@ -57,6 +58,8 @@ pub mod qobject {
         #[qproperty(QString, sub_color, cxx_name = "subColor", READ, NOTIFY = changed)]
         #[qproperty(i32, sub_outline_size, cxx_name = "subOutlineSize", READ, NOTIFY = changed)]
         #[qproperty(QString, sub_outline_color, cxx_name = "subOutlineColor", READ, NOTIFY = changed)]
+        #[qproperty(QString, audio_lang, cxx_name = "audioLang", READ, NOTIFY = changed)]
+        #[qproperty(QString, sub_lang, cxx_name = "subLang", READ, NOTIFY = changed)]
         #[qproperty(i32, anime4k, READ, NOTIFY = changed)]
         #[qproperty(bool, auto_mark_watched, cxx_name = "autoMarkWatched", READ, NOTIFY = changed)]
         #[qproperty(bool, auto_play_next, cxx_name = "autoPlayNext", READ, NOTIFY = changed)]
@@ -265,6 +268,14 @@ pub mod qobject {
         fn set_subtitle_outline_color(self: Pin<&mut Self>, value: QString);
 
         #[qinvokable]
+        #[cxx_name = "setAudioLang"]
+        fn set_audio_lang(self: Pin<&mut Self>, value: QString);
+
+        #[qinvokable]
+        #[cxx_name = "setSubLang"]
+        fn set_sub_lang(self: Pin<&mut Self>, value: QString);
+
+        #[qinvokable]
         #[cxx_name = "setAnime4k"]
         fn set_anime4k(self: Pin<&mut Self>, mode: i32);
 
@@ -317,6 +328,8 @@ pub struct PlayerRust {
     sub_color: QString,
     sub_outline_size: i32,
     sub_outline_color: QString,
+    audio_lang: QString,
+    sub_lang: QString,
     anime4k: i32,
     auto_mark_watched: bool,
     auto_play_next: bool,
@@ -387,6 +400,8 @@ impl Default for PlayerRust {
             sub_color: QString::from(saved.sub_color.as_str()),
             sub_outline_size: saved.sub_outline_size,
             sub_outline_color: QString::from(saved.sub_outline_color.as_str()),
+            audio_lang: QString::from(saved.audio_lang.as_str()),
+            sub_lang: QString::from(saved.sub_lang.as_str()),
             anime4k: saved.anime4k.index(),
             auto_mark_watched: saved.auto_mark_watched,
             auto_play_next: saved.auto_play_next,
@@ -639,6 +654,8 @@ impl PlayerRust {
             sub_color: self.sub_color.to_string(),
             sub_outline_size: self.sub_outline_size,
             sub_outline_color: self.sub_outline_color.to_string(),
+            audio_lang: PreferredLanguage::parse(&self.audio_lang.to_string()),
+            sub_lang: PreferredLanguage::parse(&self.sub_lang.to_string()),
         };
         if let Err(error) = self.prefs.save(prefs) {
             eprintln!("[ani-qt] 写入播放器设置失败：{error}");
@@ -887,14 +904,16 @@ impl qobject::Player {
         } else {
             Some(SubtitleAssets::from_paths(vec![subtitle_path.into()]))
         };
+        let audio_tags = PreferredLanguage::parse(&self.audio_lang.to_string()).audio_tags();
+        let sub_tags = PreferredLanguage::parse(&self.sub_lang.to_string()).tags();
         let mut settings = embed::SessionSettings::new(
             self.volume,
             self.muted,
             self.speed,
             subtitle_style(&self),
-            String::new(),
-            String::new(),
-            Vec::new(),
+            audio_tags.mpv_value().unwrap_or_default(),
+            sub_tags.mpv_value().unwrap_or_default(),
+            sub_tags.names,
         );
         settings.anime4k = embed::Anime4kMode::from_index(self.anime4k);
 
@@ -1568,7 +1587,11 @@ impl qobject::Player {
             rust.current = Some(context);
         }
 
-        let config = BtConfig::from_env();
+        let mut config = BtConfig::from_env();
+        let preferred = PreferredLanguage::parse(&self.sub_lang.to_string()).tags();
+        if !preferred.names.is_empty() {
+            config.subtitle_tags = preferred.names;
+        }
         let tags = config.subtitle_tags.clone();
         let slot: SubtitleSlot = Arc::new(Mutex::new(None));
         let bt_events = Arc::new(Mutex::new(Vec::new()));
@@ -1805,6 +1828,34 @@ impl qobject::Player {
             rust.save_prefs();
         }
         embed::set_subtitle_style(subtitle_style(&self));
+        self.as_mut().notify();
+    }
+
+    pub fn set_audio_lang(mut self: Pin<&mut Self>, value: QString) {
+        let language = PreferredLanguage::parse(&value.to_string());
+        let normalized = language.as_str();
+        if self.audio_lang.to_string() == normalized {
+            return;
+        }
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.audio_lang = QString::from(normalized);
+            rust.save_prefs();
+        }
+        self.as_mut().notify();
+    }
+
+    pub fn set_sub_lang(mut self: Pin<&mut Self>, value: QString) {
+        let language = PreferredLanguage::parse(&value.to_string());
+        let normalized = language.as_str();
+        if self.sub_lang.to_string() == normalized {
+            return;
+        }
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.sub_lang = QString::from(normalized);
+            rust.save_prefs();
+        }
         self.as_mut().notify();
     }
 
@@ -2108,13 +2159,17 @@ impl qobject::Player {
                         .bt_subtitle_slot
                         .clone()
                         .map(|slot| crate::player::subtitles::LateSubtitles { slot });
+                    let audio_tags =
+                        PreferredLanguage::parse(&rust.audio_lang.to_string()).audio_tags();
+                    let sub_tags = PreferredLanguage::parse(&rust.sub_lang.to_string()).tags();
+                    let sub_mpv = sub_tags.mpv_value().unwrap_or_default();
                     let mut settings = embed::SessionSettings::new(
                         rust.volume,
                         rust.muted,
                         rust.speed,
                         subtitle_style(&rust),
-                        String::new(),
-                        String::new(),
+                        audio_tags.mpv_value().unwrap_or_default(),
+                        sub_mpv,
                         rust.bt_tags.clone(),
                     );
                     settings.anime4k = embed::Anime4kMode::from_index(rust.anime4k);
@@ -2349,14 +2404,17 @@ impl qobject::Player {
                         .as_ref()
                         .map(|context| context.key())
                         .and_then(|key| rust.history.resume_for(&key));
+                    let audio_tags =
+                        PreferredLanguage::parse(&rust.audio_lang.to_string()).audio_tags();
+                    let sub_tags = PreferredLanguage::parse(&rust.sub_lang.to_string()).tags();
                     let mut settings = embed::SessionSettings::new(
                         rust.volume,
                         rust.muted,
                         rust.speed,
                         subtitle_style(&rust),
-                        String::new(),
-                        String::new(),
-                        Vec::new(),
+                        audio_tags.mpv_value().unwrap_or_default(),
+                        sub_tags.mpv_value().unwrap_or_default(),
+                        sub_tags.names,
                     );
                     settings.anime4k = embed::Anime4kMode::from_index(rust.anime4k);
                     let notify = {

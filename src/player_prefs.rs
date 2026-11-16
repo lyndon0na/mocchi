@@ -1,4 +1,4 @@
-//! 播放器偏好（音量 / 静音 / 倍速），跨视频和启动记忆。
+//! 播放器偏好（音量 / 静音 / 倍速 / 字幕样式 / 语言），跨视频和启动记忆。
 
 use std::fs;
 use std::io::Write;
@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::player::embed::Anime4kMode;
+use crate::player::language::PreferredLanguage;
 use crate::settings;
 
 const STORE_VERSION: u32 = 1;
@@ -60,6 +61,12 @@ pub struct PlayerPrefs {
     pub sub_outline_size: i32,
     #[serde(default = "default_sub_outline_color")]
     pub sub_outline_color: String,
+    /// 首选音轨语言；`auto` 使用视频自身的默认音轨。
+    #[serde(default)]
+    pub audio_lang: PreferredLanguage,
+    /// 首选字幕语言；`auto` 每次开播时跟随系统语言。
+    #[serde(default)]
+    pub sub_lang: PreferredLanguage,
 }
 
 impl Default for PlayerPrefs {
@@ -76,6 +83,8 @@ impl Default for PlayerPrefs {
             sub_color: default_sub_color(),
             sub_outline_size: default_sub_outline_size(),
             sub_outline_color: default_sub_outline_color(),
+            audio_lang: PreferredLanguage::Auto,
+            sub_lang: PreferredLanguage::Auto,
         }
     }
 }
@@ -226,6 +235,8 @@ mod tests {
                 sub_color: "not-a-color".to_owned(),
                 sub_outline_size: 99,
                 sub_outline_color: "#FF112233".to_owned(),
+                audio_lang: PreferredLanguage::Japanese,
+                sub_lang: PreferredLanguage::Cantonese,
             })
             .expect("save");
         let reloaded = PlayerPrefsStore::at(path);
@@ -246,6 +257,8 @@ mod tests {
             i32::from(settings::SUB_OUTLINE_SIZE_MAX)
         );
         assert_eq!(reloaded.prefs().sub_outline_color, "#FF112233");
+        assert_eq!(reloaded.prefs().audio_lang, PreferredLanguage::Japanese);
+        assert_eq!(reloaded.prefs().sub_lang, PreferredLanguage::Cantonese);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -269,6 +282,8 @@ mod tests {
             i32::from(settings::DEFAULT_SUB_FONT_SIZE)
         );
         assert_eq!(store.prefs().sub_color, settings::DEFAULT_SUB_COLOR);
+        assert_eq!(store.prefs().audio_lang, PreferredLanguage::Auto);
+        assert_eq!(store.prefs().sub_lang, PreferredLanguage::Auto);
         let _ = fs::remove_dir_all(&dir);
     }
 

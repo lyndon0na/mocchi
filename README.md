@@ -16,6 +16,7 @@ crate（M3）、BT 按需串流（M4）、设置页 / PikPak 账号会话（M5-1
 - 播放 / 暂停、拖动进度、音量 / 静音、倍速
 - 挂载外挂字幕（ASS / SRT / SSA / VTT）
 - 音轨 / 字幕轨切换，外挂字幕并入字幕菜单
+- 音轨默认使用视频自身的默认轨，字幕默认跟随系统语言；两者都可手动指定中文 / 粤语 / 英语 / 日语 / 韩语
 - 字幕样式（字号、位置、文字颜色、描边粗细 / 颜色）实时预览并记住
 - 进度条章节刻度、章节悬停提示与音量 / 轨道 OSD
 - 播放器控制条图标全部自绘，不依赖系统图标主题
@@ -113,7 +114,8 @@ cargo test -p ani-source
   [`ani-pikpak/README.md`](ani-pikpak/README.md)
 - `ANI_BT_CACHE_DIR`：BT 与字幕缓存根目录（默认 `~/.cache/ani-qt`）
 - `ANI_BT_DOWNLOAD_DIR`：种子文件落盘目录（默认 `<cache>/bt`）
-- `ANI_SUB_LANG`：外挂字幕语言偏好，逗号分隔（默认中文优先）
+- `ANI_SUB_LANG`：外挂字幕语言偏好，逗号分隔（默认中文优先；设置页的语言
+  偏好优先，自动档认不出系统语言时回退到这里）
 - `ANI_SOURCE_ANIBT_BASE`：覆盖 AniBT 地址（测试时指向本地 mock）
 - `ANI_HISTORY_FILE`：覆盖观看历史文件（默认
   `$XDG_STATE_HOME/ani-qt/playback.json`，未设置 `XDG_STATE_HOME` 时为
