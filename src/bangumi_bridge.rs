@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use crate::bangumi::auth::SessionView;
 use crate::bangumi::model::{CollectionCard, EpisodeItem, SubjectCard, SubjectView};
-use crate::bangumi::snapshot::{SessionSnapshot, SnapshotStore};
+use crate::bangumi::snapshot::{EpisodeStatesSnapshot, SessionSnapshot, SnapshotStore};
 use crate::bangumi::worker::{self, Command, Event};
 
 const SESSION_RETRY_LIMIT: u8 = 3;
@@ -396,12 +396,54 @@ impl BangumiRust {
         if self.subject_id <= 0 {
             return;
         }
+        self.hydrate_episode_states();
         self.episode_states_generation = self.episode_states_generation.wrapping_add(1);
         let generation = self.episode_states_generation;
         self.enqueue(Command::EpisodeStates {
             id: self.subject_id,
             generation,
         });
+    }
+
+    /// 先用短时快照铺上已看状态，避免瓦片先全亮再跳变。
+    fn hydrate_episode_states(&mut self) {
+        let username = self.username.to_string();
+        if username.trim().is_empty() {
+            return;
+        }
+        let Some(cached) = self
+            .snapshot
+            .load_episode_states(&username, self.subject_id)
+        else {
+            return;
+        };
+        self.episode_states = cached
+            .states
+            .into_iter()
+            .filter(|(_, state)| *state != 0)
+            .collect();
+        self.episode_watched_total = cached.watched_total;
+        self.episode_states_collected = cached.collected;
+        self.episode_states_ready = cached.collected;
+        self.episode_states_json = json_object_qstring(&self.episode_states);
+    }
+
+    fn persist_episode_states(&self) {
+        if self.subject_id <= 0 {
+            return;
+        }
+        let username = self.username.to_string();
+        if username.trim().is_empty() {
+            return;
+        }
+        let snapshot = EpisodeStatesSnapshot {
+            collected: self.episode_states_collected,
+            watched_total: self.episode_watched_total,
+            states: self.episode_states.clone(),
+        };
+        let _ = self
+            .snapshot
+            .save_episode_states(&username, self.subject_id, &snapshot);
     }
 
     fn refresh_collections(&mut self) {
@@ -432,6 +474,7 @@ impl BangumiRust {
 
     fn set_session(&mut self, view: Option<SessionView>, error: Option<String>, expired: bool) {
         self.session_expired = expired;
+        let previous_user = self.username.to_string();
         if let Some(error) = error {
             self.error = QString::from(error.as_str());
         }
@@ -441,6 +484,9 @@ impl BangumiRust {
             let same_user = self.logged_in && self.username.to_string() == view.username;
             if !same_user {
                 self.snapshot.clear_collections();
+                if !previous_user.is_empty() {
+                    self.snapshot.clear_episode_states(&previous_user);
+                }
             }
             self.logged_in = true;
             self.username = QString::from(view.username.as_str());
@@ -466,6 +512,9 @@ impl BangumiRust {
             self.reload_episode_states();
         } else {
             self.snapshot.clear();
+            if !previous_user.is_empty() {
+                self.snapshot.clear_episode_states(&previous_user);
+            }
             self.optimistic = false;
             self.logged_in = false;
             self.username = QString::default();
@@ -682,10 +731,16 @@ impl qobject::Bangumi {
         rust.subject_id = id;
         rust.episodes_loading = false;
         rust.clear_subject_collection();
-        rust.subject_view = None;
-        rust.subject_json = QString::from("null");
+        if let Some(view) = rust.snapshot.load_subject(id) {
+            rust.subject_view = Some(view);
+            rust.subject_json = json_qstring(rust.subject_view.as_ref().expect("subject view"));
+            rust.status = QString::from("本地缓存 · 正在刷新…");
+        } else {
+            rust.subject_view = None;
+            rust.subject_json = QString::from("null");
+            rust.status = QString::from("正在读取详情…");
+        }
         rust.error = QString::default();
-        rust.status = QString::from("正在读取详情…");
         rust.enqueue(Command::Subject { id, generation });
         rust.reload_episode_states();
         drop(rust);
@@ -1336,6 +1391,7 @@ impl qobject::Bangumi {
                             rust.subject_comment = QString::from(comment);
                         }
                         if rust.episode_state_pending_id == 0 {
+                            let from_network = states.is_some();
                             rust.episode_states.clear();
                             if let Some(states) = states {
                                 for (episode_id, state) in states {
@@ -1348,6 +1404,9 @@ impl qobject::Bangumi {
                                 rust.episode_states_ready = false;
                             }
                             rust.episode_states_json = json_object_qstring(&rust.episode_states);
+                            if from_network {
+                                rust.persist_episode_states();
+                            }
                         }
                     }
                     if final_event {
@@ -1398,6 +1457,7 @@ impl qobject::Bangumi {
                             }
                         }
                         rust.episode_state_previous = 0;
+                        rust.persist_episode_states();
                     }
                     if final_event {
                         rust.finish_one();
@@ -1440,6 +1500,7 @@ impl qobject::Bangumi {
                                     QString::from(format!("已标记 {} 集", count).as_str());
                             }
                         }
+                        rust.persist_episode_states();
                     }
                     if final_event {
                         rust.finish_one();

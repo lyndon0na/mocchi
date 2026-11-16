@@ -3,16 +3,19 @@
 //! 这里只保存昵称、头像地址和上次收藏列表，不保存 access token、
 //! refresh token 或密码；令牌仍然只存在系统钥匙串。
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::bangumi::auth::SessionView;
 use crate::bangumi::cache::Cache;
-use crate::bangumi::model::{Episode, EpisodeItem, Page};
+use crate::bangumi::model::{Episode, EpisodeItem, Page, SubjectDetail, SubjectView};
 
 const SNAPSHOT_KEY: &str = "session-snapshot";
 const SNAPSHOT_TTL: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+/// 已看状态变化频繁，只作短时防闪，进详情仍会重新校验。
+const EPISODE_STATES_TTL: Duration = Duration::from_secs(10 * 60);
 const DEFAULT_COLLECTION_TYPE: i32 = 3;
 const COLLECTION_TYPES: std::ops::RangeInclusive<i32> = 0..=5;
 
@@ -34,6 +37,17 @@ pub struct CollectionSnapshot {
     pub collection_type: i32,
     pub collections_json: String,
     pub collections_total: i32,
+}
+
+/// 按账号缓存的已看状态，只用于详情页首屏，不代替网络校验。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EpisodeStatesSnapshot {
+    #[serde(default)]
+    pub collected: bool,
+    #[serde(default)]
+    pub watched_total: i32,
+    #[serde(default)]
+    pub states: BTreeMap<i32, i32>,
 }
 
 impl Default for SessionSnapshot {
@@ -115,6 +129,37 @@ impl SnapshotStore {
         ))
     }
 
+    /// 详情元数据变化很慢，进页面时先出旧内容，再让 worker 决定是否刷新。
+    pub fn load_subject(&self, id: i32) -> Option<SubjectView> {
+        let key = format!("subject-{id}");
+        let detail = self.cache.load::<SubjectDetail>(&key, Duration::ZERO)?.data;
+        Some(SubjectView::from(&detail))
+    }
+
+    pub fn load_episode_states(&self, username: &str, id: i32) -> Option<EpisodeStatesSnapshot> {
+        let key = episode_states_key(username, id);
+        self.cache
+            .load::<EpisodeStatesSnapshot>(&key, EPISODE_STATES_TTL)
+            .filter(|cached| cached.fresh)
+            .map(|cached| cached.data)
+    }
+
+    pub fn save_episode_states(
+        &self,
+        username: &str,
+        id: i32,
+        snapshot: &EpisodeStatesSnapshot,
+    ) -> Result<(), String> {
+        self.cache
+            .store(&episode_states_key(username, id), snapshot)
+    }
+
+    pub fn clear_episode_states(&self, username: &str) {
+        let _ = self
+            .cache
+            .remove_prefix(&format!("episode-states-{}-", user_key(username)));
+    }
+
     pub fn load_collections(&self, collection_type: i32) -> Option<CollectionSnapshot> {
         let key = collection_key(collection_type);
         if let Some(cached) = self.cache.load::<CollectionSnapshot>(&key, SNAPSHOT_TTL) {
@@ -162,6 +207,20 @@ impl Default for SnapshotStore {
 
 fn collection_key(collection_type: i32) -> String {
     format!("collections-{collection_type}")
+}
+
+fn episode_states_key(username: &str, id: i32) -> String {
+    format!("episode-states-{}-{id}", user_key(username))
+}
+
+/// 用户名可能含任意字符，缓存文件名只接受 ASCII；用稳定哈希避免脱敏后撞名。
+fn user_key(username: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in username.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
 }
 
 #[cfg(test)]
@@ -286,5 +345,59 @@ mod tests {
         assert_eq!(items[0].id, 7);
         assert_eq!(items[0].number, "1");
         assert!(store.load_episodes(43).is_none());
+    }
+
+    #[test]
+    fn subject_snapshot_is_read_even_when_it_is_stale() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cache = Cache::at(dir.path());
+        cache
+            .store(
+                "subject-42",
+                &SubjectDetail {
+                    id: 42,
+                    name: "Test".to_owned(),
+                    total_episodes: 12,
+                    ..SubjectDetail::default()
+                },
+            )
+            .expect("store");
+
+        let store = SnapshotStore::at(Cache::at(dir.path()));
+        let view = store.load_subject(42).expect("subject snapshot");
+        assert_eq!(view.id, 42);
+        assert_eq!(view.title, "Test");
+        assert_eq!(view.total_episodes, 12);
+        assert!(store.load_subject(43).is_none());
+    }
+
+    #[test]
+    fn episode_states_are_scoped_per_account_and_clearable() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SnapshotStore::at(Cache::at(dir.path()));
+        let mut states = BTreeMap::new();
+        states.insert(7, 2);
+        states.insert(8, 0);
+        let snapshot = EpisodeStatesSnapshot {
+            collected: true,
+            watched_total: 1,
+            states,
+        };
+        store
+            .save_episode_states("tester", 42, &snapshot)
+            .expect("save states");
+        store
+            .save_episode_states("other", 42, &EpisodeStatesSnapshot::default())
+            .expect("save other");
+
+        let loaded = store.load_episode_states("tester", 42).expect("cached");
+        assert!(loaded.collected);
+        assert_eq!(loaded.watched_total, 1);
+        assert_eq!(loaded.states.get(&7), Some(&2));
+        assert!(store.load_episode_states("tester", 43).is_none());
+
+        store.clear_episode_states("tester");
+        assert!(store.load_episode_states("tester", 42).is_none());
+        assert!(store.load_episode_states("other", 42).is_some());
     }
 }

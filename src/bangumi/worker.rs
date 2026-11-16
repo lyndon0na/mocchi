@@ -15,7 +15,8 @@ use crate::bangumi::snapshot::{CollectionSnapshot, SnapshotStore};
 const SEARCH_LIMIT: i32 = 24;
 const COLLECTION_LIMIT: i32 = 24;
 const EPISODE_LIMIT: i32 = 100;
-const SUBJECT_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+// 详情元数据变化很慢，放宽到一周；过期时仍先出旧内容再刷新。
+const SUBJECT_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const EPISODE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const API_RETRY_ATTEMPTS: u32 = 3;
 

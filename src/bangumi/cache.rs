@@ -99,6 +99,22 @@ impl Cache {
         }
     }
 
+    /// 按已脱敏的 key 前缀批量删除，用于清理某个账号的全部条目快照。
+    pub fn remove_prefix(&self, prefix: &str) -> Result<(), String> {
+        let entries = match fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(format!("清理缓存失败：{error}")),
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with(prefix) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+        Ok(())
+    }
+
     fn path_for(&self, key: &str) -> PathBuf {
         let safe: String = key
             .chars()
