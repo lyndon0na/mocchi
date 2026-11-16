@@ -5,7 +5,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::bangumi::model::{
-    Episode, Page, SubjectDetail, SubjectSummary, User, UserCollection, UserEpisodeCollection,
+    CalendarDay, Episode, Page, SubjectDetail, SubjectSummary, User, UserCollection,
+    UserEpisodeCollection,
 };
 
 const DEFAULT_API_BASE: &str = "https://api.bgm.tv";
@@ -159,6 +160,11 @@ impl BangumiClient {
             self.api_base, subject_id, limit, offset
         );
         decode(self.request(self.agent.get(&url), token).call())
+    }
+
+    pub fn calendar(&self) -> Result<Vec<CalendarDay>, ApiError> {
+        let url = format!("{}/calendar", self.api_base);
+        decode(self.request(self.agent.get(&url), None).call())
     }
 
     pub fn collections(
@@ -593,6 +599,29 @@ mod tests {
         assert!(error.is_unauthorized());
         assert!(!error.message.contains("secret-token"));
         assert!(error.message.contains("need Login"));
+    }
+
+    #[test]
+    fn calendar_uses_root_path_and_decodes_weekdays() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(GET).path("/calendar");
+            then.status(200).json_body(serde_json::json!([{
+                "weekday": {"en": "Mon", "cn": "星期一", "ja": "月曜日", "id": 1},
+                "items": [{
+                    "id": 390200,
+                    "type": 2,
+                    "name": "列女战纪",
+                    "name_cn": "列女战纪",
+                    "images": {"common": "https://example.invalid/cover.jpg"}
+                }]
+            }]));
+        });
+
+        let days = client(&server).calendar().expect("calendar");
+        mock.assert();
+        assert_eq!(days[0].weekday.id, 1);
+        assert_eq!(days[0].items[0].id, 390200);
     }
 
     #[test]

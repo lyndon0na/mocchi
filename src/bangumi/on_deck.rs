@@ -1,0 +1,360 @@
+//! 首页「待看」计算。
+//!
+//! 输入是在看收藏、当前放送日历和剧集列表，输出两类条目：
+//! - `update`：正在放送，且下一集已经播出但还没看；
+//! - `continue`：已不在放送表里，但最近更新过收藏进度、还有没看的集。
+//!
+//! 这里只做纯计算，网络与缓存留在 worker，方便用固定日期做测试。
+
+use std::collections::{HashMap, HashSet};
+
+use serde::Serialize;
+
+use crate::bangumi::model::{CollectionCard, Episode};
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct OnDeckItem {
+    /// `update`：正在放送且有新集；`continue`：已完结但最近更新过进度、还有没看的集。
+    pub kind: String,
+    pub subject_id: i32,
+    pub title: String,
+    pub name: String,
+    pub name_cn: String,
+    pub cover: String,
+    pub next_episode: f64,
+    pub next_episode_number: String,
+    pub next_episode_id: i32,
+    pub latest_aired_number: String,
+    pub latest_airdate: String,
+    pub unwatched: i32,
+    pub total_episodes: i32,
+    pub ep_status: i32,
+    pub updated_at: String,
+}
+
+/// 只保留本篇；`ep` 和 `sort` 都缺失的占位集不参与计算。
+fn main_episodes(episodes: &[Episode]) -> Vec<&Episode> {
+    let mut main = episodes
+        .iter()
+        .filter(|episode| episode.ep_type == 0 && (episode.ep > 0.0 || episode.sort > 0.0))
+        .collect::<Vec<_>>();
+    main.sort_by(|left, right| {
+        let left_sort = if left.sort > 0.0 { left.sort } else { left.ep };
+        let right_sort = if right.sort > 0.0 {
+            right.sort
+        } else {
+            right.ep
+        };
+        left_sort.total_cmp(&right_sort)
+    });
+    main
+}
+
+fn is_aired(episode: &Episode, today: &str) -> bool {
+    episode
+        .airdate
+        .as_deref()
+        .map(|airdate| airdate.is_empty() || airdate <= today)
+        .unwrap_or(true)
+}
+
+fn has_future_episode(episodes: &[&Episode], today: &str) -> bool {
+    episodes.iter().any(|episode| {
+        episode
+            .airdate
+            .as_deref()
+            .is_some_and(|airdate| !airdate.is_empty() && airdate > today)
+    })
+}
+
+fn is_recent(updated_at: &str, cutoff: &str) -> bool {
+    let date = updated_at.get(0..10).unwrap_or("");
+    !date.is_empty() && date >= cutoff
+}
+
+/// `calendar` 为 `None` 表示日历接口不可用，此时退回「还有未来集」判断。
+pub fn build_on_deck(
+    collections: &[CollectionCard],
+    episodes: &HashMap<i32, Vec<Episode>>,
+    calendar: Option<&HashSet<i32>>,
+    today: &str,
+    recent_cutoff: Option<&str>,
+) -> Vec<OnDeckItem> {
+    let mut seen = HashSet::new();
+    let mut items = Vec::new();
+
+    for collection in collections {
+        let subject = &collection.subject;
+        if !seen.insert(subject.id) {
+            continue;
+        }
+        let Some(episode_list) = episodes.get(&subject.id) else {
+            continue;
+        };
+        let main = main_episodes(episode_list);
+        if main.is_empty() {
+            continue;
+        }
+
+        let in_calendar = calendar.is_some_and(|ids| ids.contains(&subject.id));
+        let airing = in_calendar || has_future_episode(&main, today);
+        let watched = collection.ep_status.max(0) as usize;
+        let Some(next) = main.get(watched) else {
+            continue;
+        };
+        let aired = main
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, episode)| is_aired(episode, today))
+            .collect::<Vec<_>>();
+        let (kind, latest, unwatched) = if airing {
+            if !is_aired(next, today) {
+                continue;
+            }
+            let Some((_, latest)) = aired.iter().rev().find(|(index, _)| *index >= watched) else {
+                continue;
+            };
+            let unwatched = aired.iter().filter(|(index, _)| *index >= watched).count() as i32;
+            ("update", *latest, unwatched)
+        } else {
+            // 完结番只保留「最近更新过状态」的条目：用户刚补过进度，
+            // 但没看完；很久没动静的完结收藏不再占据首页。
+            let recent =
+                recent_cutoff.is_some_and(|cutoff| is_recent(&collection.updated_at, cutoff));
+            if !recent || watched >= main.len() {
+                continue;
+            }
+            let latest = *main.last().expect("main is not empty");
+            ("continue", latest, (main.len() - watched) as i32)
+        };
+
+        items.push(OnDeckItem {
+            kind: kind.to_owned(),
+            subject_id: subject.id,
+            title: subject.title.clone(),
+            name: subject.name.clone(),
+            name_cn: subject.name_cn.clone(),
+            cover: subject.cover.clone(),
+            next_episode: if next.ep > 0.0 { next.ep } else { next.sort },
+            next_episode_number: next.number(),
+            next_episode_id: next.id,
+            latest_aired_number: latest.number(),
+            latest_airdate: latest.airdate.clone().unwrap_or_default(),
+            unwatched: unwatched.max(1),
+            total_episodes: main.len() as i32,
+            ep_status: collection.ep_status,
+            updated_at: collection.updated_at.clone(),
+        });
+    }
+
+    items.sort_by(|left, right| {
+        right
+            .latest_airdate
+            .cmp(&left.latest_airdate)
+            .then_with(|| right.updated_at.cmp(&left.updated_at))
+            .then_with(|| left.subject_id.cmp(&right.subject_id))
+    });
+    items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bangumi::model::{SubjectCard, SubjectSummary};
+
+    fn collection(id: i32, ep_status: i32, updated_at: &str) -> CollectionCard {
+        CollectionCard {
+            subject: SubjectCard::from(&SubjectSummary {
+                id,
+                name: format!("name-{id}"),
+                name_cn: format!("标题-{id}"),
+                eps: 12,
+                ..SubjectSummary::default()
+            }),
+            ep_status,
+            collection_type: 3,
+            rate: 0,
+            updated_at: updated_at.to_owned(),
+        }
+    }
+
+    fn episode(id: i32, number: f64, airdate: &str) -> Episode {
+        Episode {
+            id,
+            subject_id: 1,
+            ep_type: 0,
+            ep: number,
+            sort: number,
+            airdate: Some(airdate.to_owned()),
+            ..Episode::default()
+        }
+    }
+
+    fn today() -> &'static str {
+        "2026-11-16"
+    }
+
+    fn episodes(list: Vec<Episode>) -> HashMap<i32, Vec<Episode>> {
+        HashMap::from([(1, list)])
+    }
+
+    fn calendar(id: i32) -> HashSet<i32> {
+        HashSet::from([id])
+    }
+
+    #[test]
+    fn keeps_show_with_new_aired_episode() {
+        let list = vec![
+            episode(1, 1.0, "2026-11-02"),
+            episode(2, 2.0, "2026-11-09"),
+            episode(3, 3.0, "2026-11-23"),
+        ];
+        let items = build_on_deck(
+            &[collection(1, 1, "2026-11-15T10:00:00+08:00")],
+            &episodes(list),
+            Some(&calendar(1)),
+            today(),
+            None,
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].next_episode, 2.0);
+        assert_eq!(items[0].next_episode_id, 2);
+        assert_eq!(items[0].latest_aired_number, "2");
+        assert_eq!(items[0].unwatched, 1);
+    }
+
+    #[test]
+    fn skips_caught_up_show() {
+        let list = vec![
+            episode(1, 1.0, "2026-11-02"),
+            episode(2, 2.0, "2026-11-09"),
+            episode(3, 3.0, "2026-11-23"),
+        ];
+        let items = build_on_deck(
+            &[collection(1, 2, "2026-11-15T10:00:00+08:00")],
+            &episodes(list),
+            Some(&calendar(1)),
+            today(),
+            None,
+        );
+        assert!(items.is_empty());
+    }
+
+    #[test]
+    fn skips_show_whose_next_episode_is_not_aired() {
+        let list = vec![episode(1, 1.0, "2026-11-09"), episode(2, 2.0, "2026-11-23")];
+        let items = build_on_deck(
+            &[collection(1, 1, "2026-11-15T10:00:00+08:00")],
+            &episodes(list),
+            Some(&calendar(1)),
+            today(),
+            None,
+        );
+        assert!(items.is_empty());
+    }
+
+    #[test]
+    fn finished_show_without_calendar_is_filtered() {
+        let list = vec![episode(1, 1.0, "2026-10-01"), episode(2, 2.0, "2026-10-08")];
+        let items = build_on_deck(
+            &[collection(1, 0, "2026-11-15T10:00:00+08:00")],
+            &episodes(list),
+            None,
+            today(),
+            None,
+        );
+        assert!(items.is_empty());
+    }
+
+    #[test]
+    fn recently_updated_finished_show_is_kept_as_continue() {
+        let list = vec![
+            episode(1, 1.0, "2026-10-01"),
+            episode(2, 2.0, "2026-10-08"),
+            episode(3, 3.0, "2026-10-15"),
+        ];
+        let items = build_on_deck(
+            &[collection(1, 1, "2026-11-15T10:00:00+08:00")],
+            &episodes(list),
+            None,
+            today(),
+            Some("2026-11-02"),
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, "continue");
+        assert_eq!(items[0].next_episode, 2.0);
+        assert_eq!(items[0].unwatched, 2);
+        assert_eq!(items[0].total_episodes, 3);
+    }
+
+    #[test]
+    fn future_episode_keeps_show_when_calendar_is_missing() {
+        let list = vec![episode(1, 1.0, "2026-11-09"), episode(2, 2.0, "2026-11-23")];
+        let items = build_on_deck(
+            &[collection(1, 0, "2026-11-15T10:00:00+08:00")],
+            &episodes(list),
+            None,
+            today(),
+            None,
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].next_episode, 1.0);
+    }
+
+    #[test]
+    fn specials_are_ignored_and_empty_airdate_counts_as_aired() {
+        let mut special = episode(9, 1.0, "");
+        special.ep_type = 1;
+        let list = vec![
+            special,
+            Episode {
+                id: 1,
+                subject_id: 1,
+                ep_type: 0,
+                ep: 1.0,
+                sort: 1.0,
+                airdate: None,
+                ..Episode::default()
+            },
+        ];
+        let items = build_on_deck(
+            &[collection(1, 0, "2026-11-15T10:00:00+08:00")],
+            &episodes(list),
+            Some(&calendar(1)),
+            today(),
+            None,
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].next_episode_id, 1);
+    }
+
+    #[test]
+    fn sorts_by_latest_airdate_then_collection_update() {
+        let first = collection(1, 0, "2026-11-01T00:00:00+08:00");
+        let second = collection(2, 0, "2026-11-15T00:00:00+08:00");
+        let mut map = HashMap::new();
+        map.insert(1, vec![episode(1, 1.0, "2026-11-10")]);
+        map.insert(
+            2,
+            vec![Episode {
+                id: 2,
+                subject_id: 2,
+                ep_type: 0,
+                ep: 1.0,
+                sort: 1.0,
+                airdate: Some("2026-11-10".to_owned()),
+                ..Episode::default()
+            }],
+        );
+        let items = build_on_deck(
+            &[first, second],
+            &map,
+            Some(&HashSet::from([1, 2])),
+            today(),
+            None,
+        );
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].subject_id, 2);
+    }
+}

@@ -155,7 +155,9 @@ ApplicationWindow {
                 LibraryPage {
                     id: libraryPage
                     backend: backend
+                    bangumi: bangumi
                     theme: theme
+                    active: root.route === 0
                     onResumeRequested: function (key) {
                         backend.resumeHistory(key)
                         root.enterPlayer()
@@ -163,6 +165,14 @@ ApplicationWindow {
                     onRemoveHistoryRequested: function (key) {
                         backend.removeHistory(key)
                     }
+                    onPlayEpisodeRequested: function (item) {
+                        subjectPage.playOnDeck(item)
+                        root.enterPlayer()
+                    }
+                    onOpenSubjectRequested: function (id) {
+                        root.openSubject(id)
+                    }
+                    onLoginRequested: loginDialog.open()
                 }
 
                 SearchPage {

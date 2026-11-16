@@ -4,7 +4,7 @@
 //! refresh token 或密码；令牌仍然只存在系统钥匙串。
 
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -13,9 +13,11 @@ use crate::bangumi::cache::Cache;
 use crate::bangumi::model::{Episode, EpisodeItem, Page, SubjectDetail, SubjectView};
 
 const SNAPSHOT_KEY: &str = "session-snapshot";
+const ON_DECK_KEY: &str = "on-deck";
 const SNAPSHOT_TTL: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 /// 已看状态变化频繁，只作短时防闪，进详情仍会重新校验。
 const EPISODE_STATES_TTL: Duration = Duration::from_secs(10 * 60);
+const ON_DECK_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const DEFAULT_COLLECTION_TYPE: i32 = 3;
 const COLLECTION_TYPES: std::ops::RangeInclusive<i32> = 0..=5;
 
@@ -48,6 +50,12 @@ pub struct EpisodeStatesSnapshot {
     pub watched_total: i32,
     #[serde(default)]
     pub states: BTreeMap<i32, i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OnDeckSnapshot {
+    pub items_json: String,
+    pub updated_at: u64,
 }
 
 impl Default for SessionSnapshot {
@@ -187,10 +195,28 @@ impl SnapshotStore {
             .store(&collection_key(snapshot.collection_type), snapshot)
     }
 
+    pub fn load_on_deck(&self) -> Option<OnDeckSnapshot> {
+        self.cache
+            .load::<OnDeckSnapshot>(ON_DECK_KEY, ON_DECK_TTL)
+            .map(|cached| cached.data)
+            .filter(|snapshot| !snapshot.items_json.trim().is_empty())
+    }
+
+    pub fn save_on_deck(&self, items_json: &str) -> Result<(), String> {
+        self.cache.store(
+            ON_DECK_KEY,
+            &OnDeckSnapshot {
+                items_json: items_json.to_owned(),
+                updated_at: now_secs(),
+            },
+        )
+    }
+
     pub fn clear_collections(&self) {
         for collection_type in COLLECTION_TYPES {
             let _ = self.cache.remove(&collection_key(collection_type));
         }
+        let _ = self.cache.remove(ON_DECK_KEY);
     }
 
     pub fn clear(&self) {
@@ -221,6 +247,13 @@ fn user_key(username: &str) -> String {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     format!("{hash:016x}")
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 #[cfg(test)]
@@ -296,6 +329,21 @@ mod tests {
         let collections = store.load_collections(5).expect("migrated");
         assert_eq!(collections.collections_json, r#"[{"id":5}]"#);
         assert!(store.load_collections(1).is_none());
+    }
+
+    #[test]
+    fn on_deck_snapshot_roundtrips_and_clears_with_collections() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SnapshotStore::at(Cache::at(dir.path()));
+        store
+            .save_on_deck(r#"[{"subject_id":1}]"#)
+            .expect("save on-deck");
+        let snapshot = store.load_on_deck().expect("on-deck");
+        assert_eq!(snapshot.items_json, r#"[{"subject_id":1}]"#);
+        assert!(snapshot.updated_at > 0);
+
+        store.clear_collections();
+        assert!(store.load_on_deck().is_none());
     }
 
     #[test]

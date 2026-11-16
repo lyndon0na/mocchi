@@ -6,11 +6,21 @@ Item {
     id: page
 
     property var backend
+    property var bangumi
     property var theme
-    property var continueItems: []
+    property bool active: false
+    property var items: []
     property string lastContinueJson: ""
+    property string lastOnDeckJson: ""
+    property bool lastSessionChecked: false
+    property bool lastLoggedIn: false
+    property double lastRefreshAt: 0
+    property string lastRefreshHistoryJson: ""
     signal resumeRequested(string key)
     signal removeHistoryRequested(string key)
+    signal playEpisodeRequested(var item)
+    signal openSubjectRequested(int id)
+    signal loginRequested()
 
     function parseItems(text) {
         try {
@@ -21,12 +31,186 @@ Item {
         }
     }
 
+    function airdateSeconds(text) {
+        if (!text)
+            return 0
+        var value = Date.parse(text + "T00:00:00")
+        return isNaN(value) ? 0 : value / 1000
+    }
+
+    function timestampSeconds(text) {
+        if (!text)
+            return 0
+        var value = Date.parse(text)
+        return isNaN(value) ? 0 : value / 1000
+    }
+
+    function updateTitle(update) {
+        if (update.title && update.title.length > 0)
+            return update.title
+        if (update.name_cn && update.name_cn.length > 0)
+            return update.name_cn
+        return update.name || ""
+    }
+
+    function historyTitle(history) {
+        if (history.subject_title && history.subject_title.length > 0)
+            return history.subject_title
+        return history.title || ""
+    }
+
+    function rebuild() {
+        var updates = parseItems(lastOnDeckJson)
+        var history = parseItems(lastContinueJson)
+        var result = []
+        var updateSubjects = {}
+
+        for (var i = 0; i < updates.length; i++) {
+            var update = updates[i]
+            if (updateSubjects[update.subject_id] === true)
+                continue
+            updateSubjects[update.subject_id] = true
+
+            var best = null
+            for (var j = 0; j < history.length; j++) {
+                var candidate = history[j]
+                if (candidate.subject_id !== update.subject_id
+                        || candidate.episode_type !== 0)
+                    continue
+                if (best === null || candidate.episode > best.episode + 0.01
+                        || (Math.abs(candidate.episode - best.episode) < 0.01
+                            && candidate.updated_at > best.updated_at))
+                    best = candidate
+            }
+
+            var targetEpisode = update.next_episode
+            var targetEpisodeId = update.next_episode_id || 0
+            var targetLabel = "第 " + update.next_episode_number + " 集"
+            var key = ""
+            var position = 0
+            var duration = 0
+            var progress = 0
+            var usingHistory = best !== null
+                && best.episode + 0.01 >= update.next_episode
+            if (usingHistory) {
+                targetEpisode = best.episode
+                targetEpisodeId = best.episode_id || 0
+                targetLabel = best.episode_label && best.episode_label.length > 0
+                    ? best.episode_label : targetLabel
+                key = best.key || ""
+                position = best.position || 0
+                duration = best.duration || 0
+                progress = best.progress || 0
+            }
+
+            var unwatched = update.unwatched || 1
+            if (usingHistory && best.episode > update.next_episode + 0.01)
+                unwatched = Math.max(1, unwatched
+                    - Math.round(best.episode - update.next_episode))
+            var activity = airdateSeconds(update.latest_airdate)
+            if (best !== null)
+                activity = Math.max(activity, best.updated_at || 0)
+            activity = Math.max(activity, timestampSeconds(update.updated_at))
+
+            result.push({
+                kind: update.kind === "continue" ? "continue" : "update",
+                key: key,
+                subject_id: update.subject_id,
+                title: updateTitle(update),
+                name: update.name || "",
+                name_cn: update.name_cn || "",
+                cover: update.cover || "",
+                episode: targetEpisode,
+                episode_id: targetEpisodeId,
+                episode_label: targetLabel,
+                latest_aired_number: update.latest_aired_number || "",
+                next_episode: update.next_episode,
+                next_episode_id: update.next_episode_id || 0,
+                unwatched: unwatched,
+                position: position,
+                duration: duration,
+                progress: progress,
+                sort_time: activity
+            })
+        }
+
+        var seenHistory = {}
+        for (var k = 0; k < history.length; k++) {
+            var entry = history[k]
+            if (entry.subject_id > 0 && updateSubjects[entry.subject_id] === true
+                    && entry.episode_type === 0)
+                continue
+            var group = entry.subject_id > 0
+                ? entry.subject_id + ":" + entry.episode_type
+                : entry.key
+            if (seenHistory[group] === true)
+                continue
+            seenHistory[group] = true
+            result.push({
+                kind: "history",
+                key: entry.key,
+                subject_id: entry.subject_id || 0,
+                title: historyTitle(entry),
+                name: "",
+                name_cn: "",
+                cover: entry.cover || "",
+                episode: entry.episode || 0,
+                episode_id: entry.episode_id || 0,
+                episode_label: entry.episode_label || "",
+                latest_aired_number: "",
+                next_episode: 0,
+                next_episode_id: 0,
+                unwatched: 0,
+                position: entry.position || 0,
+                duration: entry.duration || 0,
+                progress: entry.progress || 0,
+                sort_time: entry.updated_at || 0
+            })
+        }
+
+        result.sort(function (left, right) {
+            return (right.sort_time || 0) - (left.sort_time || 0)
+        })
+        items = result
+    }
+
     function syncContinue() {
-        if (!backend)
+        var text = backend ? backend.continueJson : "[]"
+        if (text === lastContinueJson)
             return
-        if (backend.continueJson !== lastContinueJson) {
-            lastContinueJson = backend.continueJson
-            continueItems = parseItems(lastContinueJson)
+        lastContinueJson = text
+        rebuild()
+    }
+
+    function requestRefresh(force) {
+        if (!bangumi || !bangumi.loggedIn || !bangumi.sessionChecked)
+            return
+        var now = Date.now()
+        if (!force && now - lastRefreshAt < 10 * 60 * 1000)
+            return
+        lastRefreshAt = now
+        lastRefreshHistoryJson = backend ? backend.continueJson : "[]"
+        bangumi.refreshOnDeck()
+    }
+
+    function syncBangumi() {
+        if (!bangumi)
+            return
+        if (bangumi.loggedIn !== lastLoggedIn) {
+            lastLoggedIn = bangumi.loggedIn
+            if (lastLoggedIn && active)
+                requestRefresh(true)
+        }
+        var checked = bangumi.sessionChecked === true
+        if (checked !== lastSessionChecked) {
+            lastSessionChecked = checked
+            if (checked && bangumi.loggedIn && active)
+                requestRefresh(true)
+        }
+        var text = bangumi.onDeckJson || "[]"
+        if (text !== lastOnDeckJson) {
+            lastOnDeckJson = text
+            rebuild()
         }
     }
 
@@ -37,9 +221,33 @@ Item {
         }
     }
 
+    Connections {
+        target: page.bangumi
+        function onChanged() {
+            page.syncBangumi()
+        }
+    }
+
     Component.onCompleted: {
         lastContinueJson = backend ? backend.continueJson : "[]"
-        continueItems = parseItems(lastContinueJson)
+        lastOnDeckJson = bangumi ? (bangumi.onDeckJson || "[]") : "[]"
+        lastSessionChecked = bangumi ? bangumi.sessionChecked === true : false
+        lastLoggedIn = bangumi ? bangumi.loggedIn === true : false
+        lastRefreshHistoryJson = backend ? backend.continueJson : "[]"
+        rebuild()
+        if (bangumi && bangumi.loggedIn)
+            bangumi.ensureSession()
+        requestRefresh(false)
+    }
+
+    onActiveChanged: {
+        if (!active)
+            return
+        if (bangumi && bangumi.loggedIn)
+            bangumi.ensureSession()
+        var historyChanged = backend
+            && backend.continueJson !== lastRefreshHistoryJson
+        requestRefresh(historyChanged)
     }
 
     ColumnLayout {
@@ -52,19 +260,20 @@ Item {
         RowLayout {
             Layout.fillWidth: true
             Layout.rightMargin: theme.gapLg
+            spacing: theme.gapSm
 
             ColumnLayout {
                 spacing: 2
 
                 Label {
-                    text: "继续观看"
+                    text: "待看"
                     color: theme.textPrimary
                     font.pixelSize: theme.fontDisplay
                     font.bold: true
                 }
 
                 Label {
-                    text: "本地播放进度，按最近观看排序"
+                    text: "正在追的更新与本机进度，按最近活动排序；点卡片看详情"
                     color: theme.textMuted
                     font.pixelSize: theme.fontMeta
                 }
@@ -73,10 +282,25 @@ Item {
             Item { Layout.fillWidth: true }
 
             Label {
-                visible: page.continueItems.length > 0
-                text: page.continueItems.length + " 条记录"
+                visible: bangumi && bangumi.onDeckError.length > 0
+                text: "更新失败，显示上次内容"
                 color: theme.textMuted
                 font.pixelSize: theme.fontMeta
+            }
+
+            Label {
+                visible: page.items.length > 0
+                text: page.items.length + " 项"
+                color: theme.textMuted
+                font.pixelSize: theme.fontMeta
+            }
+
+            RefreshButton {
+                visible: bangumi && bangumi.loggedIn
+                theme: page.theme
+                busy: bangumi ? bangumi.onDeckLoading : false
+                enabled: bangumi && bangumi.loggedIn && !bangumi.onDeckLoading
+                onClicked: page.requestRefresh(true)
             }
         }
 
@@ -87,14 +311,19 @@ Item {
             StatusView {
                 anchors.fill: parent
                 theme: page.theme
-                visible: page.continueItems.length === 0
-                title: "还没有观看记录"
-                detail: "从番剧详情页点任意一集开播后，这里会按最近观看时间列出进度。"
+                visible: page.items.length === 0
+                busy: bangumi && bangumi.restoring && !bangumi.loggedIn
+                title: "还没有待看的番剧"
+                detail: bangumi && bangumi.loggedIn
+                    ? "在追的番更新后会出现在这里，本机播放过的条目也会按进度列出。"
+                    : "登录 Bangumi 后，正在追的更新会出现在这里；本机播放记录仍会保留。"
+                actionText: bangumi && !bangumi.loggedIn ? "登录 Bangumi" : ""
+                onAction: page.loginRequested()
             }
 
             Flickable {
                 anchors.fill: parent
-                visible: page.continueItems.length > 0
+                visible: page.items.length > 0
                 clip: true
                 contentWidth: width
                 contentHeight: continueGrid.height
@@ -102,20 +331,28 @@ Item {
 
                 FluidFlow {
                     id: continueGrid
-                    x: theme.gapLg
-                    width: parent.width - theme.gapLg * 2
-                    minItemWidth: 272
+                    width: parent.width - theme.gapLg
+                    minItemWidth: 320
                     spacing: theme.gapMd
 
                     Repeater {
-                        model: page.continueItems
+                        model: page.items
 
                         delegate: ContinueCard {
                             width: continueGrid.itemWidth
                             item: modelData
                             theme: page.theme
-                            onActivated: page.resumeRequested(modelData.key)
-                            onRemoveRequested: page.removeHistoryRequested(modelData.key)
+                            onPlayRequested: {
+                                if (modelData.key && modelData.key.length > 0)
+                                    page.resumeRequested(modelData.key)
+                                else
+                                    page.playEpisodeRequested(modelData)
+                            }
+                            onOpenDetailRequested: page.openSubjectRequested(modelData.subject_id)
+                            onRemoveRequested: {
+                                if (modelData.key && modelData.key.length > 0)
+                                    page.removeHistoryRequested(modelData.key)
+                            }
                         }
                     }
                 }

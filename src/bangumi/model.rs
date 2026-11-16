@@ -240,6 +240,26 @@ pub struct UserCollection {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CalendarWeekday {
+    #[serde(default)]
+    pub id: i32,
+    #[serde(default)]
+    pub cn: String,
+    #[serde(default)]
+    pub en: String,
+    #[serde(default)]
+    pub ja: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CalendarDay {
+    #[serde(default)]
+    pub weekday: CalendarWeekday,
+    #[serde(default)]
+    pub items: Vec<SubjectSummary>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct User {
     #[serde(default)]
     pub id: i32,

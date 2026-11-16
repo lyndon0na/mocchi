@@ -374,8 +374,14 @@ Item {
         startAutoPlay(number, episodeDialog.episodeLabel, episodeDialog.titles, item.id)
     }
 
-    function startAutoPlay(number, label, titles, episodeId) {
-        var title = subject ? subject.title : (titles.length > 0 ? titles[0] : "")
+    function startAutoPlay(number, label, titles, episodeId, meta) {
+        var metaTitle = meta && meta.subjectTitle ? meta.subjectTitle : ""
+        var title = metaTitle.length > 0
+            ? metaTitle
+            : (subject ? subject.title : (titles.length > 0 ? titles[0] : ""))
+        var cover = meta && meta.cover !== undefined
+            ? meta.cover
+            : (subject ? subject.cover : "")
         var playTitle = title.length > 0 ? title + " · " + label : label
         episodeRequest = {
             subjectId: subjectId,
@@ -383,7 +389,7 @@ Item {
             episodeId: episodeId === undefined ? 0 : episodeId,
             subjectTitle: title,
             episodeLabel: label,
-            cover: subject ? subject.cover : "",
+            cover: cover,
             titles: titles,
             playTitle: playTitle
         }
@@ -393,6 +399,32 @@ Item {
         episodeSearchMessage = "正在搜索本集片源…"
         source.search(subjectId, number, JSON.stringify(titles))
         playRequested()
+    }
+
+    // 首页「待看」直接开播：先切到对应番剧，让播放器右侧剧集面板在后台补齐；
+    // 片源搜索不等详情返回，标题和封面用首页条目自带的元数据。
+    function playOnDeck(item) {
+        if (!item || item.subject_id <= 0)
+            return
+        if (subjectId !== item.subject_id) {
+            subjectId = item.subject_id
+        } else if (episodes.length === 0) {
+            load()
+        }
+        var titles = []
+        if (item.title && item.title.length > 0)
+            titles.push(item.title)
+        if (item.name && titles.indexOf(item.name) < 0)
+            titles.push(item.name)
+        if (item.name_cn && titles.indexOf(item.name_cn) < 0)
+            titles.push(item.name_cn)
+        var label = item.episode_label && item.episode_label.length > 0
+            ? item.episode_label
+            : "第 " + Math.round(item.episode) + " 集"
+        startAutoPlay(Math.round(item.episode), label, titles, item.episode_id || 0, {
+            subjectTitle: item.title,
+            cover: item.cover
+        })
     }
 
     function finishAutoPlay() {

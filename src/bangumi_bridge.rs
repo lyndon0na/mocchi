@@ -56,6 +56,10 @@ pub mod qobject {
         #[qproperty(i32, episodes_offset, cxx_name = "episodesOffset", READ, NOTIFY = changed)]
         #[qproperty(bool, episodes_has_more, cxx_name = "episodesHasMore", READ, NOTIFY = changed)]
         #[qproperty(bool, episodes_loading, cxx_name = "episodesLoading", READ, NOTIFY = changed)]
+        #[qproperty(QString, on_deck_json, cxx_name = "onDeckJson", READ, NOTIFY = changed)]
+        #[qproperty(bool, on_deck_loading, cxx_name = "onDeckLoading", READ, NOTIFY = changed)]
+        #[qproperty(f64, on_deck_updated_at, cxx_name = "onDeckUpdatedAt", READ, NOTIFY = changed)]
+        #[qproperty(QString, on_deck_error, cxx_name = "onDeckError", READ, NOTIFY = changed)]
         #[qproperty(QString, episode_states_json, cxx_name = "episodeStatesJson", READ, NOTIFY = changed)]
         #[qproperty(bool, episode_states_ready, cxx_name = "episodeStatesReady", READ, NOTIFY = changed)]
         #[qproperty(bool, episode_states_collected, cxx_name = "episodeStatesCollected", READ, NOTIFY = changed)]
@@ -113,6 +117,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "loadEpisodes"]
         fn load_episodes(self: Pin<&mut Self>, id: i32, offset: i32);
+
+        #[qinvokable]
+        #[cxx_name = "refreshOnDeck"]
+        fn refresh_on_deck(self: Pin<&mut Self>);
 
         #[qinvokable]
         #[cxx_name = "toggleEpisodeWatched"]
@@ -200,6 +208,10 @@ pub struct BangumiRust {
     episodes_has_more: bool,
     episodes_loading: bool,
     episodes_subject_id: i32,
+    on_deck_json: QString,
+    on_deck_loading: bool,
+    on_deck_updated_at: f64,
+    on_deck_error: QString,
     episode_states_json: QString,
     episode_states_ready: bool,
     episode_states_collected: bool,
@@ -221,6 +233,7 @@ pub struct BangumiRust {
     collections_generation: u64,
     subject_generation: u64,
     episodes_generation: u64,
+    on_deck_generation: u64,
     episode_states_generation: u64,
     search_items: Vec<SubjectCard>,
     collection_items: Vec<CollectionCard>,
@@ -262,6 +275,14 @@ impl Default for BangumiRust {
         } else {
             None
         };
+        let cached_on_deck = if has_snapshot {
+            snapshot_store.load_on_deck()
+        } else {
+            None
+        };
+        let (on_deck_json, on_deck_updated_at) = cached_on_deck
+            .map(|snapshot| (snapshot.items_json, snapshot.updated_at as f64))
+            .unwrap_or_else(|| ("[]".to_owned(), 0.0));
         let SessionSnapshot {
             username,
             nickname,
@@ -314,6 +335,10 @@ impl Default for BangumiRust {
             episodes_has_more: false,
             episodes_loading: false,
             episodes_subject_id: 0,
+            on_deck_json: QString::from(on_deck_json.as_str()),
+            on_deck_loading: false,
+            on_deck_updated_at,
+            on_deck_error: QString::default(),
             episode_states_json: QString::from("{}"),
             episode_states_ready: false,
             episode_states_collected: false,
@@ -335,6 +360,7 @@ impl Default for BangumiRust {
             collections_generation: 0,
             subject_generation: 0,
             episodes_generation: 0,
+            on_deck_generation: 0,
             episode_states_generation: 0,
             search_items: Vec::new(),
             collection_items: Vec::new(),
@@ -487,6 +513,8 @@ impl BangumiRust {
                 if !previous_user.is_empty() {
                     self.snapshot.clear_episode_states(&previous_user);
                 }
+                self.on_deck_json = QString::from("[]");
+                self.on_deck_updated_at = 0.0;
             }
             self.logged_in = true;
             self.username = QString::from(view.username.as_str());
@@ -527,6 +555,10 @@ impl BangumiRust {
             self.collections_has_more = false;
             self.clear_episode_states();
             self.clear_subject_collection();
+            self.on_deck_json = QString::from("[]");
+            self.on_deck_loading = false;
+            self.on_deck_updated_at = 0.0;
+            self.on_deck_error = QString::default();
             self.status = QString::from(if expired {
                 "登录已过期，请重新登录"
             } else {
@@ -784,6 +816,22 @@ impl qobject::Bangumi {
             offset,
             generation,
         });
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    pub fn refresh_on_deck(mut self: Pin<&mut Self>) {
+        let mut rust = self.as_mut().rust_mut();
+        if rust.disable_auth || !rust.logged_in {
+            rust.on_deck_loading = false;
+            drop(rust);
+            return;
+        }
+        rust.on_deck_generation = rust.on_deck_generation.wrapping_add(1);
+        let generation = rust.on_deck_generation;
+        rust.on_deck_loading = true;
+        rust.on_deck_error = QString::default();
+        rust.enqueue(Command::OnDeck { generation });
         drop(rust);
         self.as_mut().notify();
     }
@@ -1365,6 +1413,28 @@ impl qobject::Bangumi {
                         }
                         if final_event {
                             rust.episodes_loading = false;
+                        }
+                    }
+                    if final_event {
+                        rust.finish_one();
+                    }
+                }
+                Event::OnDeck {
+                    generation,
+                    items,
+                    updated_at,
+                    error,
+                    final_event,
+                } => {
+                    if generation == rust.on_deck_generation {
+                        rust.on_deck_loading = false;
+                        if let Some(items) = items {
+                            rust.on_deck_json = json_qstring(&items);
+                            rust.on_deck_updated_at = updated_at as f64;
+                            rust.on_deck_error = QString::default();
+                        }
+                        if let Some(error) = error {
+                            rust.on_deck_error = QString::from(error.as_str());
                         }
                     }
                     if final_event {

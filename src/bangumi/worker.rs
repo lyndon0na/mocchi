@@ -1,15 +1,17 @@
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::bangumi::api::{ApiError, BangumiClient};
 use crate::bangumi::auth::{AuthError, SessionManager, SessionView};
 use crate::bangumi::cache::Cache;
 use crate::bangumi::model::{
-    CollectionCard, Episode, EpisodeItem, Page, SubjectDetail, SubjectSummary, SubjectView,
-    UserCollection,
+    CalendarDay, CollectionCard, Episode, EpisodeItem, Page, SubjectDetail, SubjectSummary,
+    SubjectView, UserCollection,
 };
+use crate::bangumi::on_deck::{build_on_deck, OnDeckItem};
 use crate::bangumi::snapshot::{CollectionSnapshot, SnapshotStore};
 
 const SEARCH_LIMIT: i32 = 24;
@@ -17,7 +19,10 @@ const COLLECTION_LIMIT: i32 = 24;
 const EPISODE_LIMIT: i32 = 100;
 // 详情元数据变化很慢，放宽到一周；过期时仍先出旧内容再刷新。
 const SUBJECT_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const ON_DECK_COLLECTION_LIMIT: i32 = 50;
 const EPISODE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const ON_DECK_EPISODE_TTL: Duration = Duration::from_secs(60 * 60);
+const CALENDAR_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 const API_RETRY_ATTEMPTS: u32 = 3;
 
 /// 网络类错误在后台线程内短暂退避重试，避免一次抖动就落到错误提示。
@@ -57,6 +62,9 @@ pub enum Command {
     Episodes {
         id: i32,
         offset: i32,
+        generation: u64,
+    },
+    OnDeck {
         generation: u64,
     },
     EpisodeStates {
@@ -128,6 +136,13 @@ pub enum Event {
         data: Option<Vec<EpisodeItem>>,
         total: i32,
         cached: bool,
+        error: Option<String>,
+        final_event: bool,
+    },
+    OnDeck {
+        generation: u64,
+        items: Option<Vec<OnDeckItem>>,
+        updated_at: u64,
         error: Option<String>,
         final_event: bool,
     },
@@ -396,6 +411,175 @@ impl Worker {
             data: Some(data),
             total: page.total,
             error,
+            final_event: true,
+        });
+    }
+
+    fn on_deck_collections(&mut self, username: &str) -> Result<Vec<CollectionCard>, AuthError> {
+        let items = self.with_auth(|api, token| {
+            let mut items = Vec::new();
+            let mut offset = 0;
+            loop {
+                let page = api.collections(username, 3, ON_DECK_COLLECTION_LIMIT, offset, token)?;
+                let count = page.data.len();
+                items.extend(page.data);
+                offset += count as i32;
+                if count == 0 || offset >= page.total {
+                    break;
+                }
+            }
+            Ok(items)
+        })?;
+        Ok(items
+            .iter()
+            .filter_map(|item| CollectionCard::try_from(item).ok())
+            .collect())
+    }
+
+    fn calendar_ids(&mut self) -> Option<HashSet<i32>> {
+        let cached = self
+            .cache
+            .load::<Vec<CalendarDay>>("calendar", CALENDAR_TTL);
+        if let Some(cached) = &cached {
+            if cached.fresh {
+                return calendar_id_set(&cached.data);
+            }
+        }
+        match retry_api(|| self.api.calendar()) {
+            Ok(days) if !days.is_empty() => {
+                let _ = self.cache.store("calendar", &days);
+                calendar_id_set(&days)
+            }
+            Ok(_) => cached.and_then(|cached| calendar_id_set(&cached.data)),
+            Err(_) => cached.and_then(|cached| calendar_id_set(&cached.data)),
+        }
+    }
+
+    fn on_deck_episodes(&mut self, id: i32) -> Option<Vec<Episode>> {
+        let key = format!("episodes-{id}-0");
+        let cached = self.cache.load::<Page<Episode>>(&key, ON_DECK_EPISODE_TTL);
+        if let Some(cached) = &cached {
+            if cached.fresh && cached.data.data.len() as i32 >= cached.data.total {
+                return Some(cached.data.data.clone());
+            }
+        }
+        match retry_api(|| {
+            let mut data = Vec::new();
+            let mut offset = 0;
+            let total = loop {
+                let page = self.api.episodes(id, EPISODE_LIMIT, offset, None)?;
+                let count = page.data.len();
+                data.extend(page.data);
+                offset += count as i32;
+                if count == 0 || offset >= page.total {
+                    break page.total;
+                }
+            };
+            Ok(Page {
+                total,
+                limit: data.len() as i32,
+                offset: 0,
+                data,
+            })
+        }) {
+            Ok(page) => {
+                let _ = self.cache.store(&key, &page);
+                Some(page.data)
+            }
+            Err(_) => cached.map(|cached| cached.data.data),
+        }
+    }
+
+    fn emit_on_deck_error(&self, generation: u64, message: String) {
+        self.emit(Event::OnDeck {
+            generation,
+            items: None,
+            updated_at: 0,
+            error: Some(message),
+            final_event: true,
+        });
+    }
+
+    fn on_deck(&mut self, generation: u64) {
+        let Some(username) = self.sessions.view().map(|view| view.username) else {
+            self.emit_on_deck_error(generation, "请先登录 Bangumi".to_owned());
+            return;
+        };
+        let collections = match self.on_deck_collections(&username) {
+            Ok(collections) => collections,
+            Err(error) => {
+                if error.expired {
+                    self.emit(Event::Session {
+                        view: None,
+                        error: Some(error.message.clone()),
+                        expired: true,
+                        final_event: false,
+                    });
+                }
+                self.emit_on_deck_error(generation, error.message);
+                return;
+            }
+        };
+        if collections.is_empty() {
+            let _ = self.snapshot.save_on_deck("[]");
+            self.emit(Event::OnDeck {
+                generation,
+                items: Some(Vec::new()),
+                updated_at: now_secs(),
+                error: None,
+                final_event: true,
+            });
+            return;
+        }
+
+        let Some(today) = local_today() else {
+            self.emit_on_deck_error(generation, "无法读取本地日期".to_owned());
+            return;
+        };
+        let recent_cutoff = local_date_days_ago(14);
+        let calendar = self.calendar_ids();
+        let candidate_ids = collections
+            .iter()
+            .map(|collection| collection.subject.id)
+            .filter(|id| {
+                let collection = collections
+                    .iter()
+                    .find(|collection| collection.subject.id == *id);
+                calendar
+                    .as_ref()
+                    .is_none_or(|calendar| calendar.contains(id))
+                    || collection.is_some_and(|collection| {
+                        recent_cutoff
+                            .as_deref()
+                            .is_some_and(|cutoff| updated_recently(&collection.updated_at, cutoff))
+                    })
+            })
+            .collect::<Vec<_>>();
+        let mut episodes = HashMap::new();
+        for id in &candidate_ids {
+            if let Some(list) = self.on_deck_episodes(*id) {
+                episodes.insert(*id, list);
+            }
+        }
+        if episodes.is_empty() && !candidate_ids.is_empty() {
+            self.emit_on_deck_error(generation, "读取剧集失败".to_owned());
+            return;
+        }
+
+        let items = build_on_deck(
+            &collections,
+            &episodes,
+            calendar.as_ref(),
+            &today,
+            recent_cutoff.as_deref(),
+        );
+        let json = serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_owned());
+        let _ = self.snapshot.save_on_deck(&json);
+        self.emit(Event::OnDeck {
+            generation,
+            items: Some(items),
+            updated_at: now_secs(),
+            error: None,
             final_event: true,
         });
     }
@@ -745,6 +929,7 @@ fn run(receiver: Receiver<Command>, events: Arc<Mutex<Vec<Event>>>) {
                 offset,
                 generation,
             } => worker.episodes(id, offset, generation),
+            Command::OnDeck { generation } => worker.on_deck(generation),
             Command::EpisodeStates { id, generation } => worker.episode_states(id, generation),
             Command::SetEpisodeWatched {
                 id,
@@ -767,4 +952,47 @@ fn run(receiver: Receiver<Command>, events: Arc<Mutex<Vec<Event>>>) {
             Command::Shutdown => break,
         }
     }
+}
+
+fn calendar_id_set(days: &[CalendarDay]) -> Option<HashSet<i32>> {
+    let ids = days
+        .iter()
+        .flat_map(|day| day.items.iter())
+        .map(|subject| subject.id)
+        .collect::<HashSet<_>>();
+    (!ids.is_empty()).then_some(ids)
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn local_today() -> Option<String> {
+    local_date_days_ago(0)
+}
+
+fn local_date_days_ago(days: i64) -> Option<String> {
+    let now = unsafe { libc::time(std::ptr::null_mut()) };
+    let shifted = now - days * 24 * 60 * 60;
+    let mut value = std::mem::MaybeUninit::<libc::tm>::uninit();
+    let result = unsafe { libc::localtime_r(&shifted, value.as_mut_ptr()) };
+    if result.is_null() {
+        return None;
+    }
+    let value = unsafe { value.assume_init() };
+    Some(format!(
+        "{:04}-{:02}-{:02}",
+        value.tm_year + 1900,
+        value.tm_mon + 1,
+        value.tm_mday
+    ))
+}
+
+fn updated_recently(updated_at: &str, cutoff: &str) -> bool {
+    updated_at
+        .get(0..10)
+        .is_some_and(|date| !date.is_empty() && date >= cutoff)
 }
