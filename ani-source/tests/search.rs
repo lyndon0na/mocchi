@@ -60,6 +60,7 @@ fn parses_anibt_fields() {
     let release = &releases[0];
     assert_eq!(release.episode, Some(3));
     assert_eq!(release.group, "TestGroup");
+    assert_eq!(release.source, "AniBT");
     assert_eq!(release.resolution, "1080p");
     assert_eq!(release.languages, vec!["CHS", "CHT"]);
     assert!(release.has_chinese_subtitle());

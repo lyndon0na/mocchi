@@ -12,6 +12,10 @@ pub struct Release {
     pub title: String,
     /// 信息哈希（40 位十六进制），拼磁力用。
     pub infohash: String,
+    /// 候选来源站点，界面展示用。
+    pub source: String,
+    /// RSS 自带的完整磁力（含 tracker），有则优先于裸信息哈希。
+    pub magnet_url: String,
     pub torrent_url: String,
     pub page_url: String,
     pub bgm_id: Option<i32>,
@@ -102,6 +106,8 @@ pub fn parse_feed(xml: &str) -> Result<Vec<Release>, SourceError> {
             release_id,
             title,
             infohash: infohash.to_ascii_lowercase(),
+            source: "AniBT".to_owned(),
+            magnet_url: String::new(),
             torrent_url,
             page_url,
             bgm_id: child_text(&item, "bgmId").and_then(|value| value.parse().ok()),

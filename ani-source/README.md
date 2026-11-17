@@ -1,26 +1,41 @@
 # ani-source
 
-ani-qt 的片源搜索：Bangumi 番剧 → AniBT 候选种子。
+ani-qt 的片源搜索：Bangumi 番剧 → 多个公开 RSS 站的候选种子。
 
 ```text
-Bangumi subject id + 集数
-  → GET /rss/anime.xml?bgmId=…&episode=…
-  → 空则拉整季，按 episodeKey 范围匹配合集
-  → 仍空则按标题查 /rss/magnets.xml
-  → 排序后的 Release 列表
+Bangumi subject id + 集数 + 备用标题
+  → 并行查询
+      AniBT      /rss/anime.xml?bgmId=…&episode=…
+      动漫花园   /topics/rss/rss.xml?keyword=…
+      Mikan      /RSS/Search?searchstr=…
+      Nyaa       /?page=rss&q=…&c=1_0
+  → 每站先找单集，空则找包含目标集的合集
+  → 合并、按信息哈希去重、统一排序
 ```
 
 ## 边界
 
 - 只读公开 RSS，不需要账号、API Key 或 token。
 - 只返回候选，不下载、不解析视频；播放由 `ani-bt` 或 PikPak 负责。
-- 当前只有 AniBT 一个 provider；接口留在 `Provider` trait，后续可加 DMHY/Nyaa。
-- 列表阶段不发额外请求；`magnet()` 只在需要时下载 `.torrent` 取 tracker。
+- AniBT 有 Bangumi ID 映射；其余三站只能按标题搜索，集数从标题解析。
+- 列表阶段不发额外请求；种子下载 / 磁力构建只在需要时进行。
+- 动漫花园的 RSS 自带完整磁力（含 tracker）；Mikan / Nyaa 只给种子地址，
+  但 Mikan 的剧集页地址和 Nyaa 的 `infoHash` 都含信息哈希，仍可拼磁力。
 
 ## 排序
 
 集数精确优先，其次是包含目标集的合集；同分时看中文字幕、内封、1080p、
-单集大小和片源标签，最后按发布日期倒序。具体分值见 `src/rank.rs`。
+单集大小和片源标签，最后按发布日期倒序。大小未知时不扣分。具体分值见
+`src/rank.rs`。
+
+## 配置
+
+公开站地址可以用环境变量覆盖，测试或镜像时使用：
+
+- `ANI_SOURCE_ANIBT_BASE`（默认 `https://anibt.net`）
+- `ANI_SOURCE_DMHY_BASE`（默认 `https://share.dmhy.org`）
+- `ANI_SOURCE_MIKAN_BASE`（默认 `https://mikanani.me`）
+- `ANI_SOURCE_NYAA_BASE`（默认 `https://nyaa.si`）
 
 ## 验证
 
@@ -29,9 +44,8 @@ cargo test -p ani-source
 cargo clippy -p ani-source --all-targets -- -D warnings
 
 # 真实数据手动验收：bgmId ep [备用标题…]
-cargo run -p ani-source --example search -- 400602 3 '葬送的芙莉莲'
-cargo run -p ani-source --example search -- 543360 3
+cargo run -p ani-source --example search -- 400602 3 '葬送的芙莉莲' 'Sousou no Frieren'
 ```
 
-单测全部使用 fixture RSS + `httpmock`，不访问 AniBT；真实搜索、磁力构建仍以
-本人网络环境手动验收为准。
+单测全部使用 fixture RSS + `httpmock`，不访问真实站点；真实搜索、磁力构建
+仍以本人网络环境手动验收为准。

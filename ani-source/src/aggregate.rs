@@ -1,0 +1,404 @@
+//! 并行查询多个公开片源站，合并、去重并统一排序。
+
+use std::collections::HashMap;
+
+use crate::anibt::AniBt;
+use crate::rank::rank;
+use crate::rss::Release;
+use crate::site::RssSite;
+use crate::{Provider, SearchOutcome, SourceError, SourceQuery};
+
+const MERGED_LIMIT: usize = 120;
+
+pub struct Sources {
+    providers: Vec<(&'static str, Box<dyn Provider>)>,
+}
+
+impl Sources {
+    pub fn from_env() -> Self {
+        Self {
+            providers: vec![
+                ("AniBT", Box::new(AniBt::from_env())),
+                ("动漫花园", Box::new(RssSite::dmhy())),
+                ("Mikan", Box::new(RssSite::mikan())),
+                ("Nyaa", Box::new(RssSite::nyaa())),
+            ],
+        }
+    }
+}
+
+impl Provider for Sources {
+    fn search(&self, query: &SourceQuery) -> Result<SearchOutcome, SourceError> {
+        let results = std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for (name, provider) in &self.providers {
+                handles.push((*name, scope.spawn(move || provider.search(query))));
+            }
+            handles
+                .into_iter()
+                .map(|(name, handle)| (name, handle.join()))
+                .collect::<Vec<_>>()
+        });
+
+        let mut releases = Vec::new();
+        let mut notes = Vec::new();
+        let mut failed = Vec::new();
+        let mut first_error = None;
+        let mut success_count = 0;
+
+        for (name, joined) in results {
+            match joined {
+                Ok(Ok(outcome)) => {
+                    success_count += 1;
+                    if let Some(note) = outcome.note {
+                        let note = note.trim().to_owned();
+                        if !note.is_empty() && note != "没有找到本集资源" && !notes.contains(&note)
+                        {
+                            notes.push(note);
+                        }
+                    }
+                    releases.extend(outcome.releases);
+                }
+                Ok(Err(error)) => {
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                    failed.push(name);
+                }
+                Err(_) => {
+                    if first_error.is_none() {
+                        first_error = Some(SourceError::Network("片源搜索线程异常退出".to_owned()));
+                    }
+                    failed.push(name);
+                }
+            }
+        }
+
+        if success_count == 0 {
+            return Err(first_error
+                .unwrap_or_else(|| SourceError::Network("所有片源站点都不可用".to_owned())));
+        }
+
+        let mut releases = merge_releases(releases);
+        rank(&mut releases, query.episode);
+        releases.truncate(MERGED_LIMIT);
+
+        let has_exact = query.episode.is_some_and(|episode| {
+            releases
+                .iter()
+                .any(|release| release.episode == Some(episode) && !release.is_batch())
+        });
+        if has_exact {
+            notes.retain(|note| !note.contains("没有单集发布"));
+        }
+
+        if !failed.is_empty() {
+            notes.push(format!(
+                "{} 搜索失败，已显示其他站点结果",
+                failed.join("、")
+            ));
+        }
+        if releases.is_empty() && !notes.iter().any(|note| note.contains("没有找到本集资源"))
+        {
+            notes.push("没有找到本集资源".to_owned());
+        }
+
+        Ok(SearchOutcome {
+            releases,
+            note: (!notes.is_empty()).then(|| notes.join("；")),
+        })
+    }
+
+    fn magnet(&self, release: &Release) -> Result<String, SourceError> {
+        crate::magnet::for_release(release)
+    }
+}
+
+fn merge_releases(releases: Vec<Release>) -> Vec<Release> {
+    let mut merged: Vec<Release> = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    for release in releases {
+        let key = dedupe_key(&release);
+        if key.is_empty() {
+            merged.push(release);
+            continue;
+        }
+        match index.get(&key).copied() {
+            Some(position) => merge_missing(&mut merged[position], release),
+            None => {
+                index.insert(key, merged.len());
+                merged.push(release);
+            }
+        }
+    }
+    merged
+}
+
+fn dedupe_key(release: &Release) -> String {
+    let hash = release.infohash.trim();
+    if hash.len() == 40 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return format!("hash:{}", hash.to_ascii_lowercase());
+    }
+
+    let title: String = release
+        .title
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect();
+    if !title.is_empty() {
+        return format!("title:{}", title.to_lowercase());
+    }
+
+    for value in [
+        &release.release_id,
+        &release.page_url,
+        &release.torrent_url,
+        &release.magnet_url,
+    ] {
+        if !value.trim().is_empty() {
+            return format!("id:{}", value.trim());
+        }
+    }
+    String::new()
+}
+
+fn merge_missing(into: &mut Release, from: Release) {
+    if into.release_id.is_empty() {
+        into.release_id = from.release_id;
+    }
+    if into.infohash.is_empty() {
+        into.infohash = from.infohash;
+    }
+    if into.source.is_empty() {
+        into.source = from.source;
+    }
+    if into.magnet_url.is_empty() {
+        into.magnet_url = from.magnet_url;
+    }
+    if into.torrent_url.is_empty() {
+        into.torrent_url = from.torrent_url;
+    }
+    if into.page_url.is_empty() {
+        into.page_url = from.page_url;
+    }
+    if into.bgm_id.is_none() {
+        into.bgm_id = from.bgm_id;
+    }
+    if into.anime_title.is_empty() {
+        into.anime_title = from.anime_title;
+    }
+    if into.episode.is_none() {
+        into.episode = from.episode;
+    }
+    if into.episode_key.is_empty() {
+        into.episode_key = from.episode_key;
+    }
+    if into.group.is_empty() {
+        into.group = from.group;
+    }
+    if into.group_slug.is_empty() {
+        into.group_slug = from.group_slug;
+    }
+    if into.resolution.is_empty() {
+        into.resolution = from.resolution;
+    }
+    if into.languages.is_empty() {
+        into.languages = from.languages;
+    }
+    if into.subtitle.is_empty() {
+        into.subtitle = from.subtitle;
+    }
+    if into.format.is_empty() {
+        into.format = from.format;
+    }
+    if into.file_size == 0 {
+        into.file_size = from.file_size;
+    }
+    if into.published_at.is_empty() {
+        into.published_at = from.published_at;
+    }
+    for tag in from.tags {
+        if !into
+            .tags
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&tag))
+        {
+            into.tags.push(tag);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fake(Result<SearchOutcome, SourceError>);
+
+    impl Provider for Fake {
+        fn search(&self, _: &SourceQuery) -> Result<SearchOutcome, SourceError> {
+            self.0.clone()
+        }
+
+        fn magnet(&self, release: &Release) -> Result<String, SourceError> {
+            crate::magnet::for_release(release)
+        }
+    }
+
+    fn release(infohash: &str, title: &str) -> Release {
+        Release {
+            infohash: infohash.to_owned(),
+            title: title.to_owned(),
+            group: "Group".to_owned(),
+            resolution: "1080p".to_owned(),
+            subtitle: "INTERNAL".to_owned(),
+            episode: Some(3),
+            episode_key: "3".to_owned(),
+            ..Release::default()
+        }
+    }
+
+    fn sources(providers: Vec<(&'static str, Box<dyn Provider>)>) -> Sources {
+        Sources { providers }
+    }
+
+    fn query() -> SourceQuery {
+        SourceQuery {
+            bgm_id: 0,
+            episode: Some(3),
+            titles: vec![],
+        }
+    }
+
+    #[test]
+    fn merges_duplicate_infohash_and_fills_missing_fields() {
+        let mut first = release("0123456789abcdef0123456789abcdef01234567", "Show");
+        first.source = "AniBT".to_owned();
+        first.file_size = 0;
+        let mut second = release("0123456789ABCDEF0123456789ABCDEF01234567", "Show");
+        second.source = "Mikan".to_owned();
+        second.file_size = 600 * 1024 * 1024;
+        second.magnet_url =
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&tr=udp://tracker"
+                .to_owned();
+
+        let outcome = sources(vec![
+            (
+                "A",
+                Box::new(Fake(Ok(SearchOutcome {
+                    releases: vec![first],
+                    note: None,
+                }))),
+            ),
+            (
+                "B",
+                Box::new(Fake(Ok(SearchOutcome {
+                    releases: vec![second],
+                    note: None,
+                }))),
+            ),
+        ])
+        .search(&query())
+        .expect("search");
+
+        assert_eq!(outcome.releases.len(), 1);
+        assert_eq!(outcome.releases[0].source, "AniBT");
+        assert_eq!(outcome.releases[0].file_size, 600 * 1024 * 1024);
+        assert!(outcome.releases[0].magnet_url.contains("tracker"));
+    }
+
+    #[test]
+    fn keeps_results_when_another_site_fails() {
+        let outcome = sources(vec![
+            (
+                "A",
+                Box::new(Fake(Ok(SearchOutcome {
+                    releases: vec![release("0123456789abcdef0123456789abcdef01234567", "Show")],
+                    note: None,
+                }))),
+            ),
+            (
+                "B",
+                Box::new(Fake(Err(SourceError::Network("timeout".to_owned())))),
+            ),
+        ])
+        .search(&query())
+        .expect("search");
+
+        assert_eq!(outcome.releases.len(), 1);
+        assert!(outcome.note.expect("note").contains("B 搜索失败"));
+    }
+
+    #[test]
+    fn returns_error_when_every_site_fails() {
+        let error = sources(vec![
+            ("A", Box::new(Fake(Err(SourceError::Http { status: 500 })))),
+            (
+                "B",
+                Box::new(Fake(Err(SourceError::Network("timeout".to_owned())))),
+            ),
+        ])
+        .search(&query())
+        .unwrap_err();
+
+        assert_eq!(error, SourceError::Http { status: 500 });
+    }
+
+    #[test]
+    fn reports_empty_search_without_leaking_per_site_notes() {
+        let outcome = sources(vec![
+            (
+                "A",
+                Box::new(Fake(Ok(SearchOutcome {
+                    releases: Vec::new(),
+                    note: Some("没有找到本集资源".to_owned()),
+                }))),
+            ),
+            (
+                "B",
+                Box::new(Fake(Ok(SearchOutcome {
+                    releases: Vec::new(),
+                    note: Some("没有找到本集资源".to_owned()),
+                }))),
+            ),
+        ])
+        .search(&query())
+        .expect("search");
+
+        assert!(outcome.releases.is_empty());
+        assert_eq!(outcome.note.as_deref(), Some("没有找到本集资源"));
+    }
+
+    #[test]
+    fn exact_episode_from_one_site_removes_batch_only_note_from_another() {
+        let outcome = sources(vec![
+            (
+                "A",
+                Box::new(Fake(Ok(SearchOutcome {
+                    releases: vec![Release {
+                        episode: Some(1),
+                        episode_key: "1-12".to_owned(),
+                        ..release("0123456789abcdef0123456789abcdef01234567", "Batch")
+                    }],
+                    note: Some("没有单集发布，显示包含本集的合集".to_owned()),
+                }))),
+            ),
+            (
+                "B",
+                Box::new(Fake(Ok(SearchOutcome {
+                    releases: vec![release(
+                        "89abcdef0123456789abcdef0123456789abcdef",
+                        "Single",
+                    )],
+                    note: None,
+                }))),
+            ),
+        ])
+        .search(&query())
+        .expect("search");
+
+        assert!(outcome
+            .note
+            .as_deref()
+            .is_none_or(|note| !note.contains("没有单集发布")));
+    }
+}

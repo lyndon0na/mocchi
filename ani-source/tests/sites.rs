@@ -1,0 +1,171 @@
+use std::time::Duration;
+
+use ani_source::{Provider, RssSite, Site, SiteConfig, SourceQuery};
+use httpmock::prelude::*;
+
+fn site(server: &MockServer, kind: Site) -> RssSite {
+    RssSite::new(
+        kind,
+        SiteConfig {
+            base: server.base_url(),
+            timeout: Duration::from_secs(3),
+        },
+    )
+}
+
+fn query(title: &str, episode: u32) -> SourceQuery {
+    SourceQuery {
+        bgm_id: 400602,
+        episode: Some(episode),
+        titles: vec![title.to_owned()],
+    }
+}
+
+fn dmhy_feed() -> String {
+    r#"<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+<channel>
+<title>動漫花園資源網</title>
+<item>
+<title><![CDATA[【喵萌奶茶屋】★01月新番★[葬送的芙莉莲 / Sousou no Frieren][29-38][BDRip][1080p][繁日双语]]]></title>
+<link>http://share.dmhy.org/topics/view/729092_01_Sousou_no_Frieren_29-38.html</link>
+<pubDate>Sat, 17 Oct 2026 23:42:42 +0800</pubDate>
+<description><![CDATA[test]]></description>
+<enclosure url="magnet:?xt=urn:btih:RZHII4NSE3RRD233HN3UO3XMPA2AKLN5&amp;dn=&amp;tr=udp%3A%2F%2Ftracker.example%3A8000%2Fannounce" length="1" type="application/x-bittorrent"></enclosure>
+<author><![CDATA[nekomoekissaten]]></author>
+<guid isPermaLink="true">http://share.dmhy.org/topics/view/729092_01_Sousou_no_Frieren_29-38.html</guid>
+</item>
+</channel>
+</rss>"#
+        .to_owned()
+}
+
+fn mikan_feed() -> String {
+    r#"<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+<channel>
+<title>Mikan Project</title>
+<item>
+<guid isPermaLink="false">[北宇治字幕组] 葬送的芙莉莲 [38][WebRip][HEVC_AAC][简繁日内封]</guid>
+<link>https://mikanani.me/Home/Episode/1111111111111111111111111111111111111111</link>
+<title>[北宇治字幕组] 葬送的芙莉莲 [38][WebRip][HEVC_AAC][简繁日内封]</title>
+<description>test</description>
+<torrent xmlns="https://mikanani.me/0.1/">
+<link>https://mikanani.me/Home/Episode/1111111111111111111111111111111111111111</link>
+<contentLength>600000000</contentLength>
+<pubDate>2026-10-17T23:42:00</pubDate>
+</torrent>
+<enclosure type="application/x-bittorrent" length="600000000" url="https://mikanani.me/Download/20261017/1111111111111111111111111111111111111111.torrent" />
+</item>
+</channel>
+</rss>"#
+        .to_owned()
+}
+
+fn nyaa_feed() -> String {
+    r#"<?xml version="1.0" encoding="utf-8"?>
+<rss xmlns:nyaa="https://nyaa.si/xmlns/nyaa" version="2.0">
+<channel>
+<title>Nyaa</title>
+<item>
+<title>[Erai-raws] Sousou no Frieren - 38 [1080p CR WEBRip HEVC AAC][MultiSub]</title>
+<link>https://nyaa.si/download/2160092.torrent</link>
+<guid isPermaLink="true">https://nyaa.si/view/2160092</guid>
+<pubDate>Sat, 12 Sep 2026 15:45:00 -0000</pubDate>
+<nyaa:infoHash>ef3e7ad1b12bdd9fc341691d8866cd1fa8374a4b</nyaa:infoHash>
+<nyaa:categoryId>1_2</nyaa:categoryId>
+<nyaa:category>Anime - English-translated</nyaa:category>
+<nyaa:size>6.6 GiB</nyaa:size>
+</item>
+</channel>
+</rss>"#
+        .to_owned()
+}
+
+#[test]
+fn dmhy_search_parses_magnet_and_falls_back_to_batch() {
+    let server = MockServer::start();
+    let feed = server.mock(|when, then| {
+        when.method(GET)
+            .path("/topics/rss/rss.xml")
+            .query_param("keyword", "葬送的芙莉莲");
+        then.status(200).body(dmhy_feed());
+    });
+
+    let outcome = site(&server, Site::Dmhy)
+        .search(&query("葬送的芙莉莲", 38))
+        .expect("搜索应成功");
+    feed.assert();
+
+    assert_eq!(outcome.releases.len(), 1);
+    let release = &outcome.releases[0];
+    assert_eq!(release.infohash, "8e4e8471b226e311eb7b3b77476eec7834052dbd");
+    assert!(release
+        .magnet_url
+        .contains("xt=urn:btih:8e4e8471b226e311eb7b3b77476eec7834052dbd"));
+    assert!(release.magnet_url.contains("tracker.example"));
+    assert_eq!(release.group, "喵萌奶茶屋");
+    assert_eq!(release.source, "动漫花园");
+    assert_eq!(release.resolution, "1080p");
+    assert_eq!(release.episode_key, "29-38");
+    assert_eq!(release.languages, vec!["CHT"]);
+    assert!(outcome.note.unwrap().contains("合集"));
+}
+
+#[test]
+fn mikan_search_parses_episode_link_and_size() {
+    let server = MockServer::start();
+    let feed = server.mock(|when, then| {
+        when.method(GET)
+            .path("/RSS/Search")
+            .query_param("searchstr", "葬送的芙莉莲");
+        then.status(200).body(mikan_feed());
+    });
+
+    let outcome = site(&server, Site::Mikan)
+        .search(&query("葬送的芙莉莲", 38))
+        .expect("搜索应成功");
+    feed.assert();
+
+    assert_eq!(outcome.releases.len(), 1);
+    let release = &outcome.releases[0];
+    assert_eq!(release.infohash, "1111111111111111111111111111111111111111");
+    assert_eq!(release.file_size, 600_000_000);
+    assert_eq!(release.group, "北宇治字幕组");
+    assert_eq!(release.source, "Mikan");
+    assert_eq!(release.subtitle, "INTERNAL");
+    assert_eq!(release.languages, vec!["CHS", "CHT"]);
+    assert!(release.torrent_url.ends_with(".torrent"));
+    assert!(outcome.note.is_none());
+}
+
+#[test]
+fn nyaa_search_parses_info_hash_size_and_episode() {
+    let server = MockServer::start();
+    let feed = server.mock(|when, then| {
+        when.method(GET)
+            .path("/")
+            .query_param("page", "rss")
+            .query_param("q", "葬送的芙莉莲")
+            .query_param("c", "1_0")
+            .query_param("f", "0");
+        then.status(200).body(nyaa_feed());
+    });
+
+    let outcome = site(&server, Site::Nyaa)
+        .search(&query("葬送的芙莉莲", 38))
+        .expect("搜索应成功");
+    feed.assert();
+
+    assert_eq!(outcome.releases.len(), 1);
+    let release = &outcome.releases[0];
+    assert_eq!(release.episode, Some(38));
+    assert_eq!(release.infohash, "ef3e7ad1b12bdd9fc341691d8866cd1fa8374a4b");
+    assert_eq!(release.group, "Erai-raws");
+    assert_eq!(release.source, "Nyaa");
+    assert_eq!(release.resolution, "1080p");
+    assert_eq!(release.file_size, 7_086_696_038);
+    assert!(release.tags.iter().any(|tag| tag == "WebRip"));
+    assert!(release.torrent_url.ends_with(".torrent"));
+    assert!(outcome.note.is_none());
+}

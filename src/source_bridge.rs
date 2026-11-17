@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ani_source::{AniBt, Provider, Release, SourceQuery};
+use ani_source::{Provider, Release, SourceQuery, Sources};
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::QString;
 use serde::Serialize;
@@ -216,7 +216,7 @@ fn spawn(events: Arc<Mutex<Vec<Event>>>) -> Sender<Command> {
     thread::Builder::new()
         .name("ani-qt-source".to_owned())
         .spawn(move || {
-            let provider = AniBt::from_env();
+            let provider = Sources::from_env();
             let mut cache: HashMap<(i32, i32), (Instant, (Vec<Release>, Option<String>))> =
                 HashMap::new();
 

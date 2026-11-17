@@ -224,6 +224,7 @@ Dialog {
                                 row.modelData.languages.join("/"),
                                 row.modelData.format,
                                 dialog.formatSize(row.modelData.file_size),
+                                row.modelData.source,
                                 row.modelData.published_at
                             ].filter(function (item) { return item && item.length > 0 }).join(" · ")
                             color: dialog.theme.textMuted

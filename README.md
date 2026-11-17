@@ -27,7 +27,7 @@ crate（M3）、BT 按需串流（M4）、设置页 / PikPak 账号会话（M5-1
 - 搜索可按匹配度、热度、评分或排名排序，切换后自动重查
 - 搜索历史只存本机最近 8 条，可点击复搜或一键清空
 - 公开搜索无需登录；登录后读取自己的收藏，token 只写入系统钥匙串
-- 番剧详情点某一集 → 直接进入播放页并自动搜 AniBT 片源开播，候选按字幕组 /
+- 番剧详情点某一集 → 直接进入播放页并自动搜多个公开片源站开播，候选按字幕组 /
   分辨率 / 字幕排序
 - 自动选源先探测前两条 PikPak 缓存，再只启动一条候选；
   快速失败最多自动换一条，慢失败留给手动换源
@@ -62,8 +62,8 @@ BT 由独立 crate `ani-bt` 负责：librqbit 只下载选中的视频与字幕�
 服务只绑定 `127.0.0.1` 并带随机令牌，mpv 通过 Range 请求按播放位置补 piece。
 用法与边界见 [`ani-bt/README.md`](ani-bt/README.md)。
 
-片源搜索由 `ani-source` 负责：番剧详情点某一集，会按 Bangumi ID + 集数查
-AniBT 公开 RSS，空结果时回退到整季合集和标题搜索。用法与边界见
+片源搜索由 `ani-source` 负责：番剧详情点某一集，会并行查询 AniBT、动漫花园、
+Mikan 和 Nyaa 的公开 RSS，合并去重后按集数 / 字幕 / 分辨率排序。用法与边界见
 [`ani-source/README.md`](ani-source/README.md)。
 
 快捷键：`空格` 播放/暂停 · `←` `→` 快退/快进 10 秒 · `↑` `↓` 音量 ±5% · `F` 全屏 · `Esc` 先收浮层再退出全屏 · `M` 静音
@@ -125,6 +125,9 @@ cargo test -p ani-source
 - `ANI_SUB_LANG`：外挂字幕语言偏好，逗号分隔（默认中文优先；设置页的语言
   偏好优先，自动档认不出系统语言时回退到这里）
 - `ANI_SOURCE_ANIBT_BASE`：覆盖 AniBT 地址（测试时指向本地 mock）
+- `ANI_SOURCE_DMHY_BASE`：覆盖动漫花园地址
+- `ANI_SOURCE_MIKAN_BASE`：覆盖 Mikan 地址
+- `ANI_SOURCE_NYAA_BASE`：覆盖 Nyaa 地址
 - `ANI_HISTORY_FILE`：覆盖观看历史文件（默认
   `$XDG_STATE_HOME/ani-qt/playback.json`，未设置 `XDG_STATE_HOME` 时为
   `~/.local/state/ani-qt/playback.json`）
@@ -221,8 +224,9 @@ M4 的行为边界：
 
 番剧详情里点本篇任意一集，会直接进入播放页并自动搜源开播，不再先弹片源面板：
 
-- 本篇按 Bangumi ID + 集数查 AniBT 公开 RSS；没有单集会回退到包含该集的合集，
-  再空则按标题搜索。
+- 本篇并行查询 AniBT、动漫花园、Mikan、Nyaa 的公开 RSS：AniBT 按 Bangumi ID，
+  其余三站按番剧标题；每站先找单集，没有再回退到包含该集的合集。
+- 候选会标注来源站；同一信息哈希被多个站返回时只显示主来源。
 - SP / OP / ED 暂不自动搜源，仍可用「本地文件」或「粘贴磁力」。
 - 候选按中文字幕、内封、1080p、单集大小排序；点一行时本地已有**完整**
   缓存的片源直接本地播放，其余优先 PikPak 秒传，外挂字幕候选和 PikPak
@@ -331,6 +335,7 @@ install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/io.ani
 - M3：`ani-pikpak` 独立 crate（auth / http / resource / media 秒传取链，已完成；单测不碰真实账号）
 - M4：librqbit BT + 本地流 + 字幕匹配（已完成）
 - P0：AniBT 选集搜源与播放闭环（已完成）
+- 多站片源：AniBT + 动漫花园 + Mikan + Nyaa 聚合（已完成）
 - P1：本地观看进度与继续观看（已完成）
 - M5-1：设置页骨架 + PikPak 账号会话（已完成）
 - M5-2：PikPak 秒传取链接入播放（已完成）

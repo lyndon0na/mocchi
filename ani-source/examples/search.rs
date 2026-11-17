@@ -1,6 +1,6 @@
-//! 用真实 AniBT 数据手动验收：
+//! 用真实片源站数据手动验收：
 
-use ani_source::{AniBt, Provider, SourceQuery};
+use ani_source::{Provider, SourceQuery, Sources};
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -11,7 +11,7 @@ fn main() {
     let episode = args.next().and_then(|value| value.parse().ok());
     let titles: Vec<String> = args.collect();
 
-    let provider = AniBt::from_env();
+    let provider = Sources::from_env();
     let outcome = provider
         .search(&SourceQuery {
             bgm_id,

@@ -72,7 +72,9 @@ fn score(release: &Release, target: Option<u32>) -> i32 {
         Some((start, end)) if end >= start => release.file_size / u64::from(end - start + 1),
         _ => release.file_size,
     };
-    if (200 * MIB..=2 * GIB).contains(&per_episode) {
+    if release.file_size == 0 {
+        // 公开 RSS 不一定给大小，未知不应比「明显太小」更差。
+    } else if (200 * MIB..=2 * GIB).contains(&per_episode) {
         score += 25;
     } else if per_episode > 6 * GIB {
         score -= 25;
@@ -102,6 +104,19 @@ fn title_has_chinese(title: &str) -> bool {
 
 /// RFC 2822 日期只取年月日，用于同分排序；解析失败时排最后。
 fn date_key(text: &str) -> (i32, u32, u32) {
+    if let Some(date) = text.get(0..10) {
+        let mut parts = date.split('-');
+        if let (Some(year), Some(month), Some(day)) = (parts.next(), parts.next(), parts.next()) {
+            if let (Ok(year), Ok(month), Ok(day)) = (
+                year.parse::<i32>(),
+                month.parse::<u32>(),
+                day.parse::<u32>(),
+            ) {
+                return (year, month, day);
+            }
+        }
+    }
+
     let parts: Vec<&str> = text.split_whitespace().collect();
     if parts.len() < 4 {
         return (0, 0, 0);

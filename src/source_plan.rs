@@ -24,10 +24,15 @@ pub fn from_releases(releases: &[Release], limit: usize) -> Vec<PlannedSource> {
     releases
         .iter()
         .filter_map(|release| {
-            let source = magnet_for_infohash(&release.infohash).or_else(|| {
-                let url = release.torrent_url.trim();
-                (!url.is_empty()).then(|| url.to_owned())
-            })?;
+            let magnet = release.magnet_url.trim();
+            let source = if magnet.starts_with("magnet:") {
+                Some(magnet.to_owned())
+            } else {
+                magnet_for_infohash(&release.infohash).or_else(|| {
+                    let url = release.torrent_url.trim();
+                    (!url.is_empty()).then(|| url.to_owned())
+                })
+            }?;
             if !seen.insert(source.clone()) {
                 return None;
             }
@@ -63,6 +68,9 @@ fn label(release: &Release) -> String {
     }
     if let Some(subtitle) = subtitle_label(&release.subtitle) {
         parts.push(subtitle.to_owned());
+    }
+    if !release.source.trim().is_empty() {
+        parts.push(release.source.trim().to_owned());
     }
     if release.is_batch() && !release.episode_key.trim().is_empty() {
         parts.push(format!("合集 {}", release.episode_key.trim()));
@@ -120,6 +128,27 @@ mod tests {
         );
         assert_eq!(sources[0].source, "https://example.com/a.torrent");
         assert!(!sources[0].prefer_pikpak);
+    }
+
+    #[test]
+    fn complete_magnet_from_the_feed_is_used_before_the_bare_infohash() {
+        let mut release = release("0123456789abcdef0123456789abcdef01234567", "INTERNAL", "");
+        release.magnet_url =
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&tr=udp://tracker"
+                .to_owned();
+
+        let sources = from_releases(&[release], 10);
+        assert!(sources[0].source.contains("tr=udp"));
+        assert!(sources[0].prefer_pikpak);
+    }
+
+    #[test]
+    fn source_site_is_part_of_the_candidate_label() {
+        let mut release = release("0123456789abcdef0123456789abcdef01234567", "INTERNAL", "");
+        release.source = "Mikan".to_owned();
+
+        let sources = from_releases(&[release], 10);
+        assert_eq!(sources[0].label, "Group · 1080p · 内封 · Mikan");
     }
 
     #[test]

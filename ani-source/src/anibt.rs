@@ -5,6 +5,7 @@ use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 
 use crate::bencode;
 use crate::error::SourceError;
+use crate::http;
 use crate::rank::{episode_covers, rank};
 use crate::rss::{parse_feed, Release};
 use crate::SourceQuery;
@@ -36,13 +37,13 @@ pub struct AniBt {
     magnet_cache: Mutex<Vec<(String, String)>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct SearchOutcome {
     pub releases: Vec<Release>,
     pub note: Option<String>,
 }
 
-pub trait Provider {
+pub trait Provider: Send + Sync {
     fn search(&self, query: &SourceQuery) -> Result<SearchOutcome, SourceError>;
     fn magnet(&self, release: &Release) -> Result<String, SourceError>;
 }
@@ -78,7 +79,7 @@ impl AniBt {
         if let Some(episode) = episode {
             request = request.query("episode", episode.to_string());
         }
-        let body = self.call(request)?;
+        let body = http::get_text(request)?;
         parse_feed(&body)
     }
 
@@ -95,52 +96,12 @@ impl AniBt {
         if let Some(episode) = episode {
             request = request.query("episode", episode.to_string());
         }
-        let body = self.call(request)?;
+        let body = http::get_text(request)?;
         parse_feed(&body)
     }
 
-    fn call(
-        &self,
-        request: ureq::RequestBuilder<ureq::typestate::WithoutBody>,
-    ) -> Result<String, SourceError> {
-        let mut response = request
-            .call()
-            .map_err(|err| SourceError::Network(err.to_string()))?;
-        let status = response.status().as_u16();
-        if status == 429 {
-            let retry_after = response
-                .headers()
-                .get("retry-after")
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.trim().parse().ok());
-            return Err(SourceError::RateLimited { retry_after });
-        }
-        if !(200..300).contains(&status) {
-            return Err(SourceError::Http { status });
-        }
-        response
-            .body_mut()
-            .read_to_string()
-            .map_err(|err| SourceError::Network(err.to_string()))
-    }
-
     fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, SourceError> {
-        let mut response = self
-            .agent
-            .get(url)
-            .call()
-            .map_err(|err| SourceError::Network(err.to_string()))?;
-        let status = response.status().as_u16();
-        if status == 429 {
-            return Err(SourceError::RateLimited { retry_after: None });
-        }
-        if !(200..300).contains(&status) {
-            return Err(SourceError::Http { status });
-        }
-        response
-            .body_mut()
-            .read_to_vec()
-            .map_err(|err| SourceError::Network(err.to_string()))
+        http::get_bytes(self.agent.get(url))
     }
 }
 

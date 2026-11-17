@@ -3,16 +3,24 @@
 //! 只做「搜索、排序、拼磁力」三件事，不下载、不解析视频、不碰界面。
 //! 第一版 provider 是 AniBT 的公开 RSS；失败时由调用方回退到手动磁力。
 
+mod aggregate;
 mod anibt;
 mod bencode;
 mod error;
+mod feed;
+mod http;
+mod magnet;
 mod rank;
 mod rss;
+mod site;
+mod title;
 
+pub use aggregate::Sources;
 pub use anibt::{AniBt, AniBtConfig, Provider, SearchOutcome};
 pub use error::SourceError;
 pub use rank::{episode_covers, rank};
 pub use rss::{parse_feed, Release};
+pub use site::{RssSite, Site, SiteConfig};
 
 /// 一次片源搜索的条件。
 #[derive(Debug, Clone, Default)]
