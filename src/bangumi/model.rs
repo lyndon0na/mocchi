@@ -70,6 +70,9 @@ pub struct SubjectSummary {
     pub rank: i32,
     #[serde(default)]
     pub tags: Vec<Tag>,
+    /// 搜索和浏览接口把评分放在 `rating` 里，旧接口则是平铺的 score / rank。
+    #[serde(default)]
+    pub rating: Option<Rating>,
 }
 
 impl SubjectSummary {
@@ -240,26 +243,6 @@ pub struct UserCollection {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct CalendarWeekday {
-    #[serde(default)]
-    pub id: i32,
-    #[serde(default)]
-    pub cn: String,
-    #[serde(default)]
-    pub en: String,
-    #[serde(default)]
-    pub ja: String,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct CalendarDay {
-    #[serde(default)]
-    pub weekday: CalendarWeekday,
-    #[serde(default)]
-    pub items: Vec<SubjectSummary>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct User {
     #[serde(default)]
     pub id: i32,
@@ -296,6 +279,42 @@ impl<T> Default for Page<T> {
     }
 }
 
+/// `/calendar` 返回的是按星期分组的数组，与搜索分页的字段形状不同，
+/// 这里只取探索页需要的封面、标题、评分与放送日期。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CalendarDay {
+    #[serde(default)]
+    pub weekday: Weekday,
+    #[serde(default)]
+    pub items: Vec<CalendarSubject>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Weekday {
+    #[serde(default)]
+    pub id: i32,
+    #[serde(default)]
+    pub cn: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CalendarSubject {
+    #[serde(default)]
+    pub id: i32,
+    #[serde(default, rename = "type")]
+    pub subject_type: i32,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub name_cn: String,
+    #[serde(default)]
+    pub air_date: String,
+    #[serde(default)]
+    pub images: Images,
+    #[serde(default)]
+    pub rating: Rating,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SubjectCard {
     pub id: i32,
@@ -313,18 +332,45 @@ pub struct SubjectCard {
 
 impl From<&SubjectSummary> for SubjectCard {
     fn from(subject: &SubjectSummary) -> Self {
+        let (score, rank) = match subject.rating.as_ref() {
+            Some(rating) => (rating.score, rating.rank),
+            None => (subject.score, subject.rank),
+        };
         Self {
             id: subject.id,
             name: subject.name.clone(),
             name_cn: subject.name_cn.clone(),
             title: subject.title().to_owned(),
             cover: subject.images.card().to_owned(),
-            score: subject.score,
-            rank: subject.rank,
+            score,
+            rank,
             date: subject.date.clone().unwrap_or_default(),
             eps: subject.eps,
             collection_total: subject.collection_total,
             summary: subject.short_summary.clone(),
+        }
+    }
+}
+
+impl From<&CalendarSubject> for SubjectCard {
+    fn from(subject: &CalendarSubject) -> Self {
+        let title = if subject.name_cn.trim().is_empty() {
+            subject.name.clone()
+        } else {
+            subject.name_cn.clone()
+        };
+        Self {
+            id: subject.id,
+            name: subject.name.clone(),
+            name_cn: subject.name_cn.clone(),
+            title,
+            cover: subject.images.card().to_owned(),
+            score: subject.rating.score,
+            rank: 0,
+            date: subject.air_date.clone(),
+            eps: 0,
+            collection_total: subject.rating.total,
+            summary: String::new(),
         }
     }
 }
@@ -522,5 +568,53 @@ mod tests {
         assert_eq!(page.data[0].number(), "1");
         assert_eq!(page.data[0].type_label(), "本篇");
         assert_eq!(page.data[0].title(), "翻转孤独");
+    }
+
+    #[test]
+    fn maps_calendar_subject_to_card() {
+        let days: Vec<CalendarDay> = serde_json::from_str(
+            r#"[{
+                "weekday": {"id": 5, "cn": "星期五"},
+                "items": [{
+                    "id": 390200,
+                    "type": 2,
+                    "name": "サンプル",
+                    "name_cn": "",
+                    "air_date": "2026-10-05",
+                    "images": {"common": "https://example.invalid/cal.jpg"},
+                    "rating": {"total": 42, "score": 7.8}
+                }]
+            }]"#,
+        )
+        .expect("calendar days");
+
+        assert_eq!(days[0].weekday.cn, "星期五");
+        let card = SubjectCard::from(&days[0].items[0]);
+        assert_eq!(card.title, "サンプル");
+        assert_eq!(card.cover, "https://example.invalid/cal.jpg");
+        assert_eq!(card.score, 7.8);
+        assert_eq!(card.date, "2026-10-05");
+        assert_eq!(card.collection_total, 42);
+    }
+
+    #[test]
+    fn prefers_nested_rating_from_search_and_browse_apis() {
+        let page: Page<SubjectSummary> = serde_json::from_str(
+            r#"{
+                "total": 1,
+                "data": [{
+                    "id": 328609,
+                    "type": 2,
+                    "name": "ぼっち・ざ・ろっく！",
+                    "name_cn": "孤独摇滚！",
+                    "rating": {"score": 8.4, "rank": 73, "total": 41620}
+                }]
+            }"#,
+        )
+        .expect("search page");
+
+        let card = SubjectCard::from(&page.data[0]);
+        assert_eq!(card.score, 8.4);
+        assert_eq!(card.rank, 73);
     }
 }

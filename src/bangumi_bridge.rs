@@ -44,6 +44,11 @@ pub mod qobject {
         #[qproperty(bool, search_has_more, cxx_name = "searchHasMore", READ, NOTIFY = changed)]
         #[qproperty(QString, search_sort, cxx_name = "searchSort", READ, NOTIFY = changed)]
         #[qproperty(QString, search_history_json, cxx_name = "searchHistoryJson", READ, NOTIFY = changed)]
+        #[qproperty(bool, search_busy, cxx_name = "searchBusy", READ, NOTIFY = changed)]
+        #[qproperty(QString, explore_json, cxx_name = "exploreJson", READ, NOTIFY = changed)]
+        #[qproperty(bool, explore_busy, cxx_name = "exploreBusy", READ, NOTIFY = changed)]
+        #[qproperty(bool, explore_loaded, cxx_name = "exploreLoaded", READ, NOTIFY = changed)]
+        #[qproperty(QString, explore_error, cxx_name = "exploreError", READ, NOTIFY = changed)]
         #[qproperty(QString, collections_json, cxx_name = "collectionsJson", READ, NOTIFY = changed)]
         #[qproperty(i32, collections_total, cxx_name = "collectionsTotal", READ, NOTIFY = changed)]
         #[qproperty(i32, collections_offset, cxx_name = "collectionsOffset", READ, NOTIFY = changed)]
@@ -101,6 +106,9 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "clearSearchHistory"]
         fn clear_search_history(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        fn explore(self: Pin<&mut Self>);
 
         #[qinvokable]
         #[cxx_name = "loadCollections"]
@@ -195,6 +203,11 @@ pub struct BangumiRust {
     search_keyword: String,
     search_history: crate::search_history::SearchHistory,
     search_history_json: QString,
+    search_busy: bool,
+    explore_json: QString,
+    explore_busy: bool,
+    explore_loaded: bool,
+    explore_error: QString,
     collections_json: QString,
     collections_total: i32,
     collections_offset: i32,
@@ -230,6 +243,7 @@ pub struct BangumiRust {
     events: Arc<Mutex<Vec<Event>>>,
     sender: Sender<Command>,
     search_generation: u64,
+    explore_generation: u64,
     collections_generation: u64,
     subject_generation: u64,
     episodes_generation: u64,
@@ -322,6 +336,11 @@ impl Default for BangumiRust {
             search_keyword: String::new(),
             search_history,
             search_history_json,
+            search_busy: false,
+            explore_json: QString::from(r#"{"todayLabel":"","today":[],"recent":[]}"#),
+            explore_busy: false,
+            explore_loaded: false,
+            explore_error: QString::default(),
             collections_json: QString::from(collections_json.as_str()),
             collections_total,
             collections_offset: 0,
@@ -357,6 +376,7 @@ impl Default for BangumiRust {
             events,
             sender,
             search_generation: 0,
+            explore_generation: 0,
             collections_generation: 0,
             subject_generation: 0,
             episodes_generation: 0,
@@ -578,6 +598,14 @@ fn json_object_qstring<T: Serialize>(value: &T) -> QString {
     QString::from(text.as_str())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExplorePayload {
+    today_label: String,
+    today: Vec<SubjectCard>,
+    recent: Vec<SubjectCard>,
+}
+
 impl qobject::Bangumi {
     fn notify(mut self: Pin<&mut Self>) {
         self.as_mut().changed();
@@ -645,6 +673,7 @@ impl qobject::Bangumi {
         rust.status = QString::from("正在搜索…");
         rust.search_keyword = keyword.clone();
         let sort = rust.search_sort.to_string();
+        rust.search_busy = true;
         rust.enqueue(Command::Search {
             keyword,
             sort,
@@ -679,6 +708,7 @@ impl qobject::Bangumi {
         rust.search_has_more = false;
         rust.error = QString::default();
         rust.status = QString::from("正在搜索…");
+        rust.search_busy = true;
         rust.enqueue(Command::Search {
             keyword,
             sort,
@@ -704,6 +734,22 @@ impl qobject::Bangumi {
         if rust.search_history.clear() {
             rust.search_history_json = QString::from(rust.search_history.json().as_str());
         }
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    /// 探索页首屏只加载一次；失败或想换一批时由界面再调一次。
+    pub fn explore(mut self: Pin<&mut Self>) {
+        let mut rust = self.as_mut().rust_mut();
+        if rust.explore_busy {
+            drop(rust);
+            return;
+        }
+        rust.explore_generation = rust.explore_generation.wrapping_add(1);
+        let generation = rust.explore_generation;
+        rust.explore_busy = true;
+        rust.explore_error = QString::default();
+        rust.enqueue(Command::Explore { generation });
         drop(rust);
         self.as_mut().notify();
     }
@@ -1255,6 +1301,7 @@ impl qobject::Bangumi {
                     final_event,
                 } => {
                     if generation == rust.search_generation {
+                        rust.search_busy = false;
                         if let Some(items) = data {
                             if offset == 0 {
                                 rust.search_items.clear();
@@ -1279,6 +1326,30 @@ impl qobject::Bangumi {
                         } else {
                             rust.status = QString::from("搜索完成");
                         }
+                    }
+                    if final_event {
+                        rust.finish_one();
+                    }
+                }
+                Event::Explore {
+                    generation,
+                    today_label,
+                    today,
+                    recent,
+                    error,
+                    final_event,
+                } => {
+                    if generation == rust.explore_generation {
+                        rust.explore_busy = false;
+                        rust.explore_loaded = true;
+                        rust.explore_json = json_object_qstring(&ExplorePayload {
+                            today_label,
+                            today,
+                            recent,
+                        });
+                        rust.explore_error = error
+                            .map(|message| QString::from(message.as_str()))
+                            .unwrap_or_default();
                     }
                     if final_event {
                         rust.finish_one();

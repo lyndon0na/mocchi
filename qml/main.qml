@@ -14,7 +14,7 @@ ApplicationWindow {
     readonly property string sectionTitle: {
         switch (root.route) {
         case 0: return "首页"
-        case 1: return "搜索"
+        case 1: return "探索"
         case 2: return "番剧详情"
         case 4: return "设置"
         case 5: return "追番"
@@ -60,7 +60,7 @@ ApplicationWindow {
         id: pikpak
     }
 
-    // 0 首页 / 1 搜索 / 2 详情 / 3 播放器 / 4 设置 / 5 追番
+    // 0 首页 / 1 探索 / 2 详情 / 3 播放器 / 4 设置 / 5 追番
     property int route: 0
     property int previousRoute: 0
     property int detailReturnRoute: 0
@@ -179,6 +179,7 @@ ApplicationWindow {
                     id: searchPage
                     bangumi: bangumi
                     theme: theme
+                    active: root.route === 1
                     onOpenSubject: function (id) { root.openSubject(id) }
                 }
 

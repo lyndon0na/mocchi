@@ -8,13 +8,19 @@ use crate::bangumi::api::{ApiError, BangumiClient};
 use crate::bangumi::auth::{AuthError, SessionManager, SessionView};
 use crate::bangumi::cache::Cache;
 use crate::bangumi::model::{
-    CalendarDay, CollectionCard, Episode, EpisodeItem, Page, SubjectDetail, SubjectSummary,
-    SubjectView, UserCollection,
+    CalendarDay, CollectionCard, Episode, EpisodeItem, Page, SubjectCard, SubjectDetail,
+    SubjectSummary, SubjectView, UserCollection,
 };
 use crate::bangumi::on_deck::{build_on_deck, OnDeckItem};
 use crate::bangumi::snapshot::{CollectionSnapshot, SnapshotStore};
 
 const SEARCH_LIMIT: i32 = 24;
+// 搜索接口单页最多返回 20 条，探索页拉两页凑够一屏多的内容。
+const EXPLORE_PAGE: i32 = 20;
+const EXPLORE_RECENT_PAGES: i32 = 2;
+const EXPLORE_TODAY_LIMIT: usize = 30;
+// 最近约四个月（夏 + 秋两季），既包含当季新番也留住刚完结的话题作。
+const EXPLORE_RECENT_DAYS: i64 = 120;
 const COLLECTION_LIMIT: i32 = 24;
 const EPISODE_LIMIT: i32 = 100;
 // 详情元数据变化很慢，放宽到一周；过期时仍先出旧内容再刷新。
@@ -39,6 +45,24 @@ fn retry_api<T>(mut call: impl FnMut() -> Result<T, ApiError>) -> Result<T, ApiE
     }
 }
 
+/// 本机时区的 ISO 星期号：周一 = 1 … 周日 = 7，和 Bangumi `/calendar` 的
+/// `weekday.id` 对齐。取本地时间而不是 UTC，晚上 20 点后不会串到前一天。
+fn local_weekday() -> i32 {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as libc::time_t)
+        .unwrap_or_default();
+    let mut local: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&seconds, &mut local) }.is_null() {
+        return 1;
+    }
+    if local.tm_wday == 0 {
+        7
+    } else {
+        local.tm_wday
+    }
+}
+
 pub enum Command {
     RestoreSession,
     LoginToken(String),
@@ -48,6 +72,9 @@ pub enum Command {
         keyword: String,
         sort: String,
         offset: i32,
+        generation: u64,
+    },
+    Explore {
         generation: u64,
     },
     Collections {
@@ -109,6 +136,14 @@ pub enum Event {
         offset: i32,
         data: Option<Vec<crate::bangumi::model::SubjectCard>>,
         total: i32,
+        error: Option<String>,
+        final_event: bool,
+    },
+    Explore {
+        generation: u64,
+        today_label: String,
+        today: Vec<SubjectCard>,
+        recent: Vec<SubjectCard>,
         error: Option<String>,
         final_event: bool,
     },
@@ -331,6 +366,79 @@ impl Worker {
                 });
             }
         }
+    }
+
+    /// 探索页首屏：近期注目 + 今日放送。两个请求在后台线程顺序完成；
+    /// 只有两块都空且出错时才把错误交给界面，部分失败就少显示一块。
+    fn explore(&mut self, generation: u64) {
+        let mut errors = Vec::new();
+
+        let mut recent = Vec::new();
+        match local_date_days_ago(EXPLORE_RECENT_DAYS) {
+            None => errors.push("近期注目：无法读取本机日期".to_owned()),
+            Some(since) => {
+                for page_index in 0..EXPLORE_RECENT_PAGES {
+                    let offset = page_index * EXPLORE_PAGE;
+                    match retry_api(|| self.api.recent_subjects(&since, EXPLORE_PAGE, offset)) {
+                        Ok(page) => {
+                            let short_page = page.data.len() < EXPLORE_PAGE as usize;
+                            for item in page.data.iter().map(SubjectCard::from) {
+                                if !recent
+                                    .iter()
+                                    .any(|existing: &SubjectCard| existing.id == item.id)
+                                {
+                                    recent.push(item);
+                                }
+                            }
+                            if short_page {
+                                break;
+                            }
+                        }
+                        Err(error) => {
+                            errors.push(format!("近期注目：{}", error.message));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut today_label = String::new();
+        let mut today = Vec::new();
+        match retry_api(|| self.api.calendar()) {
+            Ok(days) => {
+                let weekday = local_weekday();
+                let day = days
+                    .iter()
+                    .find(|day| day.weekday.id == weekday)
+                    .or_else(|| days.first());
+                if let Some(day) = day {
+                    today_label = day.weekday.cn.clone();
+                    today = day
+                        .items
+                        .iter()
+                        .filter(|item| item.subject_type == 2)
+                        .take(EXPLORE_TODAY_LIMIT)
+                        .map(SubjectCard::from)
+                        .collect();
+                }
+            }
+            Err(error) => errors.push(format!("今日放送：{}", error.message)),
+        }
+
+        let failed = today.is_empty() && recent.is_empty();
+        self.emit(Event::Explore {
+            generation,
+            today_label,
+            today,
+            recent,
+            error: if failed && !errors.is_empty() {
+                Some(errors.join("；"))
+            } else {
+                None
+            },
+            final_event: true,
+        });
     }
 
     fn collections(&mut self, collection_type: i32, offset: i32, generation: u64) {
@@ -918,6 +1026,7 @@ fn run(receiver: Receiver<Command>, events: Arc<Mutex<Vec<Event>>>) {
                 offset,
                 generation,
             } => worker.search(keyword, sort, offset, generation),
+            Command::Explore { generation } => worker.explore(generation),
             Command::Collections {
                 collection_type,
                 offset,
@@ -995,4 +1104,23 @@ fn updated_recently(updated_at: &str, cutoff: &str) -> bool {
     updated_at
         .get(0..10)
         .is_some_and(|date| !date.is_empty() && date >= cutoff)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{local_date_days_ago, local_weekday};
+
+    #[test]
+    fn local_weekday_uses_iso_numbers() {
+        assert!((1..=7).contains(&local_weekday()));
+    }
+
+    #[test]
+    fn local_date_days_ago_formats_iso_date() {
+        let today = local_date_days_ago(0).expect("today");
+        assert_eq!(today.len(), 10);
+        assert_eq!(today.as_bytes()[4], b'-');
+        assert_eq!(today.as_bytes()[7], b'-');
+        assert!(local_date_days_ago(120).expect("past") < today);
+    }
 }

@@ -29,6 +29,8 @@ const QML_FILES: &[&str] = &[
     "qml/BtDialog.qml",
     "qml/BtEpisodeDialog.qml",
     "qml/SubjectCard.qml",
+    "qml/SubjectSkeletonCard.qml",
+    "qml/SubjectSkeletonGrid.qml",
     "qml/EpisodeTile.qml",
     "qml/EpisodeSkeletonTile.qml",
     "qml/DetailSkeleton.qml",

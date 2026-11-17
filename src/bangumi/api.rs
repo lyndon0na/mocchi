@@ -71,6 +71,8 @@ struct SearchFilter {
     #[serde(rename = "type")]
     subject_types: Vec<i32>,
     nsfw: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    air_date: Option<Vec<String>>,
 }
 
 pub struct BangumiClient {
@@ -133,6 +135,7 @@ impl BangumiClient {
             filter: SearchFilter {
                 subject_types: vec![2],
                 nsfw: false,
+                air_date: None,
             },
         };
         let url = format!(
@@ -141,6 +144,35 @@ impl BangumiClient {
         );
         let result = self.send_json(self.agent.post(&url), token, &body);
         decode_api(result)
+    }
+
+    /// 每日放送，返回一周七天；探索页只取本机当天那一组。
+    pub fn calendar(&self) -> Result<Vec<CalendarDay>, ApiError> {
+        let url = format!("{}/calendar", self.api_base);
+        decode(self.request(self.agent.get(&url), None).call())
+    }
+
+    /// 近期注目：`since` 之后的动画按收藏热度排序，探索页取前几条。
+    pub fn recent_subjects(
+        &self,
+        since: &str,
+        limit: i32,
+        offset: i32,
+    ) -> Result<Page<SubjectSummary>, ApiError> {
+        let body = SearchBody {
+            keyword: "",
+            sort: "heat",
+            filter: SearchFilter {
+                subject_types: vec![2],
+                nsfw: false,
+                air_date: Some(vec![format!(">={since}")]),
+            },
+        };
+        let url = format!(
+            "{}/v0/search/subjects?limit={limit}&offset={offset}",
+            self.api_base,
+        );
+        decode_api(self.send_json(self.agent.post(&url), None, &body))
     }
 
     pub fn subject(&self, id: i32, token: Option<&str>) -> Result<SubjectDetail, ApiError> {
@@ -160,11 +192,6 @@ impl BangumiClient {
             self.api_base, subject_id, limit, offset
         );
         decode(self.request(self.agent.get(&url), token).call())
-    }
-
-    pub fn calendar(&self) -> Result<Vec<CalendarDay>, ApiError> {
-        let url = format!("{}/calendar", self.api_base);
-        decode(self.request(self.agent.get(&url), None).call())
     }
 
     pub fn collections(
@@ -581,6 +608,79 @@ mod tests {
         mock.assert();
         assert_eq!(page.total, 1);
         assert_eq!(page.data[0].id, 328609);
+    }
+
+    #[test]
+    fn calendar_decodes_weekday_groups_and_scores() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/calendar")
+                .header("user-agent", "ani-qt-test");
+            then.status(200).json_body(serde_json::json!([{
+                "weekday": {"en": "Fri", "cn": "星期五", "ja": "金曜日", "id": 5},
+                "items": [{
+                    "id": 390200,
+                    "type": 2,
+                    "name": "例のアニメ",
+                    "name_cn": "示例动画",
+                    "air_date": "2026-10-05",
+                    "images": {"common": "https://example.invalid/cal.jpg"},
+                    "rating": {"total": 42, "score": 7.8}
+                }]
+            }]));
+        });
+
+        let days = client(&server).calendar().expect("calendar");
+        mock.assert();
+        assert_eq!(days.len(), 1);
+        assert_eq!(days[0].weekday.id, 5);
+        assert_eq!(days[0].weekday.cn, "星期五");
+        assert_eq!(days[0].items[0].subject_type, 2);
+        assert_eq!(days[0].items[0].rating.score, 7.8);
+    }
+
+    #[test]
+    fn recent_subjects_filters_by_air_date_and_sorts_by_heat() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(POST)
+                .path("/v0/search/subjects")
+                .query_param("limit", "12")
+                .query_param("offset", "0")
+                .header("user-agent", "ani-qt-test")
+                .json_body(serde_json::json!({
+                    "keyword": "",
+                    "sort": "heat",
+                    "filter": {
+                        "type": [2],
+                        "nsfw": false,
+                        "air_date": [">=2026-07-19"]
+                    }
+                }));
+            then.status(200).json_body(serde_json::json!({
+                "total": 473,
+                "limit": 12,
+                "offset": 0,
+                "data": [{
+                    "id": 428712,
+                    "type": 2,
+                    "name": "無職転生 III",
+                    "name_cn": "无职转生 第三季",
+                    "images": {"common": "https://example.invalid/recent.jpg"},
+                    "eps": 12,
+                    "date": "2026-07-04",
+                    "rating": {"score": 8.0, "rank": 210, "total": 10052}
+                }]
+            }));
+        });
+
+        let page = client(&server)
+            .recent_subjects("2026-07-19", 12, 0)
+            .expect("recent");
+        mock.assert();
+        assert_eq!(page.total, 473);
+        assert_eq!(page.data[0].date.as_deref(), Some("2026-07-04"));
     }
 
     #[test]

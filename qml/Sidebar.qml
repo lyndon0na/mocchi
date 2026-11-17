@@ -33,7 +33,7 @@ Rectangle {
             model: [
                 { label: "首页", route: 0, icon: "layout-grid" },
                 { label: "追番", route: 5, icon: "heart" },
-                { label: "搜索", route: 1, icon: "search" },
+                { label: "探索", route: 1, icon: "compass" },
                 { label: "设置", route: 4, icon: "settings" }
             ]
 
