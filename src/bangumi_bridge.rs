@@ -11,10 +11,16 @@ use serde::Serialize;
 
 use crate::bangumi::auth::SessionView;
 use crate::bangumi::model::{CollectionCard, EpisodeItem, SubjectCard, SubjectView};
-use crate::bangumi::snapshot::{EpisodeStatesSnapshot, SessionSnapshot, SnapshotStore};
-use crate::bangumi::worker::{self, Command, Event};
+use crate::bangumi::on_deck::OnDeckItem;
+use crate::bangumi::snapshot::{
+    upsert_pending_watch, watch_progress_delta, CollectionSnapshot, EpisodeStatesSnapshot,
+    PendingEpisodeWatch, SessionSnapshot, SnapshotStore,
+};
+use crate::bangumi::worker::{self, Command, Event, PendingWatchOutcome, PendingWatchResult};
 
 const SESSION_RETRY_LIMIT: u8 = 3;
+const PENDING_SYNC_BACKOFF_START: u64 = 5;
+const PENDING_SYNC_BACKOFF_MAX: u64 = 60;
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -75,6 +81,7 @@ pub mod qobject {
         #[qproperty(i32, episode_watched_total, cxx_name = "episodeWatchedTotal", READ, NOTIFY = changed)]
         #[qproperty(i32, episode_state_pending_id, cxx_name = "episodeStatePendingId", READ, NOTIFY = changed)]
         #[qproperty(bool, episode_batch_pending, cxx_name = "episodeBatchPending", READ, NOTIFY = changed)]
+        #[qproperty(i32, pending_watch_count, cxx_name = "pendingWatchCount", READ, NOTIFY = changed)]
         #[qproperty(i32, subject_collection_type, cxx_name = "subjectCollectionType", READ, NOTIFY = changed)]
         #[qproperty(i32, subject_rate, cxx_name = "subjectRate", READ, NOTIFY = changed)]
         #[qproperty(QString, subject_comment, cxx_name = "subjectComment", READ, NOTIFY = changed)]
@@ -149,6 +156,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "markEpisodesThrough"]
         fn mark_episodes_through(self: Pin<&mut Self>, episode_id: i32);
+
+        #[qinvokable]
+        #[cxx_name = "syncPendingWatches"]
+        fn sync_pending_watches(self: Pin<&mut Self>);
 
         #[qinvokable]
         #[cxx_name = "setSubjectCollection"]
@@ -245,6 +256,7 @@ pub struct BangumiRust {
     episode_state_previous: i32,
     episode_batch_pending: bool,
     episode_batch_previous: Vec<(i32, i32)>,
+    pending_watch_count: i32,
     subject_collection_type: i32,
     subject_rate: i32,
     subject_comment: QString,
@@ -267,6 +279,10 @@ pub struct BangumiRust {
     subject_view: Option<SubjectView>,
     episode_items: Vec<EpisodeItem>,
     episode_states: BTreeMap<i32, i32>,
+    pending_watches: Vec<PendingEpisodeWatch>,
+    pending_syncing: bool,
+    pending_sync_at: Option<Instant>,
+    pending_backoff: u64,
     snapshot: SnapshotStore,
 }
 
@@ -284,6 +300,7 @@ impl Default for BangumiRust {
                 .is_some_and(|value| !value.trim().is_empty());
         let disable_auth = std::env::var_os("ANI_BANGUMI_DISABLE_AUTH").is_some();
         let snapshot_store = SnapshotStore::new();
+        let pending_watches = snapshot_store.load_pending_watches();
         let snapshot = if disable_auth {
             None
         } else {
@@ -316,6 +333,14 @@ impl Default for BangumiRust {
             avatar,
             ..
         } = snapshot.unwrap_or_default();
+        let pending_watch_count = if username.trim().is_empty() {
+            0
+        } else {
+            pending_watches
+                .iter()
+                .filter(|item| item.username == username)
+                .count() as i32
+        };
         let (collections_json, collections_total) = cached
             .map(|cached| (cached.collections_json, cached.collections_total))
             .unwrap_or_else(|| ("[]".to_owned(), 0));
@@ -383,6 +408,7 @@ impl Default for BangumiRust {
             episode_state_previous: 0,
             episode_batch_pending: false,
             episode_batch_previous: Vec::new(),
+            pending_watch_count,
             subject_collection_type: 0,
             subject_rate: 0,
             subject_comment: QString::default(),
@@ -401,10 +427,14 @@ impl Default for BangumiRust {
             on_deck_generation: 0,
             episode_states_generation: 0,
             search_items: Vec::new(),
-            collection_items: Vec::new(),
+            collection_items: serde_json::from_str(&collections_json).unwrap_or_default(),
             subject_view: None,
             episode_items: Vec::new(),
             episode_states: BTreeMap::new(),
+            pending_watches,
+            pending_syncing: false,
+            pending_sync_at: None,
+            pending_backoff: PENDING_SYNC_BACKOFF_START,
             snapshot: snapshot_store,
         }
     }
@@ -475,20 +505,32 @@ impl BangumiRust {
         if username.trim().is_empty() {
             return;
         }
-        let Some(cached) = self
+        let has_pending = self.has_pending_for_subject(self.subject_id);
+        let cached = self
             .snapshot
             .load_episode_states(&username, self.subject_id)
-        else {
-            return;
-        };
-        self.episode_states = cached
-            .states
-            .into_iter()
-            .filter(|(_, state)| *state != 0)
-            .collect();
-        self.episode_watched_total = cached.watched_total;
-        self.episode_states_collected = cached.collected;
-        self.episode_states_ready = cached.collected;
+            .or_else(|| {
+                if has_pending {
+                    self.snapshot
+                        .load_episode_states_any_age(&username, self.subject_id)
+                } else {
+                    None
+                }
+            });
+        if let Some(cached) = cached {
+            self.episode_states = cached
+                .states
+                .into_iter()
+                .filter(|(_, state)| *state != 0)
+                .collect();
+            self.episode_watched_total = cached.watched_total;
+            self.episode_states_collected = cached.collected;
+            self.episode_states_ready = cached.collected;
+        }
+        if has_pending {
+            self.episode_watched_total =
+                self.overlay_pending_states(self.subject_id, self.episode_watched_total);
+        }
         self.episode_states_json = json_object_qstring(&self.episode_states);
     }
 
@@ -508,6 +550,337 @@ impl BangumiRust {
         let _ = self
             .snapshot
             .save_episode_states(&username, self.subject_id, &snapshot);
+    }
+
+    fn pending_for_current_user(&self) -> Vec<PendingEpisodeWatch> {
+        let username = self.username.to_string();
+        if username.trim().is_empty() {
+            return Vec::new();
+        }
+        self.pending_watches
+            .iter()
+            .filter(|item| item.username == username)
+            .cloned()
+            .collect()
+    }
+
+    fn has_pending_for_current_user(&self) -> bool {
+        self.pending_count_for_current_user() > 0
+    }
+
+    fn has_pending_for_subject(&self, subject_id: i32) -> bool {
+        let username = self.username.to_string();
+        !username.trim().is_empty()
+            && self
+                .pending_watches
+                .iter()
+                .any(|item| item.username == username && item.subject_id == subject_id)
+    }
+
+    fn pending_count_for_current_user(&self) -> usize {
+        let username = self.username.to_string();
+        if username.trim().is_empty() {
+            return 0;
+        }
+        self.pending_watches
+            .iter()
+            .filter(|item| item.username == username)
+            .count()
+    }
+
+    /// 服务端列表还没包含的集数变化，用来把番剧库进度条对齐到本机乐观状态。
+    fn pending_progress_delta(&self, subject_id: i32) -> i32 {
+        let username = self.username.to_string();
+        if username.trim().is_empty() {
+            return 0;
+        }
+        self.pending_watches
+            .iter()
+            .filter(|item| {
+                item.username == username && item.subject_id == subject_id && item.is_main
+            })
+            .map(|item| item.progress_delta())
+            .sum()
+    }
+
+    fn persist_pending_watches(&mut self) {
+        let _ = self.snapshot.save_pending_watches(&self.pending_watches);
+        self.pending_watch_count = self.pending_count_for_current_user() as i32;
+    }
+
+    fn persist_collections(&self) {
+        let _ = self.snapshot.save_collections(&CollectionSnapshot {
+            collection_type: self.collection_type,
+            collections_json: self.collections_json.to_string(),
+            collections_total: self.collections_total,
+        });
+    }
+
+    /// 把失败的状态改动排进持久化队列，同一集只保留最新意图。
+    fn queue_pending_watch(
+        &mut self,
+        subject_id: i32,
+        episode_id: i32,
+        watched: bool,
+        is_main: bool,
+        previous: i32,
+    ) -> bool {
+        let queued = self.upsert_pending_watch(subject_id, episode_id, watched, is_main, previous);
+        if queued {
+            self.persist_pending_watches();
+            self.defer_pending_sync();
+        }
+        queued
+    }
+
+    fn queue_pending_watches(
+        &mut self,
+        subject_id: i32,
+        previous: &[(i32, i32)],
+        watched: bool,
+    ) -> bool {
+        let mut changed = false;
+        for (episode_id, state) in previous {
+            changed |= self.upsert_pending_watch(subject_id, *episode_id, watched, true, *state);
+        }
+        if changed {
+            self.persist_pending_watches();
+            self.defer_pending_sync();
+        }
+        changed
+    }
+
+    fn defer_pending_sync(&mut self) {
+        if self.pending_sync_at.is_none() {
+            self.pending_sync_at = Some(Instant::now() + Duration::from_secs(self.pending_backoff));
+        }
+    }
+
+    fn upsert_pending_watch(
+        &mut self,
+        subject_id: i32,
+        episode_id: i32,
+        watched: bool,
+        is_main: bool,
+        previous: i32,
+    ) -> bool {
+        let username = self.username.to_string();
+        if username.trim().is_empty() || subject_id <= 0 || episode_id <= 0 {
+            return false;
+        }
+        upsert_pending_watch(
+            &mut self.pending_watches,
+            PendingEpisodeWatch {
+                username,
+                subject_id,
+                episode_id,
+                watched,
+                previous,
+                is_main,
+            },
+        );
+        true
+    }
+
+    /// 把待同步改动叠到当前状态上，并同步修正已看总数。
+    fn overlay_pending_states(&mut self, subject_id: i32, mut total: i32) -> i32 {
+        let username = self.username.to_string();
+        if username.trim().is_empty() {
+            return total;
+        }
+        let pending = self
+            .pending_watches
+            .iter()
+            .filter(|item| item.username == username && item.subject_id == subject_id)
+            .cloned()
+            .collect::<Vec<_>>();
+        for item in pending {
+            let desired = if item.watched { 2 } else { 0 };
+            let previous = self
+                .episode_states
+                .get(&item.episode_id)
+                .copied()
+                .unwrap_or(0);
+            if previous == desired {
+                continue;
+            }
+            if item.watched {
+                self.episode_states.insert(item.episode_id, 2);
+            } else {
+                self.episode_states.remove(&item.episode_id);
+            }
+            if item.is_main {
+                total += watch_progress_delta(item.watched, previous);
+            }
+        }
+        total.max(0)
+    }
+
+    /// 在线提交成功后清掉同一条目的旧排队记录。
+    fn resolve_pending_watch(&mut self, subject_id: i32, episode_id: i32) {
+        let username = self.username.to_string();
+        let before = self.pending_watches.len();
+        self.pending_watches.retain(|item| {
+            !(item.username == username
+                && item.subject_id == subject_id
+                && item.episode_id == episode_id)
+        });
+        if self.pending_watches.len() != before {
+            self.persist_pending_watches();
+        }
+    }
+
+    fn resolve_pending_watches(&mut self, subject_id: i32, episode_ids: &[i32]) {
+        let username = self.username.to_string();
+        let before = self.pending_watches.len();
+        self.pending_watches.retain(|item| {
+            !(item.username == username
+                && item.subject_id == subject_id
+                && episode_ids.contains(&item.episode_id))
+        });
+        if self.pending_watches.len() != before {
+            self.persist_pending_watches();
+        }
+    }
+
+    /// 重放结果只移除仍然匹配当前意图的条目，避免覆盖用户刚做出的新操作。
+    fn take_replayed_watch(&mut self, item: &PendingEpisodeWatch) -> bool {
+        let Some(index) = self.pending_watches.iter().position(|pending| {
+            pending.username == item.username
+                && pending.subject_id == item.subject_id
+                && pending.episode_id == item.episode_id
+        }) else {
+            return false;
+        };
+        if self.pending_watches[index].watched != item.watched {
+            return false;
+        }
+        self.pending_watches.remove(index);
+        true
+    }
+
+    fn apply_synced_watch(&mut self, item: &PendingEpisodeWatch) {
+        if item.subject_id != self.subject_id || !self.episode_states_ready {
+            return;
+        }
+        let desired = if item.watched { 2 } else { 0 };
+        let previous = self
+            .episode_states
+            .get(&item.episode_id)
+            .copied()
+            .unwrap_or(0);
+        if previous == desired {
+            return;
+        }
+        if item.watched {
+            self.episode_states.insert(item.episode_id, 2);
+        } else {
+            self.episode_states.remove(&item.episode_id);
+        }
+        self.episode_states_json = json_object_qstring(&self.episode_states);
+        let delta = if item.watched && previous != 2 {
+            1
+        } else if !item.watched && previous == 2 {
+            -1
+        } else {
+            0
+        };
+        if delta != 0 && item.is_main {
+            self.update_collection_progress(item.subject_id, delta);
+            self.episode_watched_total = (self.episode_watched_total + delta).max(0);
+        }
+        self.persist_episode_states();
+    }
+
+    /// 服务端永久拒绝后，把本地的乐观状态退回入队前的基线。
+    fn rollback_pending_watch(&mut self, item: &PendingEpisodeWatch) {
+        if item.subject_id != self.subject_id || !self.episode_states_ready {
+            return;
+        }
+        if item.previous == 0 {
+            self.episode_states.remove(&item.episode_id);
+        } else {
+            self.episode_states.insert(item.episode_id, item.previous);
+        }
+        self.episode_states_json = json_object_qstring(&self.episode_states);
+        if item.is_main {
+            let delta = item.progress_delta();
+            self.episode_watched_total = (self.episode_watched_total - delta).max(0);
+        }
+        self.persist_episode_states();
+    }
+
+    fn start_pending_sync(&mut self) {
+        let items = self.pending_for_current_user();
+        if items.is_empty() {
+            self.pending_sync_at = None;
+            return;
+        }
+        self.pending_syncing = true;
+        self.pending_sync_at = None;
+        self.enqueue(Command::ReplayEpisodeWatches { items });
+    }
+
+    fn finish_pending_sync(
+        &mut self,
+        results: Vec<PendingWatchResult>,
+        error: Option<String>,
+    ) -> usize {
+        self.pending_syncing = false;
+        let mut retry = false;
+        let mut synced = 0usize;
+        let mut changed = false;
+        for result in results {
+            match result.outcome {
+                PendingWatchOutcome::Synced => {
+                    if self.take_replayed_watch(&result.item) {
+                        changed = true;
+                        synced += 1;
+                        self.apply_synced_watch(&result.item);
+                    }
+                }
+                PendingWatchOutcome::Retry => retry = true,
+                PendingWatchOutcome::Rejected => {
+                    if self.take_replayed_watch(&result.item) {
+                        changed = true;
+                        let delta = result.item.progress_delta();
+                        self.rollback_pending_watch(&result.item);
+                        if result.item.is_main && delta != 0 {
+                            self.update_collection_progress(result.item.subject_id, -delta);
+                        }
+                    }
+                    if let Some(message) = result.error {
+                        eprintln!("[ani-qt] 放弃同步观看进度：{message}");
+                    }
+                }
+            }
+        }
+        if changed {
+            self.persist_pending_watches();
+        }
+        if retry {
+            self.pending_backoff = (self.pending_backoff * 2).min(PENDING_SYNC_BACKOFF_MAX);
+            self.pending_sync_at = Some(Instant::now() + Duration::from_secs(self.pending_backoff));
+            if self.logged_in {
+                let pending = self.pending_count_for_current_user();
+                self.status =
+                    QString::from(format!("{pending} 条观看进度待网络恢复后同步").as_str());
+            }
+            if let Some(message) = error {
+                eprintln!("[ani-qt] 观看进度暂未同步：{message}");
+            }
+        } else {
+            self.pending_backoff = PENDING_SYNC_BACKOFF_START;
+            if synced > 0 {
+                self.status = QString::from(format!("已同步 {synced} 条观看进度").as_str());
+                self.refresh_collections();
+            }
+            if self.has_pending_for_current_user() {
+                self.pending_sync_at =
+                    Some(Instant::now() + Duration::from_secs(PENDING_SYNC_BACKOFF_START));
+            }
+        }
+        synced
     }
 
     fn refresh_collections(&mut self) {
@@ -533,7 +906,33 @@ impl BangumiRust {
         {
             item.ep_status = (item.ep_status + delta).max(0);
             self.collections_json = json_qstring(&self.collection_items);
+            self.persist_collections();
         }
+        self.update_on_deck_progress(subject_id, delta);
+    }
+
+    /// 首页待看卡片的已看数和剩余集数也叠上乐观增量。
+    fn update_on_deck_progress(&mut self, subject_id: i32, delta: i32) {
+        if delta == 0 {
+            return;
+        }
+        let text = self.on_deck_json.to_string();
+        let Ok(mut items) = serde_json::from_str::<Vec<OnDeckItem>>(&text) else {
+            return;
+        };
+        let Some(index) = items.iter().position(|item| item.subject_id == subject_id) else {
+            return;
+        };
+        let item = &mut items[index];
+        item.ep_status = (item.ep_status + delta).max(0);
+        item.unwatched = (item.unwatched - delta).max(0);
+        if item.unwatched <= 0 {
+            items.remove(index);
+        }
+        self.on_deck_json = json_qstring(&items);
+        let _ = self
+            .snapshot
+            .save_on_deck(self.on_deck_json.to_string().as_str());
     }
 
     fn set_session(&mut self, view: Option<SessionView>, error: Option<String>, expired: bool) {
@@ -556,6 +955,7 @@ impl BangumiRust {
             }
             self.logged_in = true;
             self.username = QString::from(view.username.as_str());
+            self.pending_watch_count = self.pending_count_for_current_user() as i32;
             self.nickname = QString::from(if view.nickname.trim().is_empty() {
                 view.username.as_str()
             } else {
@@ -575,6 +975,10 @@ impl BangumiRust {
             snapshot.nickname = self.nickname.to_string();
             snapshot.collection_type = selected_type;
             let _ = self.snapshot.save(&snapshot);
+            self.pending_backoff = PENDING_SYNC_BACKOFF_START;
+            if self.has_pending_for_current_user() {
+                self.pending_sync_at = Some(Instant::now());
+            }
             self.reload_episode_states();
         } else {
             self.snapshot.clear();
@@ -584,6 +988,7 @@ impl BangumiRust {
             self.optimistic = false;
             self.logged_in = false;
             self.username = QString::default();
+            self.pending_watch_count = 0;
             self.nickname = QString::default();
             self.avatar = QString::default();
             self.collection_items.clear();
@@ -597,6 +1002,8 @@ impl BangumiRust {
             self.on_deck_loading = false;
             self.on_deck_updated_at = 0.0;
             self.on_deck_error = QString::default();
+            self.pending_sync_at = None;
+            self.pending_backoff = PENDING_SYNC_BACKOFF_START;
             self.status = QString::from(if expired {
                 "登录已过期，请重新登录"
             } else {
@@ -792,6 +1199,8 @@ impl qobject::Bangumi {
             rust.collections_has_more = false;
             if let Some(cached) = rust.snapshot.load_collections(collection_type) {
                 rust.collections_json = QString::from(cached.collections_json.as_str());
+                rust.collection_items =
+                    serde_json::from_str(&cached.collections_json).unwrap_or_default();
                 rust.collections_total = cached.collections_total;
             }
         }
@@ -1079,6 +1488,28 @@ impl qobject::Bangumi {
         self.as_mut().notify();
     }
 
+    /// 设置页手动触发一次观看进度补同步。
+    pub fn sync_pending_watches(mut self: Pin<&mut Self>) {
+        let mut rust = self.as_mut().rust_mut();
+        if rust.disable_auth || !rust.logged_in || rust.pending_syncing {
+            drop(rust);
+            self.as_mut().notify();
+            return;
+        }
+        if !rust.has_pending_for_current_user() {
+            rust.status = QString::from("没有待同步的观看进度");
+            drop(rust);
+            self.as_mut().notify();
+            return;
+        }
+        rust.pending_backoff = PENDING_SYNC_BACKOFF_START;
+        rust.pending_sync_at = None;
+        rust.status = QString::from("正在同步观看进度…");
+        rust.start_pending_sync();
+        drop(rust);
+        self.as_mut().notify();
+    }
+
     pub fn set_subject_collection(mut self: Pin<&mut Self>, collection_type: i32) {
         let mut rust = self.as_mut().rust_mut();
         if !(1..=5).contains(&collection_type) || rust.subject_id <= 0 {
@@ -1263,6 +1694,17 @@ impl qobject::Bangumi {
                 rust.session_retry_at = None;
                 rust.start_session_check();
             }
+            if !rust.disable_auth
+                && rust.logged_in
+                && !rust.restoring
+                && !rust.pending_syncing
+                && rust.has_pending_for_current_user()
+                && rust
+                    .pending_sync_at
+                    .is_none_or(|retry_at| Instant::now() >= retry_at)
+            {
+                rust.start_pending_sync();
+            }
         }
         let events = {
             let mut queue = self
@@ -1409,7 +1851,11 @@ impl qobject::Bangumi {
                             if offset == 0 || collection_type != rust.collection_type {
                                 rust.collection_items.clear();
                             }
-                            for item in items {
+                            for mut item in items {
+                                let delta = rust.pending_progress_delta(item.subject.id);
+                                if delta != 0 {
+                                    item.ep_status = (item.ep_status + delta).max(0);
+                                }
                                 if !rust
                                     .collection_items
                                     .iter()
@@ -1423,6 +1869,9 @@ impl qobject::Bangumi {
                             rust.collections_offset = offset + rust.collection_items.len() as i32;
                             rust.collections_has_more =
                                 rust.collections_offset < rust.collections_total;
+                            if offset == 0 {
+                                rust.persist_collections();
+                            }
                         }
                         if let Some(error) = error {
                             rust.error = QString::from(error.as_str());
@@ -1563,10 +2012,22 @@ impl qobject::Bangumi {
                 } => {
                     if generation == rust.on_deck_generation {
                         rust.on_deck_loading = false;
-                        if let Some(items) = items {
+                        if let Some(mut items) = items {
+                            for item in &mut items {
+                                let delta = rust.pending_progress_delta(item.subject_id);
+                                if delta != 0 {
+                                    item.ep_status = (item.ep_status + delta).max(0);
+                                    item.unwatched = (item.unwatched - delta).max(0);
+                                }
+                            }
+                            // 本地进度已经追平的不再占用待看位。
+                            items.retain(|item| item.unwatched > 0);
                             rust.on_deck_json = json_qstring(&items);
                             rust.on_deck_updated_at = updated_at as f64;
                             rust.on_deck_error = QString::default();
+                            let _ = rust
+                                .snapshot
+                                .save_on_deck(rust.on_deck_json.to_string().as_str());
                         }
                         if let Some(error) = error {
                             rust.on_deck_error = QString::from(error.as_str());
@@ -1588,28 +2049,34 @@ impl qobject::Bangumi {
                     final_event,
                 } => {
                     if generation == rust.episode_states_generation && id == rust.subject_id {
-                        rust.episode_states_collected = collected;
-                        rust.episode_watched_total = watched_total;
-                        if !rust.collection_pending {
+                        if !rust.collection_pending && (states.is_some() || collected) {
                             rust.subject_collection_type = collection_type;
                             rust.subject_rate = rate;
                             rust.subject_comment = QString::from(comment);
                         }
                         if rust.episode_state_pending_id == 0 {
-                            let from_network = states.is_some();
-                            rust.episode_states.clear();
                             if let Some(states) = states {
+                                rust.episode_states_collected = collected;
+                                rust.episode_states_ready = collected;
+                                rust.episode_states.clear();
                                 for (episode_id, state) in states {
                                     if state != 0 {
                                         rust.episode_states.insert(episode_id, state);
                                     }
                                 }
-                                rust.episode_states_ready = collected;
-                            } else {
-                                rust.episode_states_ready = false;
-                            }
-                            rust.episode_states_json = json_object_qstring(&rust.episode_states);
-                            if from_network {
+                                rust.episode_watched_total =
+                                    rust.overlay_pending_states(id, watched_total);
+                                rust.episode_states_json =
+                                    json_object_qstring(&rust.episode_states);
+                                rust.persist_episode_states();
+                            } else if collected {
+                                // 收藏信息拿到了但剧集状态没拿到：保留本地乐观状态，
+                                // 不要用服务端尚未包含待同步改动的总数覆盖。
+                                rust.episode_states_collected = true;
+                                rust.episode_watched_total =
+                                    rust.overlay_pending_states(id, watched_total);
+                                rust.episode_states_json =
+                                    json_object_qstring(&rust.episode_states);
                                 rust.persist_episode_states();
                             }
                         }
@@ -1624,37 +2091,62 @@ impl qobject::Bangumi {
                     watched,
                     generation,
                     error,
+                    retryable,
                     final_event,
                 } => {
-                    if id == rust.subject_id && generation == rust.subject_generation {
+                    let same_subject =
+                        id == rust.subject_id && generation == rust.subject_generation;
+                    let is_main = if id != rust.subject_id || rust.episode_items.is_empty() {
+                        true
+                    } else {
+                        rust.episode_items
+                            .iter()
+                            .any(|item| item.id == episode_id && item.ep_type == 0)
+                    };
+                    // 只有当前页正在提交的这一集才知道服务端基线，其他条目按未收藏处理。
+                    let previous = if same_subject && rust.episode_state_pending_id == episode_id {
+                        rust.episode_state_previous
+                    } else {
+                        0
+                    };
+                    let queued = if error.is_none() {
+                        rust.resolve_pending_watch(id, episode_id);
+                        false
+                    } else {
+                        retryable
+                            && rust.queue_pending_watch(id, episode_id, watched, is_main, previous)
+                    };
+                    if same_subject {
                         rust.episode_state_pending_id = 0;
-                        if let Some(error) = error {
-                            let previous = rust.episode_state_previous;
-                            if rust.episode_state_previous == 0 {
-                                rust.episode_states.remove(&episode_id);
+                        if let Some(message) = error {
+                            if queued {
+                                // 队列已经落盘，本地继续保持乐观状态，等联网后重放。
+                                let delta = watch_progress_delta(watched, previous);
+                                if delta != 0 && is_main {
+                                    rust.update_collection_progress(id, delta);
+                                    rust.episode_watched_total =
+                                        (rust.episode_watched_total + delta).max(0);
+                                }
+                                rust.error = QString::default();
+                                rust.status = QString::from("网络不可用，已记录，联网后自动同步");
                             } else {
-                                rust.episode_states.insert(episode_id, previous);
+                                if previous == 0 {
+                                    rust.episode_states.remove(&episode_id);
+                                } else {
+                                    rust.episode_states.insert(episode_id, previous);
+                                }
+                                rust.episode_states_json =
+                                    json_object_qstring(&rust.episode_states);
+                                rust.error = QString::from(message.as_str());
+                                rust.status = QString::from("标记失败");
                             }
-                            rust.episode_states_json = json_object_qstring(&rust.episode_states);
-                            rust.error = QString::from(error.as_str());
-                            rust.status = QString::from("标记失败");
                         } else {
                             rust.status = QString::from(if watched {
                                 "已标记为已看"
                             } else {
                                 "已取消已看"
                             });
-                            let is_main = rust
-                                .episode_items
-                                .iter()
-                                .any(|item| item.id == episode_id && item.ep_type == 0);
-                            let delta = if watched && rust.episode_state_previous != 2 {
-                                1
-                            } else if !watched && rust.episode_state_previous == 2 {
-                                -1
-                            } else {
-                                0
-                            };
+                            let delta = watch_progress_delta(watched, previous);
                             if delta != 0 && is_main {
                                 rust.update_collection_progress(id, delta);
                                 rust.episode_watched_total =
@@ -1663,6 +2155,12 @@ impl qobject::Bangumi {
                         }
                         rust.episode_state_previous = 0;
                         rust.persist_episode_states();
+                    } else if queued {
+                        // 非当前页的自动标记失败：列表和首页待看卡片也要反映本地意图。
+                        let delta = watch_progress_delta(watched, previous);
+                        if delta != 0 && is_main {
+                            rust.update_collection_progress(id, delta);
+                        }
                     }
                     if final_event {
                         rust.finish_one();
@@ -1670,32 +2168,69 @@ impl qobject::Bangumi {
                 }
                 Event::EpisodeRangeMarked {
                     id,
+                    episode_ids,
                     generation,
                     error,
+                    retryable,
                     final_event,
-                    ..
                 } => {
+                    // 批量标记只有当前页会发起；入队时带上每集的服务端基线。
+                    let batch_previous = if rust.episode_batch_previous.is_empty() {
+                        episode_ids
+                            .iter()
+                            .map(|episode_id| (*episode_id, 0))
+                            .collect::<Vec<_>>()
+                    } else {
+                        rust.episode_batch_previous.clone()
+                    };
+                    let queued = if error.is_none() {
+                        rust.resolve_pending_watches(id, &episode_ids);
+                        false
+                    } else if retryable {
+                        rust.queue_pending_watches(id, &batch_previous, true)
+                    } else {
+                        false
+                    };
                     if id == rust.subject_id && generation == rust.subject_generation {
                         rust.episode_batch_pending = false;
-                        if let Some(error) = error {
-                            for (episode_id, state) in
-                                std::mem::take(&mut rust.episode_batch_previous)
-                            {
-                                if state == 0 {
-                                    rust.episode_states.remove(&episode_id);
-                                } else {
-                                    rust.episode_states.insert(episode_id, state);
+                        if let Some(message) = error {
+                            if queued {
+                                // 保持乐观状态，只把已看总数补上。
+                                let count: i32 = batch_previous
+                                    .iter()
+                                    .map(|(_, state)| watch_progress_delta(true, *state))
+                                    .sum();
+                                rust.episode_batch_previous.clear();
+                                if count > 0 {
+                                    rust.episode_watched_total =
+                                        (rust.episode_watched_total + count).max(0);
+                                    rust.update_collection_progress(id, count);
                                 }
+                                rust.error = QString::default();
+                                rust.status = QString::from(
+                                    format!("网络不可用，已记录 {} 集待同步", episode_ids.len())
+                                        .as_str(),
+                                );
+                            } else {
+                                for (episode_id, state) in
+                                    std::mem::take(&mut rust.episode_batch_previous)
+                                {
+                                    if state == 0 {
+                                        rust.episode_states.remove(&episode_id);
+                                    } else {
+                                        rust.episode_states.insert(episode_id, state);
+                                    }
+                                }
+                                rust.episode_states_json =
+                                    json_object_qstring(&rust.episode_states);
+                                rust.error = QString::from(message.as_str());
+                                rust.status = QString::from("批量标记失败");
                             }
-                            rust.episode_states_json = json_object_qstring(&rust.episode_states);
-                            rust.error = QString::from(error.as_str());
-                            rust.status = QString::from("批量标记失败");
                         } else {
-                            let count = rust
-                                .episode_batch_previous
+                            let count: i32 = batch_previous
                                 .iter()
-                                .filter(|(_, state)| *state != 2)
-                                .count() as i32;
+                                .map(|(_, state)| watch_progress_delta(true, *state))
+                                .sum();
                             rust.episode_batch_previous.clear();
                             if count > 0 {
                                 rust.episode_watched_total =
@@ -1707,6 +2242,16 @@ impl qobject::Bangumi {
                         }
                         rust.persist_episode_states();
                     }
+                    if final_event {
+                        rust.finish_one();
+                    }
+                }
+                Event::PendingWatchesSynced {
+                    results,
+                    error,
+                    final_event,
+                } => {
+                    rust.finish_pending_sync(results, error);
                     if final_event {
                         rust.finish_one();
                     }

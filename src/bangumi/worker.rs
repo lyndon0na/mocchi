@@ -12,7 +12,7 @@ use crate::bangumi::model::{
     SubjectDetail, SubjectSummary, SubjectView, UserCollection,
 };
 use crate::bangumi::on_deck::{build_on_deck, OnDeckItem};
-use crate::bangumi::snapshot::{CollectionSnapshot, SnapshotStore};
+use crate::bangumi::snapshot::{CollectionSnapshot, PendingEpisodeWatch, SnapshotStore};
 
 const SEARCH_LIMIT: i32 = 24;
 // 搜索接口单页最多返回 20 条，探索页拉两页凑够一屏多的内容。
@@ -122,7 +122,24 @@ pub enum Command {
         episode_ids: Vec<i32>,
         generation: u64,
     },
+    ReplayEpisodeWatches {
+        items: Vec<PendingEpisodeWatch>,
+    },
     Shutdown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingWatchOutcome {
+    Synced,
+    Retry,
+    Rejected,
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingWatchResult {
+    pub item: PendingEpisodeWatch,
+    pub outcome: PendingWatchOutcome,
+    pub error: Option<String>,
 }
 
 pub enum Event {
@@ -212,6 +229,7 @@ pub enum Event {
         watched: bool,
         generation: u64,
         error: Option<String>,
+        retryable: bool,
         final_event: bool,
     },
     CollectionUpdated {
@@ -227,6 +245,12 @@ pub enum Event {
         id: i32,
         episode_ids: Vec<i32>,
         generation: u64,
+        error: Option<String>,
+        retryable: bool,
+        final_event: bool,
+    },
+    PendingWatchesSynced {
+        results: Vec<PendingWatchResult>,
         error: Option<String>,
         final_event: bool,
     },
@@ -272,28 +296,15 @@ impl Worker {
         });
     }
 
+    fn restore_stored_session(&mut self) -> Result<Option<SessionView>, AuthError> {
+        restore_stored_session_on(&mut self.sessions, &self.snapshot, &self.api)
+    }
+
     fn restore_session(&mut self) {
-        match self.sessions.restore(&self.api) {
-            Ok(Some(view)) => {
-                if self
-                    .snapshot
-                    .load()
-                    .is_some_and(|snapshot| snapshot.username != view.username)
-                {
-                    self.snapshot.clear_collections();
-                }
-                self.emit_session(Some(view), None, false);
-            }
-            Ok(None) => {
-                self.snapshot.clear();
-                self.emit_session(None, None, false);
-            }
-            Err(error) => {
-                if error.expired {
-                    self.snapshot.clear();
-                }
-                self.emit_session(None, Some(error.message), error.expired);
-            }
+        match self.restore_stored_session() {
+            Ok(Some(view)) => self.emit_session(Some(view), None, false),
+            Ok(None) => self.emit_session(None, None, false),
+            Err(error) => self.emit_session(None, Some(error.message), error.expired),
         }
     }
 
@@ -967,8 +978,8 @@ impl Worker {
         let state = if watched { 2 } else { 0 };
         let result = self
             .with_auth(|api, token| api.set_episode_collections(id, &[episode_id], state, token));
-        let error = match result {
-            Ok(()) => None,
+        let (error, retryable) = match result {
+            Ok(()) => (None, false),
             Err(error) => {
                 if error.expired {
                     self.emit(Event::Session {
@@ -978,7 +989,7 @@ impl Worker {
                         final_event: false,
                     });
                 }
-                Some(error.message)
+                (Some(error.message), error.retryable || error.expired)
             }
         };
         self.emit(Event::EpisodeWatched {
@@ -987,6 +998,7 @@ impl Worker {
             watched,
             generation,
             error,
+            retryable,
             final_event: true,
         });
     }
@@ -1033,8 +1045,8 @@ impl Worker {
         } else {
             self.with_auth(|api, token| api.set_episode_collections(id, &episode_ids, 2, token))
         };
-        let error = match result {
-            Ok(()) => None,
+        let (error, retryable) = match result {
+            Ok(()) => (None, false),
             Err(error) => {
                 if error.expired {
                     self.emit(Event::Session {
@@ -1044,7 +1056,7 @@ impl Worker {
                         final_event: false,
                     });
                 }
-                Some(error.message)
+                (Some(error.message), error.retryable || error.expired)
             }
         };
         self.emit(Event::EpisodeRangeMarked {
@@ -1052,6 +1064,148 @@ impl Worker {
             episode_ids,
             generation,
             error,
+            retryable,
+            final_event: true,
+        });
+    }
+
+    /// 重放断网期间排队的已看状态。按 (条目, 目标状态) 合并成一次请求，
+    /// 遇到可重试错误就停下，剩下的留到下一轮，避免离线时反复打接口。
+    fn replay_episode_watches(&mut self, items: Vec<PendingEpisodeWatch>) {
+        if items.is_empty() {
+            self.emit(Event::PendingWatchesSynced {
+                results: Vec::new(),
+                error: None,
+                final_event: true,
+            });
+            return;
+        }
+        let sync_api = self.api.for_background_sync();
+        if self.sessions.view().is_none() {
+            match restore_stored_session_on(&mut self.sessions, &self.snapshot, &sync_api) {
+                Ok(Some(view)) => self.emit(Event::Session {
+                    view: Some(view),
+                    error: None,
+                    expired: false,
+                    final_event: false,
+                }),
+                Ok(None) => {
+                    self.emit(Event::Session {
+                        view: None,
+                        error: None,
+                        expired: false,
+                        final_event: false,
+                    });
+                    let results = items
+                        .into_iter()
+                        .map(|item| PendingWatchResult {
+                            item,
+                            outcome: PendingWatchOutcome::Retry,
+                            error: None,
+                        })
+                        .collect();
+                    self.emit(Event::PendingWatchesSynced {
+                        results,
+                        error: None,
+                        final_event: true,
+                    });
+                    return;
+                }
+                Err(error) => {
+                    if error.expired {
+                        self.emit(Event::Session {
+                            view: None,
+                            error: Some(error.message),
+                            expired: true,
+                            final_event: false,
+                        });
+                    }
+                    let results = items
+                        .into_iter()
+                        .map(|item| PendingWatchResult {
+                            item,
+                            outcome: PendingWatchOutcome::Retry,
+                            error: None,
+                        })
+                        .collect();
+                    self.emit(Event::PendingWatchesSynced {
+                        results,
+                        error: None,
+                        final_event: true,
+                    });
+                    return;
+                }
+            }
+        }
+
+        let groups = group_pending_watches(&items);
+        let mut outcomes: Vec<Option<(PendingWatchOutcome, Option<String>)>> =
+            vec![None; items.len()];
+        let mut last_error = None;
+        let mut stopped = false;
+        for ((subject_id, watched), indices) in groups {
+            if stopped {
+                for index in indices {
+                    outcomes[index] = Some((PendingWatchOutcome::Retry, last_error.clone()));
+                }
+                continue;
+            }
+            let episode_ids = indices
+                .iter()
+                .map(|index| items[*index].episode_id)
+                .collect::<Vec<_>>();
+            let state = if watched { 2 } else { 0 };
+            let result = with_auth_on(&mut self.sessions, &sync_api, false, |api, token| {
+                api.set_episode_collections(subject_id, &episode_ids, state, token)
+            });
+            match result {
+                Ok(()) => {
+                    for index in indices {
+                        outcomes[index] = Some((PendingWatchOutcome::Synced, None));
+                    }
+                }
+                Err(error) => {
+                    if error.expired {
+                        self.emit(Event::Session {
+                            view: None,
+                            error: Some(error.message.clone()),
+                            expired: true,
+                            final_event: false,
+                        });
+                    }
+                    let retry = error.retryable || error.expired;
+                    let outcome = if retry {
+                        PendingWatchOutcome::Retry
+                    } else {
+                        PendingWatchOutcome::Rejected
+                    };
+                    last_error = Some(error.message.clone());
+                    for index in indices {
+                        outcomes[index] = Some((outcome, Some(error.message.clone())));
+                    }
+                    if retry {
+                        stopped = true;
+                    }
+                }
+            }
+        }
+
+        let results = items
+            .into_iter()
+            .zip(outcomes)
+            .map(|(item, outcome)| {
+                let (outcome, error) =
+                    outcome.unwrap_or((PendingWatchOutcome::Retry, last_error.clone()));
+                PendingWatchResult {
+                    item,
+                    outcome,
+                    error,
+                }
+            })
+            .collect();
+        self.emit(Event::PendingWatchesSynced {
+            results,
+            error: last_error,
             final_event: true,
         });
     }
@@ -1060,22 +1214,64 @@ impl Worker {
         &mut self,
         call: impl Fn(&BangumiClient, Option<&str>) -> Result<T, ApiError>,
     ) -> Result<T, AuthError> {
-        let token = self
-            .sessions
-            .access_token(&self.api)?
-            .ok_or_else(|| AuthError::new("请先登录 Bangumi"))?;
-        match retry_api(|| call(&self.api, Some(&token))) {
-            Ok(value) => Ok(value),
-            Err(error) if error.is_unauthorized() => {
-                self.sessions.refresh_now(&self.api)?;
-                let token = self
-                    .sessions
-                    .access_token(&self.api)?
-                    .ok_or_else(|| AuthError::expired("登录已失效，请重新登录"))?;
-                retry_api(|| call(&self.api, Some(&token))).map_err(AuthError::from)
+        with_auth_on(&mut self.sessions, &self.api, true, call)
+    }
+}
+
+fn restore_stored_session_on(
+    sessions: &mut SessionManager,
+    snapshot: &SnapshotStore,
+    api: &BangumiClient,
+) -> Result<Option<SessionView>, AuthError> {
+    match sessions.restore(api) {
+        Ok(Some(view)) => {
+            if snapshot
+                .load()
+                .is_some_and(|cached| cached.username != view.username)
+            {
+                snapshot.clear_collections();
             }
-            Err(error) => Err(error.into()),
+            Ok(Some(view))
         }
+        Ok(None) => {
+            snapshot.clear();
+            Ok(None)
+        }
+        Err(error) => {
+            if error.expired {
+                snapshot.clear();
+            }
+            Err(error)
+        }
+    }
+}
+
+fn with_auth_on<T>(
+    sessions: &mut SessionManager,
+    api: &BangumiClient,
+    retry: bool,
+    call: impl Fn(&BangumiClient, Option<&str>) -> Result<T, ApiError>,
+) -> Result<T, AuthError> {
+    let token = sessions
+        .access_token(api)?
+        .ok_or_else(|| AuthError::transient("请先登录 Bangumi"))?;
+    let run = |token: &str| {
+        if retry {
+            retry_api(|| call(api, Some(token)))
+        } else {
+            call(api, Some(token))
+        }
+    };
+    match run(&token) {
+        Ok(value) => Ok(value),
+        Err(error) if error.is_unauthorized() => {
+            sessions.refresh_now(api)?;
+            let token = sessions
+                .access_token(api)?
+                .ok_or_else(|| AuthError::expired("登录已失效，请重新登录"))?;
+            run(&token).map_err(AuthError::from)
+        }
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -1129,9 +1325,24 @@ fn run(receiver: Receiver<Command>, events: Arc<Mutex<Vec<Event>>>) {
                 episode_ids,
                 generation,
             } => worker.set_episode_range(id, episode_ids, generation),
+            Command::ReplayEpisodeWatches { items } => worker.replay_episode_watches(items),
             Command::Shutdown => break,
         }
     }
+}
+
+fn group_pending_watches(items: &[PendingEpisodeWatch]) -> Vec<((i32, bool), Vec<usize>)> {
+    let mut groups: Vec<((i32, bool), Vec<usize>)> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        if let Some((_, indices)) = groups.iter_mut().find(|((subject_id, watched), _)| {
+            *subject_id == item.subject_id && *watched == item.watched
+        }) {
+            indices.push(index);
+        } else {
+            groups.push(((item.subject_id, item.watched), vec![index]));
+        }
+    }
+    groups
 }
 
 fn calendar_id_set(days: &[CalendarDay]) -> Option<HashSet<i32>> {
@@ -1179,7 +1390,21 @@ fn updated_recently(updated_at: &str, cutoff: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{local_date_days_ago, local_weekday};
+    use std::sync::{Arc, Mutex};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use httpmock::prelude::*;
+
+    use super::{
+        group_pending_watches, local_date_days_ago, local_weekday, Event, PendingWatchOutcome,
+        Worker,
+    };
+    use crate::bangumi::api::BangumiClient;
+    use crate::bangumi::auth::{SessionManager, StoredSession};
+    use crate::bangumi::cache::Cache;
+    use crate::bangumi::snapshot::PendingEpisodeWatch;
+    use crate::bangumi::snapshot::SnapshotStore;
+    use crate::secret::MemoryStore;
 
     #[test]
     fn local_weekday_uses_iso_numbers() {
@@ -1193,5 +1418,171 @@ mod tests {
         assert_eq!(today.as_bytes()[4], b'-');
         assert_eq!(today.as_bytes()[7], b'-');
         assert!(local_date_days_ago(120).expect("past") < today);
+    }
+
+    fn pending(subject_id: i32, episode_id: i32, watched: bool) -> PendingEpisodeWatch {
+        PendingEpisodeWatch {
+            username: "tester".to_owned(),
+            subject_id,
+            episode_id,
+            watched,
+            previous: 0,
+            is_main: true,
+        }
+    }
+
+    #[test]
+    fn pending_watches_group_by_subject_and_target_state() {
+        let items = vec![
+            pending(42, 1, true),
+            pending(42, 2, true),
+            pending(42, 3, false),
+            pending(43, 1, true),
+        ];
+        let groups = group_pending_watches(&items);
+        assert_eq!(groups.len(), 3);
+        assert_eq!(groups[0].0, (42, true));
+        assert_eq!(groups[0].1, vec![0, 1]);
+        assert_eq!(groups[1].0, (42, false));
+        assert_eq!(groups[1].1, vec![2]);
+        assert_eq!(groups[2].0, (43, true));
+        assert_eq!(groups[2].1, vec![3]);
+    }
+
+    fn stored_session() -> String {
+        let expires_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_secs() as i64
+            + 3600;
+        serde_json::to_string(&StoredSession {
+            version: 1,
+            kind: "token".to_owned(),
+            access_token: "token".to_owned(),
+            refresh_token: None,
+            expires_at: Some(expires_at),
+            user_id: Some(1),
+            username: "tester".to_owned(),
+            nickname: "Tester".to_owned(),
+            avatar: String::new(),
+        })
+        .expect("session json")
+    }
+
+    fn replay_worker(server: &MockServer) -> (Worker, Arc<Mutex<Vec<Event>>>) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cache = Cache::at(dir.path());
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let worker = Worker {
+            api: BangumiClient::for_test(server.base_url()),
+            sessions: SessionManager::with_store(Box::new(MemoryStore::with_secret(
+                &stored_session(),
+            ))),
+            cache: Cache::at(dir.path()),
+            snapshot: SnapshotStore::at(cache),
+            events: Arc::clone(&events),
+        };
+        (worker, events)
+    }
+
+    fn mock_me(server: &MockServer) -> httpmock::Mock<'_> {
+        server.mock(|when, then| {
+            when.method(GET).path("/v0/me");
+            then.status(200).json_body(serde_json::json!({
+                "id": 1,
+                "username": "tester",
+                "nickname": "Tester",
+                "avatar": {},
+                "sign": ""
+            }));
+        })
+    }
+
+    #[test]
+    fn replay_groups_episodes_into_one_request() {
+        let server = MockServer::start();
+        let me = mock_me(&server);
+        let patch = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/v0/users/-/collections/42/episodes")
+                .header("authorization", "Bearer token")
+                .json_body(serde_json::json!({
+                    "episode_id": [1, 2],
+                    "type": 2
+                }));
+            then.status(204);
+        });
+        let (mut worker, events) = replay_worker(&server);
+
+        worker.replay_episode_watches(vec![pending(42, 1, true), pending(42, 2, true)]);
+
+        me.assert();
+        patch.assert();
+        assert_eq!(patch.calls(), 1);
+        let events = events.lock().expect("events");
+        let synced = events
+            .iter()
+            .find_map(|event| match event {
+                Event::PendingWatchesSynced { results, .. } => Some(results),
+                _ => None,
+            })
+            .expect("replay event");
+        assert_eq!(synced.len(), 2);
+        assert!(synced
+            .iter()
+            .all(|result| result.outcome == PendingWatchOutcome::Synced));
+    }
+
+    #[test]
+    fn replay_rejects_missing_episode_without_retrying() {
+        let server = MockServer::start();
+        let me = mock_me(&server);
+        let patch = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/v0/users/-/collections/42/episodes");
+            then.status(404)
+                .json_body(serde_json::json!({"title": "Not Found"}));
+        });
+        let (mut worker, events) = replay_worker(&server);
+
+        worker.replay_episode_watches(vec![pending(42, 1, true)]);
+
+        me.assert();
+        assert_eq!(patch.calls(), 1);
+        let events = events.lock().expect("events");
+        let synced = events
+            .iter()
+            .find_map(|event| match event {
+                Event::PendingWatchesSynced { results, .. } => Some(results),
+                _ => None,
+            })
+            .expect("replay event");
+        assert_eq!(synced[0].outcome, PendingWatchOutcome::Rejected);
+    }
+
+    #[test]
+    fn replay_leaves_transient_retries_to_the_queue_backoff() {
+        let server = MockServer::start();
+        let me = mock_me(&server);
+        let patch = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/v0/users/-/collections/42/episodes");
+            then.status(503);
+        });
+        let (mut worker, events) = replay_worker(&server);
+
+        worker.replay_episode_watches(vec![pending(42, 1, true)]);
+
+        me.assert();
+        assert_eq!(patch.calls(), 1);
+        let events = events.lock().expect("events");
+        let synced = events
+            .iter()
+            .find_map(|event| match event {
+                Event::PendingWatchesSynced { results, .. } => Some(results),
+                _ => None,
+            })
+            .expect("replay event");
+        assert_eq!(synced[0].outcome, PendingWatchOutcome::Retry);
     }
 }

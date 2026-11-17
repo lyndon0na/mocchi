@@ -170,6 +170,26 @@ Item {
                                 }
                             }
                         }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: page.bangumi.pendingWatchCount > 0
+                            spacing: theme.gapMd
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: page.bangumi.pendingWatchCount + " 条观看进度待同步"
+                                color: theme.textSecondary
+                                font.pixelSize: theme.fontMeta
+                                elide: Text.ElideRight
+                            }
+
+                            Button {
+                                text: "立即同步"
+                                enabled: !page.bangumi.busy && page.bangumi.loggedIn
+                                onClicked: page.bangumi.syncPendingWatches()
+                            }
+                        }
                     }
                 }
 

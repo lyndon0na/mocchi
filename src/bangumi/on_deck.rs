@@ -8,11 +8,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::bangumi::model::{CollectionCard, Episode};
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OnDeckItem {
     /// `update`：正在放送且有新集；`continue`：已完结但最近更新过进度、还有没看的集。
     pub kind: String,

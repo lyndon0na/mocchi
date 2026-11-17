@@ -315,18 +315,29 @@ pub struct CalendarSubject {
     pub rating: Rating,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubjectCard {
+    #[serde(default)]
     pub id: i32,
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub name_cn: String,
+    #[serde(default)]
     pub title: String,
+    #[serde(default)]
     pub cover: String,
+    #[serde(default)]
     pub score: f64,
+    #[serde(default)]
     pub rank: i32,
+    #[serde(default)]
     pub date: String,
+    #[serde(default)]
     pub eps: i32,
+    #[serde(default)]
     pub collection_total: i32,
+    #[serde(default)]
     pub summary: String,
 }
 
@@ -375,13 +386,17 @@ impl From<&CalendarSubject> for SubjectCard {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CollectionCard {
     #[serde(flatten)]
     pub subject: SubjectCard,
+    #[serde(default)]
     pub ep_status: i32,
+    #[serde(default)]
     pub collection_type: i32,
+    #[serde(default)]
     pub rate: i32,
+    #[serde(default)]
     pub updated_at: String,
 }
 

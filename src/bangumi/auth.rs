@@ -19,6 +19,8 @@ pub struct AuthError {
     pub oauth_url: Option<String>,
     /// 本地保存的会话已经不可用，需要重新登录；网络或钥匙串暂时失败时为 false。
     pub expired: bool,
+    /// 稍后重试可能成功的错误（网络抖动、限流、服务端 5xx、401 待刷新）。
+    pub retryable: bool,
 }
 
 impl AuthError {
@@ -27,6 +29,7 @@ impl AuthError {
             message: message.into(),
             oauth_url: None,
             expired: false,
+            retryable: false,
         }
     }
 
@@ -35,6 +38,17 @@ impl AuthError {
             message: message.into(),
             oauth_url: None,
             expired: true,
+            retryable: false,
+        }
+    }
+
+    /// 暂时不可用但稍后可能恢复的错误，比如网络没恢复或还没登录。
+    pub fn transient(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            oauth_url: None,
+            expired: false,
+            retryable: true,
         }
     }
 
@@ -43,6 +57,7 @@ impl AuthError {
             message: message.into(),
             oauth_url: Some(url),
             expired: false,
+            retryable: false,
         }
     }
 }
@@ -59,6 +74,7 @@ impl From<ApiError> for AuthError {
     fn from(error: ApiError) -> Self {
         Self {
             expired: error.is_unauthorized(),
+            retryable: error.is_transient() || error.is_unauthorized(),
             message: error.message,
             oauth_url: None,
         }
@@ -480,9 +496,15 @@ mod tests {
     fn only_unauthorized_api_errors_are_marked_expired() {
         let expired: AuthError = ApiError::new(401, "登录已失效").into();
         assert!(expired.expired);
+        assert!(expired.retryable);
 
         let network: AuthError = ApiError::new(0, "网络请求失败").into();
         assert!(!network.expired);
+        assert!(network.retryable);
+
+        let missing: AuthError = ApiError::new(404, "没有找到").into();
+        assert!(!missing.expired);
+        assert!(!missing.retryable);
     }
 
     #[test]

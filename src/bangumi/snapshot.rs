@@ -14,6 +14,7 @@ use crate::bangumi::model::{Episode, EpisodeItem, Page, SubjectDetail, SubjectVi
 
 const SNAPSHOT_KEY: &str = "session-snapshot";
 const ON_DECK_KEY: &str = "on-deck";
+const PENDING_WATCHES_KEY: &str = "pending-episode-watches";
 const SNAPSHOT_TTL: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 /// 已看状态变化频繁，只作短时防闪，进详情仍会重新校验。
 const EPISODE_STATES_TTL: Duration = Duration::from_secs(10 * 60);
@@ -56,6 +57,67 @@ pub struct EpisodeStatesSnapshot {
 pub struct OnDeckSnapshot {
     pub items_json: String,
     pub updated_at: u64,
+}
+
+/// 断网时没有提交成功的已看状态；联网后按账号重放。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingEpisodeWatch {
+    pub username: String,
+    pub subject_id: i32,
+    pub episode_id: i32,
+    pub watched: bool,
+    /// 入队前最后一次看到的状态；用来计算服务端尚未包含的进度增量。
+    #[serde(default)]
+    pub previous: i32,
+    /// 是否是正片；旧队列没有这个字段时按正片处理，避免进度少算。
+    #[serde(default = "pending_is_main")]
+    pub is_main: bool,
+}
+
+fn pending_is_main() -> bool {
+    true
+}
+
+/// 一次观看状态改动相对服务端基线的已看增量。
+pub fn watch_progress_delta(watched: bool, previous: i32) -> i32 {
+    if watched {
+        if previous != 2 {
+            1
+        } else {
+            0
+        }
+    } else if previous == 2 {
+        -1
+    } else {
+        0
+    }
+}
+
+impl PendingEpisodeWatch {
+    /// 服务端卡片尚未包含的已看增量；用入队前看到的状态做基线。
+    pub fn progress_delta(&self) -> i32 {
+        watch_progress_delta(self.watched, self.previous)
+    }
+}
+
+/// 同一个账号的同一条剧集只保留最后一次意图，避免反复点击堆积。
+pub fn upsert_pending_watch(items: &mut Vec<PendingEpisodeWatch>, entry: PendingEpisodeWatch) {
+    let desired = if entry.watched { 2 } else { 0 };
+    if let Some(index) = items.iter().position(|item| {
+        item.username == entry.username
+            && item.subject_id == entry.subject_id
+            && item.episode_id == entry.episode_id
+    }) {
+        // 改回服务端原状态时整条取消，避免多算一次反向进度。
+        if desired == items[index].previous {
+            items.remove(index);
+            return;
+        }
+        items[index].watched = entry.watched;
+        items[index].is_main = entry.is_main;
+    } else {
+        items.push(entry);
+    }
 }
 
 impl Default for SessionSnapshot {
@@ -152,6 +214,18 @@ impl SnapshotStore {
             .map(|cached| cached.data)
     }
 
+    /// 还有待同步改动时，过期快照也要留着，否则离线重进详情页会丢掉乐观状态。
+    pub fn load_episode_states_any_age(
+        &self,
+        username: &str,
+        id: i32,
+    ) -> Option<EpisodeStatesSnapshot> {
+        let key = episode_states_key(username, id);
+        self.cache
+            .load::<EpisodeStatesSnapshot>(&key, Duration::ZERO)
+            .map(|cached| cached.data)
+    }
+
     pub fn save_episode_states(
         &self,
         username: &str,
@@ -212,6 +286,21 @@ impl SnapshotStore {
         )
     }
 
+    /// 待同步队列不设过期时间，即使登录过期或长时间离线也要保留。
+    pub fn load_pending_watches(&self) -> Vec<PendingEpisodeWatch> {
+        self.cache
+            .load::<Vec<PendingEpisodeWatch>>(PENDING_WATCHES_KEY, Duration::ZERO)
+            .map(|cached| cached.data)
+            .unwrap_or_default()
+    }
+
+    pub fn save_pending_watches(&self, items: &[PendingEpisodeWatch]) -> Result<(), String> {
+        if items.is_empty() {
+            return self.cache.remove(PENDING_WATCHES_KEY);
+        }
+        self.cache.store(PENDING_WATCHES_KEY, &items.to_vec())
+    }
+
     pub fn clear_collections(&self) {
         for collection_type in COLLECTION_TYPES {
             let _ = self.cache.remove(&collection_key(collection_type));
@@ -258,6 +347,8 @@ fn now_secs() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use crate::bangumi::model::CollectionCard;
+
     use super::*;
 
     fn view() -> SessionView {
@@ -393,6 +484,88 @@ mod tests {
         assert_eq!(items[0].id, 7);
         assert_eq!(items[0].number, "1");
         assert!(store.load_episodes(43).is_none());
+    }
+
+    #[test]
+    fn pending_watches_roundtrip_and_keep_latest_intent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SnapshotStore::at(Cache::at(dir.path()));
+        let mut items = Vec::new();
+        upsert_pending_watch(
+            &mut items,
+            PendingEpisodeWatch {
+                username: "tester".to_owned(),
+                subject_id: 42,
+                episode_id: 7,
+                watched: true,
+                previous: 0,
+                is_main: true,
+            },
+        );
+        upsert_pending_watch(
+            &mut items,
+            PendingEpisodeWatch {
+                username: "tester".to_owned(),
+                subject_id: 42,
+                episode_id: 8,
+                watched: true,
+                previous: 0,
+                is_main: true,
+            },
+        );
+        upsert_pending_watch(
+            &mut items,
+            PendingEpisodeWatch {
+                username: "tester".to_owned(),
+                subject_id: 42,
+                episode_id: 7,
+                watched: false,
+                previous: 0,
+                is_main: false,
+            },
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].episode_id, 8);
+
+        store.save_pending_watches(&items).expect("save pending");
+        let loaded = store.load_pending_watches();
+        assert_eq!(loaded, items);
+
+        store.save_pending_watches(&[]).expect("clear pending");
+        assert!(store.load_pending_watches().is_empty());
+    }
+
+    #[test]
+    fn pending_watch_delta_uses_entry_baseline() {
+        let entry = |watched, previous| PendingEpisodeWatch {
+            username: "tester".to_owned(),
+            subject_id: 42,
+            episode_id: 7,
+            watched,
+            previous,
+            is_main: true,
+        };
+        // 未收藏/想看 → 已看，服务端已看数要 +1。
+        assert_eq!(entry(true, 0).progress_delta(), 1);
+        assert_eq!(entry(true, 1).progress_delta(), 1);
+        // 服务端本来就是已看，没有增量。
+        assert_eq!(entry(true, 2).progress_delta(), 0);
+        // 已看 → 取消，服务端已看数要 -1。
+        assert_eq!(entry(false, 2).progress_delta(), -1);
+        // 想看 → 取消，已看数不变。
+        assert_eq!(entry(false, 1).progress_delta(), 0);
+        assert_eq!(entry(false, 0).progress_delta(), 0);
+    }
+
+    #[test]
+    fn cached_collection_cards_restore_for_offline_progress() {
+        let items: Vec<CollectionCard> = serde_json::from_str(
+            r#"[{"id":42,"name":"Test","name_cn":"","title":"","cover":"","score":0.0,"rank":0,"date":"","eps":12,"collection_total":0,"summary":"","ep_status":3,"collection_type":3,"rate":0,"updated_at":""}]"#,
+        )
+        .expect("collection cards");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].subject.id, 42);
+        assert_eq!(items[0].ep_status, 3);
     }
 
     #[test]

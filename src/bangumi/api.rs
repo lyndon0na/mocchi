@@ -128,6 +128,24 @@ impl BangumiClient {
         self.client_id.is_some() && self.client_secret.is_some()
     }
 
+    /// 后台补同步用的快速失败客户端：超时更短，避免离线时长时间占住 worker。
+    pub fn for_background_sync(&self) -> Self {
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(8)))
+            .timeout_connect(Some(Duration::from_secs(4)))
+            .http_status_as_error(false)
+            .build();
+        Self {
+            agent: ureq::Agent::new_with_config(config),
+            api_base: self.api_base.clone(),
+            private_base: self.private_base.clone(),
+            oauth_base: self.oauth_base.clone(),
+            client_id: self.client_id.clone(),
+            client_secret: self.client_secret.clone(),
+            user_agent: self.user_agent.clone(),
+        }
+    }
+
     pub fn search_subjects(
         &self,
         keyword: &str,
