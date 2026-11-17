@@ -586,6 +586,25 @@ fn create_mpv(
                 return Err(err);
             }
         }
+        // 直链回退也要扛弱网：mpv 默认不重连，网络稍微一抖就断流。
+        // 用户 embed-mpv.conf 显式写过同名项时尊重用户配置。
+        for (name, value) in [
+            ("network-timeout", "60"),
+            (
+                "stream-lavf-o",
+                "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5",
+            ),
+        ] {
+            if user_conf
+                .as_ref()
+                .is_some_and(|parsed| parsed.options.iter().any(|(key, _)| key == name))
+            {
+                continue;
+            }
+            if let Err(err) = init.set_option(name, value) {
+                eprintln!("[ani-qt] 内嵌播放器弱网选项「{name}」设置失败：{err}");
+            }
+        }
         if let Some(wait) = settings.cache_pause_wait {
             if let Err(err) = init.set_option("cache-pause-wait", wait.to_string().as_str()) {
                 eprintln!("[ani-qt] 内嵌播放器 cache-pause-wait 设置失败：{err}");

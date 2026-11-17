@@ -2604,6 +2604,7 @@ impl qobject::Player {
                         .unwrap_or(false);
                     let play_url = if stream_disabled {
                         eprintln!("[ani-qt] ANI_PIKPAK_STREAM 已关闭本地多连接串流，使用直链");
+                        settings.cache_pause_wait = Some(0.5);
                         direct_url
                     } else {
                         match RangeProxy::start_with_relink(&urls, size, &file_name, prime, relink)
@@ -2626,6 +2627,7 @@ impl qobject::Player {
                                 eprintln!(
                                     "[ani-qt] PikPak 本地多连接代理启动失败，改用直链：{error}"
                                 );
+                                settings.cache_pause_wait = Some(0.5);
                                 direct_url
                             }
                         }
