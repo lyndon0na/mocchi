@@ -9,14 +9,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::bangumi::auth::SessionView;
-use crate::bangumi::cache::Cache;
+use crate::bangumi::cache::{Cache, Cached};
 use crate::bangumi::model::{Episode, EpisodeItem, Page, SubjectDetail, SubjectView};
 
 const SNAPSHOT_KEY: &str = "session-snapshot";
 const ON_DECK_KEY: &str = "on-deck";
 const PENDING_WATCHES_KEY: &str = "pending-episode-watches";
 const SNAPSHOT_TTL: Duration = Duration::from_secs(365 * 24 * 60 * 60);
-/// 已看状态变化频繁，只作短时防闪，进详情仍会重新校验。
+/// 超过这个时长的已看快照只标记为不新鲜，仍然用于首屏展示；
+/// 进详情一定会重新校验，服务不可用时保留旧快照而不是清空。
 const EPISODE_STATES_TTL: Duration = Duration::from_secs(10 * 60);
 const ON_DECK_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const DEFAULT_COLLECTION_TYPE: i32 = 3;
@@ -206,24 +207,26 @@ impl SnapshotStore {
         Some(SubjectView::from(&detail))
     }
 
-    pub fn load_episode_states(&self, username: &str, id: i32) -> Option<EpisodeStatesSnapshot> {
-        let key = episode_states_key(username, id);
-        self.cache
-            .load::<EpisodeStatesSnapshot>(&key, EPISODE_STATES_TTL)
-            .filter(|cached| cached.fresh)
-            .map(|cached| cached.data)
-    }
-
-    /// 还有待同步改动时，过期快照也要留着，否则离线重进详情页会丢掉乐观状态。
-    pub fn load_episode_states_any_age(
+    /// 读取已看快照用于首屏。
+    ///
+    /// 过期也照常返回，只把 `fresh` 置假：Bangumi 服务不可用时宁可先显示
+    /// 上次拉到的已看，也不要清成一整片未看。
+    pub fn load_episode_states(
         &self,
         username: &str,
         id: i32,
-    ) -> Option<EpisodeStatesSnapshot> {
+    ) -> Option<Cached<EpisodeStatesSnapshot>> {
+        self.load_episode_states_with_ttl(username, id, EPISODE_STATES_TTL)
+    }
+
+    fn load_episode_states_with_ttl(
+        &self,
+        username: &str,
+        id: i32,
+        ttl: Duration,
+    ) -> Option<Cached<EpisodeStatesSnapshot>> {
         let key = episode_states_key(username, id);
-        self.cache
-            .load::<EpisodeStatesSnapshot>(&key, Duration::ZERO)
-            .map(|cached| cached.data)
+        self.cache.load::<EpisodeStatesSnapshot>(&key, ttl)
     }
 
     pub fn save_episode_states(
@@ -612,10 +615,18 @@ mod tests {
             .expect("save other");
 
         let loaded = store.load_episode_states("tester", 42).expect("cached");
-        assert!(loaded.collected);
-        assert_eq!(loaded.watched_total, 1);
-        assert_eq!(loaded.states.get(&7), Some(&2));
+        assert!(loaded.fresh);
+        assert!(loaded.data.collected);
+        assert_eq!(loaded.data.watched_total, 1);
+        assert_eq!(loaded.data.states.get(&7), Some(&2));
         assert!(store.load_episode_states("tester", 43).is_none());
+
+        // 过了新鲜期也要能读出来，只是标记为旧快照。
+        let stale = store
+            .load_episode_states_with_ttl("tester", 42, Duration::ZERO)
+            .expect("stale");
+        assert!(!stale.fresh);
+        assert_eq!(stale.data.states.get(&7), Some(&2));
 
         store.clear_episode_states("tester");
         assert!(store.load_episode_states("tester", 42).is_none());

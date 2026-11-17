@@ -251,6 +251,8 @@ pub struct BangumiRust {
     episode_states_json: QString,
     episode_states_ready: bool,
     episode_states_collected: bool,
+    /// 当前已看状态是否来自本地快照（还没跟服务端核对）。
+    episode_states_hydrated: bool,
     episode_watched_total: i32,
     episode_state_pending_id: i32,
     episode_state_previous: i32,
@@ -403,6 +405,7 @@ impl Default for BangumiRust {
             episode_states_json: QString::from("{}"),
             episode_states_ready: false,
             episode_states_collected: false,
+            episode_states_hydrated: false,
             episode_watched_total: 0,
             episode_state_pending_id: 0,
             episode_state_previous: 0,
@@ -472,6 +475,7 @@ impl BangumiRust {
         self.episode_states_json = QString::from("{}");
         self.episode_states_ready = false;
         self.episode_states_collected = false;
+        self.episode_states_hydrated = false;
         self.episode_watched_total = 0;
         self.episode_state_pending_id = 0;
         self.episode_state_previous = 0;
@@ -486,11 +490,13 @@ impl BangumiRust {
     }
 
     fn reload_episode_states(&mut self) {
-        self.clear_episode_states();
         if self.subject_id <= 0 {
+            self.clear_episode_states();
             return;
         }
-        self.hydrate_episode_states();
+        if !self.hydrate_episode_states() {
+            self.clear_episode_states();
+        }
         self.episode_states_generation = self.episode_states_generation.wrapping_add(1);
         let generation = self.episode_states_generation;
         self.enqueue(Command::EpisodeStates {
@@ -499,39 +505,38 @@ impl BangumiRust {
         });
     }
 
-    /// 先用短时快照铺上已看状态，避免瓦片先全亮再跳变。
-    fn hydrate_episode_states(&mut self) {
+    /// 先用本地快照铺上已看状态，避免瓦片先全亮再跳变。
+    ///
+    /// 快照过期也照用：Bangumi 不可用时至少能看到上次拉到的已看，
+    /// 等网络结果回来再整体覆盖。返回是否铺上了快照。
+    fn hydrate_episode_states(&mut self) -> bool {
         let username = self.username.to_string();
-        if username.trim().is_empty() {
-            return;
+        if username.trim().is_empty() || self.subject_id <= 0 {
+            return false;
         }
         let has_pending = self.has_pending_for_subject(self.subject_id);
-        let cached = self
+        let Some(cached) = self
             .snapshot
             .load_episode_states(&username, self.subject_id)
-            .or_else(|| {
-                if has_pending {
-                    self.snapshot
-                        .load_episode_states_any_age(&username, self.subject_id)
-                } else {
-                    None
-                }
-            });
-        if let Some(cached) = cached {
-            self.episode_states = cached
-                .states
-                .into_iter()
-                .filter(|(_, state)| *state != 0)
-                .collect();
-            self.episode_watched_total = cached.watched_total;
-            self.episode_states_collected = cached.collected;
-            self.episode_states_ready = cached.collected;
-        }
+        else {
+            return false;
+        };
+        let cached = cached.data;
+        self.episode_states = cached
+            .states
+            .into_iter()
+            .filter(|(_, state)| *state != 0)
+            .collect();
+        self.episode_watched_total = cached.watched_total;
+        self.episode_states_collected = cached.collected;
+        self.episode_states_ready = cached.collected;
+        self.episode_states_hydrated = true;
         if has_pending {
             self.episode_watched_total =
                 self.overlay_pending_states(self.subject_id, self.episode_watched_total);
         }
         self.episode_states_json = json_object_qstring(&self.episode_states);
+        true
     }
 
     fn persist_episode_states(&self) {
@@ -2049,6 +2054,7 @@ impl qobject::Bangumi {
                     final_event,
                 } => {
                     if generation == rust.episode_states_generation && id == rust.subject_id {
+                        let states_unavailable = states.is_none() && !collected;
                         if !rust.collection_pending && (states.is_some() || collected) {
                             rust.subject_collection_type = collection_type;
                             rust.subject_rate = rate;
@@ -2056,6 +2062,7 @@ impl qobject::Bangumi {
                         }
                         if rust.episode_state_pending_id == 0 {
                             if let Some(states) = states {
+                                rust.episode_states_hydrated = false;
                                 rust.episode_states_collected = collected;
                                 rust.episode_states_ready = collected;
                                 rust.episode_states.clear();
@@ -2079,6 +2086,13 @@ impl qobject::Bangumi {
                                     json_object_qstring(&rust.episode_states);
                                 rust.persist_episode_states();
                             }
+                        }
+                        // 服务端连不上时，快照铺上的已看继续留着，只在状态栏说明来源。
+                        if states_unavailable
+                            && rust.episode_states_hydrated
+                            && rust.error.is_empty()
+                        {
+                            rust.status = QString::from("Bangumi 未连接 · 已看为本机快照");
                         }
                     }
                     if final_event {
