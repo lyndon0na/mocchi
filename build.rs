@@ -5,6 +5,7 @@ const QML_FILES: &[&str] = &[
     "qml/KTheme.qml",
     "qml/KScrollBar.qml",
     "qml/KFlatButton.qml",
+    "qml/KSwitch.qml",
     "qml/PlayerPage.qml",
     "qml/PlayerEpisodePanel.qml",
     "qml/NavIcon.qml",

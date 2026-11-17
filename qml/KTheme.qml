@@ -48,6 +48,17 @@ Item {
     readonly property color hover: Qt.rgba(theme.textPrimary.r,
                                            theme.textPrimary.g,
                                            theme.textPrimary.b, 0.06)
+    /// 开关轨道：关闭态是正文色叠出的灰，悬停时加深一档；打开态直接用系统高亮。
+    readonly property color switchTrack: Qt.rgba(theme.textPrimary.r,
+                                                  theme.textPrimary.g,
+                                                  theme.textPrimary.b,
+                                                  theme.darkMode ? 0.30 : 0.22)
+    readonly property color switchTrackHover: Qt.rgba(theme.textPrimary.r,
+                                                       theme.textPrimary.g,
+                                                       theme.textPrimary.b,
+                                                       theme.darkMode ? 0.40 : 0.32)
+    /// 开关滑块：关闭态取与轨道反差最大的一侧，打开态取高亮上的前景色。
+    readonly property color switchKnob: theme.darkMode ? theme.textPrimary : theme.base
     readonly property color selected: Qt.rgba(theme.accent.r,
                                              theme.accent.g,
                                              theme.accent.b, 0.16)

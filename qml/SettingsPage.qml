@@ -532,18 +532,20 @@ Item {
                             }
                         }
 
-                        CheckBox {
+                        KSwitch {
                             Layout.fillWidth: true
+                            theme: page.theme
                             text: "看到 90% 后自动标记为看过"
                             checked: page.backend ? page.backend.autoMarkWatched : false
-                            onClicked: if (page.backend) page.backend.setAutoMarkWatched(checked)
+                            onToggled: if (page.backend) page.backend.setAutoMarkWatched(checked)
                         }
 
-                        CheckBox {
+                        KSwitch {
                             Layout.fillWidth: true
+                            theme: page.theme
                             text: "播完后自动播放下一集"
                             checked: page.backend ? page.backend.autoPlayNext : false
-                            onClicked: if (page.backend) page.backend.setAutoPlayNext(checked)
+                            onToggled: if (page.backend) page.backend.setAutoPlayNext(checked)
                         }
                     }
                 }
