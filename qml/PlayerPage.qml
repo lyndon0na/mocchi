@@ -32,15 +32,25 @@ Item {
     property bool episodeSearchFailed: false
     property string episodeSearchMessage: ""
     property bool episodePanelOpen: true
+    // 进入全屏前的展开状态，退出全屏时恢复；全屏内默认收起。
+    property bool preFullscreenPanelOpen: true
 
     readonly property int episodePanelWidth: 300
     readonly property bool episodePanelAvailable: backend !== null
         && backend.contextSubjectId > 0
         && episodePage !== null
         && episodePage.subjectId === backend.contextSubjectId
-    // 全屏时强制收起侧栏，退出全屏后再恢复用户之前的展开状态。
     readonly property bool episodePanelShown: episodePanelAvailable
-        && episodePanelOpen && !isFullscreen
+        && episodePanelOpen
+
+    onIsFullscreenChanged: {
+        if (isFullscreen) {
+            preFullscreenPanelOpen = episodePanelOpen
+            episodePanelOpen = false
+        } else {
+            episodePanelOpen = preFullscreenPanelOpen
+        }
+    }
 
     property bool seeking: false
     property bool volumeOpen: false
@@ -879,7 +889,6 @@ Item {
         searchFailed: page.episodeSearchFailed
         searchMessage: page.episodeSearchMessage
 
-        onCloseRequested: page.episodePanelOpen = false
         onEpisodeRequested: function (item) {
             page.episodePlayRequested(item)
             page.showChrome()
@@ -1077,7 +1086,7 @@ Item {
 
             PlayerIconButton {
                 id: episodeButton
-                visible: page.episodePanelAvailable && !page.isFullscreen
+                visible: page.episodePanelAvailable
                 selected: page.episodePanelOpen
                 theme: page.theme
                 iconName: "layout-sidebar"

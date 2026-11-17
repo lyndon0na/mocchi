@@ -17,7 +17,6 @@ Rectangle {
     property bool searchFailed: false
     property string searchMessage: ""
 
-    signal closeRequested()
     signal episodeRequested(var item)
     signal sourceRequested(int index)
     signal nextSourceRequested()
@@ -161,37 +160,9 @@ Rectangle {
     ColumnLayout {
         anchors.fill: parent
         anchors.leftMargin: panel.theme ? panel.theme.gapMd : 12
+        anchors.topMargin: panel.theme ? panel.theme.gapMd : 12
         anchors.bottomMargin: panel.theme ? panel.theme.gapMd : 12
         spacing: panel.theme ? panel.theme.gapMd : 12
-
-        Item {
-            Layout.fillWidth: true
-            Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
-            Layout.preferredHeight: 64
-            implicitHeight: 64
-
-            Label {
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                text: "剧集"
-                color: panel.theme ? panel.theme.textPrimary : "transparent"
-                font.pixelSize: panel.theme ? panel.theme.fontSection : 14
-                font.bold: true
-            }
-
-            PlayerIconButton {
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                theme: panel.theme
-                iconName: "chevron-right"
-                iconSize: 16
-                iconColor: panel.theme ? panel.theme.textPrimary : "transparent"
-                hoverColor: panel.theme ? panel.theme.hover : "transparent"
-                pressedColor: panel.theme ? panel.theme.selected : "transparent"
-                Accessible.name: qsTr("收起剧集面板")
-                onClicked: panel.closeRequested()
-            }
-        }
 
         RowLayout {
             Layout.fillWidth: true
