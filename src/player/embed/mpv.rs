@@ -40,19 +40,29 @@ pub(super) fn run(
         late,
         resume,
     } = extras;
+    let load_args = [url, "replace"];
+    // 续播交给 mpv 的 start 选项，在加载阶段定位，缩短首帧闪回。
+    let resume_seconds = resume
+        .filter(|progress| progress.seconds >= 2)
+        .map(|progress| progress.seconds);
+    let mut resume_fallback = None;
 
-    let (mpv, mut current_target) = match create_mpv(title, &settings) {
-        Ok(mpv) => mpv,
-        Err(err) => {
-            let reason = describe_error(&err);
-            eprintln!("[ani-qt] 内嵌播放器初始化失败：{reason}");
-            notify(StartEvent::Failed(format!(
-                "内嵌播放器初始化失败：{reason}"
-            )));
-            return;
-        }
-    };
-    if let Err(err) = mpv.command("loadfile", &[url, "replace"]) {
+    let (mpv, mut current_target, start_applied) =
+        match create_mpv(title, &settings, resume_seconds) {
+            Ok(created) => created,
+            Err(err) => {
+                let reason = describe_error(&err);
+                eprintln!("[ani-qt] 内嵌播放器初始化失败：{reason}");
+                notify(StartEvent::Failed(format!(
+                    "内嵌播放器初始化失败：{reason}"
+                )));
+                return;
+            }
+        };
+    if !start_applied {
+        resume_fallback = resume_seconds;
+    }
+    if let Err(err) = mpv.command("loadfile", &load_args) {
         eprintln!("[ani-qt] 内嵌播放器加载失败：{}", describe_error(&err));
         notify(StartEvent::Failed(failure_message(
             title,
@@ -198,8 +208,8 @@ pub(super) fn run(
                         &mut selected,
                     )
                 });
-                if let Some(resume) = resume {
-                    let target = format!("{:.3}", resume.seconds as f64);
+                if let Some(seconds) = resume_fallback.take() {
+                    let target = format!("{seconds}.000");
                     if let Err(err) = mpv.command("seek", &[&target, "absolute"]) {
                         eprintln!("[ani-qt] 恢复播放进度失败（只记日志）：{err}");
                     }
@@ -295,7 +305,7 @@ pub(super) fn run(
                     if !crate::session::download::sleep_cancellable(session.cancel(), delay) {
                         break;
                     }
-                    if let Err(err) = mpv.command("loadfile", &[url, "replace"]) {
+                    if let Err(err) = mpv.command("loadfile", &load_args) {
                         failure = Some(failure_message(
                             title,
                             &format!("无法重新加载：{}", describe_error(&err)),
@@ -334,7 +344,7 @@ pub(super) fn run(
                     if !crate::session::download::sleep_cancellable(session.cancel(), delay) {
                         break;
                     }
-                    if let Err(err) = mpv.command("loadfile", &[url, "replace"]) {
+                    if let Err(err) = mpv.command("loadfile", &load_args) {
                         failure = Some(failure_message(
                             title,
                             &format!("无法重新加载：{}", describe_error(&err)),
@@ -510,11 +520,13 @@ fn sanitize_log_line(text: &str) -> String {
 fn create_mpv(
     title: &str,
     settings: &SessionSettings,
-) -> Result<(Mpv, Option<color::ColorTarget>), libmpv2::Error> {
+    start_at: Option<u64>,
+) -> Result<(Mpv, Option<color::ColorTarget>, bool), libmpv2::Error> {
     let user_conf = settings.conf.as_deref().map(conf::Parsed::load);
     let hwdec = std::env::var("ANI_HWDEC").unwrap_or_else(|_| "auto-safe".to_owned());
     // 合成器首选色彩；播放窗口出现在另一个 output 后由 C++ presenter 更新。
     let preferred = color::preferred_target();
+    let mut start_applied = false;
     let mpv = Mpv::with_initializer(|init| {
         // 先应用用户配置，再写内嵌固定项：固定的 vo / gpu / 输入配置永远赢。
         if let Some(parsed) = &user_conf {
@@ -628,6 +640,14 @@ fn create_mpv(
         if !settings.sub_lang.is_empty() {
             init.set_option("slang", settings.sub_lang.as_str())?;
         }
+        // 续播在加载阶段定位；容器头仍会从 0 读取。
+        if let Some(seconds) = start_at {
+            // mpv 的 start 选项只接受字符串格式，传 double 会报 OPTION_NOT_FOUND。
+            match init.set_option("start", seconds.to_string().as_str()) {
+                Ok(()) => start_applied = true,
+                Err(err) => eprintln!("[ani-qt] 设置续播起点失败，改用加载后 seek：{err}"),
+            }
+        }
         Ok(())
     })?;
     if let Some(parsed) = &user_conf {
@@ -670,7 +690,7 @@ fn create_mpv(
     {
         mpv.observe_property(name, format, index as u64 + 1)?;
     }
-    Ok((mpv, preferred))
+    Ok((mpv, preferred, start_applied))
 }
 
 /// 播放中切换 Anime4K：mpv 会重建滤镜链，不需要重新加载文件。
