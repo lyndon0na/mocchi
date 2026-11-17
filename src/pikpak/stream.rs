@@ -41,6 +41,11 @@ const WORKER_WAKE: Duration = Duration::from_millis(250);
 /// 小于这个长度的 Range 视为探测请求（例如 mpv 读文件尾的 cues），
 /// 只按需取它覆盖的块，不移动主播放的预取窗口。
 const PRIMARY_RANGE_MIN: usize = 1024 * 1024;
+/// 播放中换链的最短间隔：多个 worker 同时失败时只打一次 PikPak 接口。
+const RELINK_INTERVAL: Duration = Duration::from_secs(10);
+
+/// 播放中刷新直链的回调；返回新的候选地址，失败返回 `None`。
+type RelinkFn = Arc<dyn Fn() -> Option<Vec<String>> + Send + Sync>;
 
 /// 一个播放会话的本地串流服务。
 pub struct RangeProxy {
@@ -55,8 +60,8 @@ pub struct RangeProxy {
 }
 
 struct Shared {
-    /// 同对象、仅 Host 不同的候选地址；第一个是主地址。
-    upstreams: Vec<String>,
+    /// 播放中刷新直链；只在所有节点冷却后调用。
+    relink: Option<RelinkFn>,
     /// `false` = 续播，等播放器先发 Range 再预取，避免白拉 0 附近。
     prime: bool,
     token: String,
@@ -69,6 +74,12 @@ struct Shared {
 }
 
 struct State {
+    /// 同对象、仅 Host 不同的候选地址；第一个是主地址。换链时整体替换。
+    upstreams: Vec<String>,
+    /// 每次换链加一；旧地址的在途结果不能再去改新节点的冷却状态。
+    url_epoch: u64,
+    /// 上一次换链的时间，用于节流。
+    last_relink: Option<Instant>,
     playhead: u64,
     /// 每次新的主播放请求加一；旧 reader 不能把播放头拖回旧位置。
     epoch: u64,
@@ -119,6 +130,20 @@ impl RangeProxy {
         file_name: &str,
         prime: bool,
     ) -> Result<Self, String> {
+        Self::start_with_relink(upstreams, size, file_name, prime, None)
+    }
+
+    /// 同 [`RangeProxy::start`]，但允许播放中换链。
+    ///
+    /// `relink` 在「所有候选节点都冷却」后被调用一次；返回新地址就原地替换，
+    /// 已下载的分块和播放器连接都保留。
+    pub fn start_with_relink(
+        upstreams: &[String],
+        size: u64,
+        file_name: &str,
+        prime: bool,
+        relink: Option<RelinkFn>,
+    ) -> Result<Self, String> {
         let mut seen = HashSet::new();
         let upstreams: Vec<String> = upstreams
             .iter()
@@ -168,12 +193,15 @@ impl RangeProxy {
         let block_count = size.div_ceil(BLOCK_SIZE);
         let host_count = upstreams.len();
         let shared = Arc::new(Shared {
-            upstreams,
+            relink,
             prime,
             token: token.clone(),
             size,
             file,
             state: Mutex::new(State {
+                upstreams,
+                url_epoch: 0,
+                last_relink: None,
                 playhead: 0,
                 epoch: 0,
                 started: false,
@@ -541,15 +569,16 @@ fn fetch_block(shared: &Shared, block: u64) -> Result<(), String> {
     let end = end_exclusive - 1;
     let expected = (end_exclusive - start) as usize;
     let mut last_error = String::new();
+    let mut relinked = false;
     for attempt in 0..FETCH_RETRIES {
         if shared.shutdown.load(Ordering::Acquire) {
             return Err("PikPak 本地串流已停止".to_owned());
         }
-        let (host, url) = {
+        let (host, url, url_epoch) = {
             let mut state = lock(shared);
             let host = pick_host(&mut state, Instant::now(), None);
             state.block_host[block as usize] = Some(host);
-            (host, shared.upstreams[host].clone())
+            (host, state.upstreams[host].clone(), state.url_epoch)
         };
         match fetch_range(&shared.agent, &url, start, end, expected) {
             Ok(bytes) => {
@@ -558,13 +587,16 @@ fn fetch_block(shared: &Shared, block: u64) -> Result<(), String> {
                     .write_all_at(&bytes, start)
                     .map_err(|error| format!("写入 PikPak 临时文件失败：{error}"))?;
                 let mut state = lock(shared);
-                if let Some(until) = state.host_avoid_until.get_mut(host) {
-                    *until = None;
-                }
                 state.probe_done = true;
-                if state.preferred_host.is_none() {
-                    state.preferred_host = Some(host);
-                    eprintln!("[ani-qt] PikPak 锁定节点 {}", host_label(&url));
+                // 换链之后旧地址的成功结果仍然有效，但不能再按旧索引改新节点状态。
+                if state.url_epoch == url_epoch {
+                    if let Some(until) = state.host_avoid_until.get_mut(host) {
+                        *until = None;
+                    }
+                    if state.preferred_host.is_none() {
+                        state.preferred_host = Some(host);
+                        eprintln!("[ani-qt] PikPak 锁定节点 {}", host_label(&url));
+                    }
                 }
                 return Ok(());
             }
@@ -574,21 +606,30 @@ fn fetch_block(shared: &Shared, block: u64) -> Result<(), String> {
                     host_label(&url),
                     HOST_COOLDOWN.as_secs()
                 );
-                {
+                let already_ready = {
                     let mut state = lock(shared);
-                    if let Some(until) = state.host_avoid_until.get_mut(host) {
-                        *until = Some(Instant::now() + HOST_COOLDOWN);
+                    if state.url_epoch == url_epoch {
+                        if let Some(until) = state.host_avoid_until.get_mut(host) {
+                            *until = Some(Instant::now() + HOST_COOLDOWN);
+                        }
+                        if state.preferred_host == Some(host) {
+                            state.preferred_host = None;
+                        }
                     }
-                    if state.preferred_host == Some(host) {
-                        state.preferred_host = None;
-                    }
-                    if state.blocks[block as usize] == 2 {
-                        // 对冲/其他 worker 已经补齐这个块，不必再重试。
-                        return Ok(());
-                    }
+                    state.blocks[block as usize] == 2
+                };
+                if already_ready {
+                    // 对冲/其他 worker 已经补齐这个块，不必再重试。
+                    return Ok(());
                 }
                 last_error = error;
                 if attempt + 1 < FETCH_RETRIES {
+                    // 所有候选节点都冷却过一轮后先换一次直链；换到了就立刻
+                    // 用新节点重取同一块，不额外等待冷却。
+                    if !relinked && try_relink(shared) {
+                        relinked = true;
+                        continue;
+                    }
                     thread::sleep(Duration::from_millis(200 * (attempt as u64 + 1)));
                 }
             }
@@ -598,6 +639,61 @@ fn fetch_block(shared: &Shared, block: u64) -> Result<(), String> {
         "PikPak 分块读取失败（{} 字节 @ {start}）：{last_error}",
         expected
     ))
+}
+
+/// 所有候选节点都冷却后刷新一次直链；返回是否换到了新地址。
+///
+/// 节流检查与「是否全冷却」都在同一把锁里完成，只有一个 worker 会真正发
+/// 请求，其余 worker 继续退避重试现有节点。
+fn try_relink(shared: &Shared) -> bool {
+    let Some(relink) = shared.relink.as_ref() else {
+        return false;
+    };
+    let now = Instant::now();
+    {
+        let mut state = lock(shared);
+        let all_cooling = !state.upstreams.is_empty()
+            && state
+                .host_avoid_until
+                .iter()
+                .all(|until| until.is_some_and(|until| until > now));
+        if !all_cooling {
+            return false;
+        }
+        if state
+            .last_relink
+            .is_some_and(|at| now.saturating_duration_since(at) < RELINK_INTERVAL)
+        {
+            return false;
+        }
+        state.last_relink = Some(now);
+    }
+    let Some(urls) = relink() else {
+        eprintln!("[ani-qt] PikPak 刷新直链没有拿到新地址，继续重试现有节点");
+        return false;
+    };
+    let mut unique = Vec::with_capacity(urls.len());
+    let mut seen = HashSet::new();
+    for url in urls {
+        let url = url.trim().to_owned();
+        if !url.is_empty() && seen.insert(url.clone()) {
+            unique.push(url);
+        }
+    }
+    if unique.is_empty() {
+        eprintln!("[ani-qt] PikPak 刷新直链返回的地址都是空的");
+        return false;
+    }
+    let mut state = lock(shared);
+    let count = unique.len();
+    state.upstreams = unique;
+    state.host_avoid_until = vec![None; count];
+    state.block_host = vec![None; state.blocks.len()];
+    state.preferred_host = None;
+    state.next_host = 0;
+    state.url_epoch = state.url_epoch.wrapping_add(1);
+    eprintln!("[ani-qt] PikPak 已换新直链：{count} 个候选节点，继续预取");
+    true
 }
 
 /// 首块同时向两个节点要，谁先给字节用谁；只对起播块做一次。
@@ -616,7 +712,7 @@ fn hedge_first_block(shared: Arc<Shared>) {
                     .0;
                 continue;
             }
-            if state.hedge_started || shared.upstreams.len() < 2 {
+            if state.hedge_started || state.upstreams.len() < 2 {
                 return;
             }
             let block = if state.started {
@@ -640,17 +736,17 @@ fn hedge_first_block(shared: Arc<Shared>) {
         }
     };
 
-    let host = {
+    let (host, url, url_epoch) = {
         let mut state = lock(&shared);
         if state.blocks[block as usize] == 2 {
             return;
         }
-        pick_host(&mut state, Instant::now(), exclude)
+        let host = pick_host(&mut state, Instant::now(), exclude);
+        (host, state.upstreams[host].clone(), state.url_epoch)
     };
     let start = block * BLOCK_SIZE;
     let end_exclusive = (start + BLOCK_SIZE).min(shared.size);
     let expected = (end_exclusive - start) as usize;
-    let url = shared.upstreams[host].clone();
     let began = Instant::now();
     match fetch_range(&shared.agent, &url, start, end_exclusive - 1, expected) {
         Ok(bytes) => {
@@ -662,8 +758,10 @@ fn hedge_first_block(shared: Arc<Shared>) {
             if hit {
                 state.blocks[block as usize] = 2;
                 state.probe_done = true;
-                if state.preferred_host.is_none() {
-                    state.preferred_host = Some(host);
+                if state.url_epoch == url_epoch {
+                    if state.preferred_host.is_none() {
+                        state.preferred_host = Some(host);
+                    }
                 }
                 if !state.startup_done && startup_window_ready(&state) {
                     state.startup_done = true;
@@ -682,11 +780,13 @@ fn hedge_first_block(shared: Arc<Shared>) {
         Err(error) => {
             eprintln!("[ani-qt] PikPak 首块对冲失败 {}：{error}", host_label(&url));
             let mut state = lock(&shared);
-            if let Some(until) = state.host_avoid_until.get_mut(host) {
-                *until = Some(Instant::now() + HOST_COOLDOWN);
-            }
-            if state.preferred_host == Some(host) {
-                state.preferred_host = None;
+            if state.url_epoch == url_epoch {
+                if let Some(until) = state.host_avoid_until.get_mut(host) {
+                    *until = Some(Instant::now() + HOST_COOLDOWN);
+                }
+                if state.preferred_host == Some(host) {
+                    state.preferred_host = None;
+                }
             }
         }
     }
@@ -1107,6 +1207,9 @@ mod tests {
     fn test_state(playhead: u64, blocks: Vec<u8>) -> State {
         let len = blocks.len();
         State {
+            upstreams: vec!["http://127.0.0.1:1/episode.mkv".to_owned()],
+            url_epoch: 0,
+            last_relink: None,
             playhead,
             epoch: 0,
             started: true,
@@ -1254,7 +1357,7 @@ mod tests {
         file.set_len(1024).expect("len");
         file.write_all_at(b"hello", 0).expect("write");
         let shared = Arc::new(Shared {
-            upstreams: Vec::new(),
+            relink: None,
             prime: true,
             token: String::new(),
             size: 1024,
@@ -1339,6 +1442,142 @@ mod tests {
             data.len() as u64,
             "episode.mkv",
             true,
+        )
+        .expect("proxy");
+        let agent = ureq::Agent::new_with_defaults();
+
+        let body = agent
+            .get(proxy.url())
+            .header("Range", "bytes=0-1023")
+            .call()
+            .expect("range request")
+            .body_mut()
+            .read_to_vec()
+            .expect("range body");
+        assert_eq!(body, data[..1024]);
+
+        proxy.stop();
+        bad.stop();
+        good.stop();
+    }
+
+    fn test_shared(state: State, relink: Option<RelinkFn>) -> Arc<Shared> {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let size = state.blocks.len() as u64 * BLOCK_SIZE;
+        let path = std::env::temp_dir().join(format!(
+            "ani-qt-stream-{}-{}.part",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .expect("create");
+        file.set_len(size).expect("len");
+        let _ = std::fs::remove_file(&path);
+        Arc::new(Shared {
+            relink,
+            prime: true,
+            token: String::new(),
+            size,
+            file,
+            state: Mutex::new(state),
+            cond: Condvar::new(),
+            shutdown: AtomicBool::new(false),
+            agent: ureq::Agent::new_with_defaults(),
+        })
+    }
+
+    #[test]
+    fn relink_waits_until_every_node_fails() {
+        let now = Instant::now();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let relink: RelinkFn = Arc::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+            Some(vec!["https://new.invalid/a.mkv".to_owned()])
+        });
+        let mut state = test_state(0, vec![0; 4]);
+        state.upstreams = vec![
+            "https://old-1.invalid/a.mkv".to_owned(),
+            "https://old-2.invalid/a.mkv".to_owned(),
+        ];
+        state.host_avoid_until = vec![Some(now + HOST_COOLDOWN), None];
+        let shared = test_shared(state, Some(relink));
+
+        assert!(!try_relink(&shared));
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn relink_replaces_every_node_once_all_are_cooling() {
+        let now = Instant::now();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let relink: RelinkFn = Arc::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+            Some(vec![
+                "https://new-1.invalid/a.mkv".to_owned(),
+                "https://new-2.invalid/a.mkv".to_owned(),
+            ])
+        });
+        let mut state = test_state(0, vec![0; 4]);
+        state.upstreams = vec![
+            "https://old-1.invalid/a.mkv".to_owned(),
+            "https://old-2.invalid/a.mkv".to_owned(),
+        ];
+        state.host_avoid_until = vec![Some(now + HOST_COOLDOWN); 2];
+        let shared = test_shared(state, Some(relink));
+
+        assert!(try_relink(&shared));
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        let state = lock(&shared);
+        assert_eq!(state.upstreams.len(), 2);
+        assert!(state.upstreams[0].contains("new-1"));
+        assert_eq!(state.url_epoch, 1);
+        assert!(state.host_avoid_until.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn a_second_relink_waits_for_the_interval() {
+        let now = Instant::now();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let relink: RelinkFn = Arc::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+            Some(vec!["https://new.invalid/a.mkv".to_owned()])
+        });
+        let mut state = test_state(0, vec![0; 4]);
+        state.upstreams = vec!["https://old.invalid/a.mkv".to_owned()];
+        state.host_avoid_until = vec![Some(now + HOST_COOLDOWN)];
+        state.last_relink = Some(now);
+        let shared = test_shared(state, Some(relink));
+
+        assert!(!try_relink(&shared));
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn proxy_switches_to_fresh_links_mid_stream() {
+        let data = (0..BLOCK_SIZE * 2 + 123)
+            .map(|index| (index % 251) as u8)
+            .collect::<Vec<_>>();
+        let mut bad = Upstream::start_failing();
+        let mut good = Upstream::start(data.clone());
+        let fresh = good.url.clone();
+        let mut proxy = RangeProxy::start_with_relink(
+            &[bad.url.clone()],
+            data.len() as u64,
+            "episode.mkv",
+            true,
+            Some(Arc::new(move || Some(vec![fresh.clone()]))),
         )
         .expect("proxy");
         let agent = ureq::Agent::new_with_defaults();

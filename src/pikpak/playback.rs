@@ -438,6 +438,16 @@ impl ResolveFailure {
     }
 }
 
+impl std::fmt::Display for ResolveFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unavailable(reason) => formatter.write_str(reason),
+            Self::Failed { message, .. } => formatter.write_str(message),
+            Self::Cancelled => formatter.write_str("播放取链已取消"),
+        }
+    }
+}
+
 /// 完整执行一次 PikPak 取链。
 ///
 /// `stage` 用于把当前步骤回投到界面；`cancelled` 在每个网络请求之间检查，
@@ -534,6 +544,42 @@ pub fn resolve(
         resolved.size,
     );
     Ok(resolved)
+}
+
+/// 只刷新直链：复用已记录的临时文件 id 查一次详情，不重走磁力解析 / 秒传。
+///
+/// 播放中的 CDN 节点失效、签名过期都走这里；没有可复用的临时文件时返回
+/// [`ResolveFailure::Unavailable`]，由调用方决定是否回退完整取链或让播放器报错。
+pub fn refresh_links(
+    client: &PikPakClient,
+    cache: &mut MagnetCache,
+    magnet: &str,
+    episode: Option<u32>,
+) -> Result<Vec<String>, ResolveFailure> {
+    let Some(cached) = cache.resolved_file(magnet, episode) else {
+        return Err(ResolveFailure::Unavailable(
+            "没有可复用的临时文件，无法只刷新直链".to_owned(),
+        ));
+    };
+    let detail = match client.file_detail(&cached.file_id) {
+        Ok(detail) => detail,
+        Err(error) => {
+            if file_no_longer_exists(&error) {
+                cache.forget_resolved(magnet, episode);
+                client.forget_folder("", TEMP_FOLDER);
+            }
+            return Err(ResolveFailure::from_error(error));
+        }
+    };
+    let resolved = resolved_from_detail(detail, cached.file_name, cached.size)?;
+    cache.remember_resolved(
+        magnet,
+        episode,
+        &cached.file_id,
+        &resolved.file_name,
+        resolved.size,
+    );
+    Ok(resolved.candidates)
 }
 
 fn resolved_from_detail(
@@ -1119,6 +1165,54 @@ mod tests {
         assert_eq!(files.calls(), 1);
         assert_eq!(save.calls(), 1);
         assert_eq!(detail.calls(), 2);
+    }
+
+    #[test]
+    fn refreshing_links_only_asks_for_the_cached_file_detail() {
+        let server = MockServer::start();
+        captcha_mock(&server);
+        let detail = server.mock(|when, then| {
+            when.method(GET).path("/drive/v1/files/file-1");
+            then.status(200).json_body(json!({
+                "id": "file-1",
+                "name": "Show - 01.mkv",
+                "medias": [{
+                    "media_name": "1080P",
+                    "is_visible": true,
+                    "link": { "url": "https://media.invalid/fresh" }
+                }]
+            }));
+        });
+
+        let client = mock_client(&server);
+        let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+        let path = temp_store_path("refresh");
+        let mut cache = MagnetCache::at(path.clone());
+        cache.bind_account("user-1");
+        cache.remember_resolved(magnet, Some(1), "file-1", "Show - 01.mkv", 100);
+
+        let urls = refresh_links(&client, &mut cache, magnet, Some(1)).expect("刷新直链");
+        let _ = fs::remove_file(&path);
+
+        assert_eq!(urls[0], "https://media.invalid/fresh");
+        assert_eq!(detail.calls(), 1);
+    }
+
+    #[test]
+    fn refreshing_links_without_a_cached_file_stays_offline() {
+        let path = temp_store_path("refresh-miss");
+        let mut cache = MagnetCache::at(path.clone());
+        cache.bind_account("user-1");
+
+        let failure = {
+            let server = MockServer::start();
+            let client = mock_client(&server);
+            refresh_links(&client, &mut cache, "magnet:?xt=urn:btih:abc", Some(1))
+                .expect_err("没有缓存 id 不该联网")
+        };
+        let _ = fs::remove_file(&path);
+
+        assert!(matches!(failure, ResolveFailure::Unavailable(_)));
     }
 
     #[test]

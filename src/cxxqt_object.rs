@@ -2573,6 +2573,27 @@ impl qobject::Player {
                     rust.pikpak_proxy.take();
                     rust.cache_ranges_json = QString::from("[]");
                     let direct_url = urls.first().cloned().unwrap_or_default();
+                    // 播放中所有 CDN 节点都失败时，代理会回调这里刷新直链；
+                    // 只换地址，不重启 mpv，也不丢已下载的分块。
+                    let relink = rust
+                        .current
+                        .as_ref()
+                        .filter(|context| is_magnet(&context.meta.source))
+                        .map(|context| {
+                            let magnet = context.meta.source.clone();
+                            let episode = episode_number(context.meta.episode);
+                            let relink: Arc<dyn Fn() -> Option<Vec<String>> + Send + Sync> =
+                                Arc::new(move || {
+                                    worker::service()
+                                        .relink(&magnet, episode, Duration::from_secs(20))
+                                        .map_err(|error| {
+                                            eprintln!("[ani-qt] PikPak 刷新直链失败：{error}");
+                                            error
+                                        })
+                                        .ok()
+                                });
+                            relink
+                        });
                     let stream_disabled = std::env::var("ANI_PIKPAK_STREAM")
                         .map(|value| {
                             matches!(
@@ -2585,7 +2606,8 @@ impl qobject::Player {
                         eprintln!("[ani-qt] ANI_PIKPAK_STREAM 已关闭本地多连接串流，使用直链");
                         direct_url
                     } else {
-                        match RangeProxy::start(&urls, size, &file_name, prime) {
+                        match RangeProxy::start_with_relink(&urls, size, &file_name, prime, relink)
+                        {
                             Ok(proxy) => {
                                 let local = proxy.url().to_owned();
                                 eprintln!(

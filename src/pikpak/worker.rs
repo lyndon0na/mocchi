@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
+use std::time::Duration;
 
 use ani_pikpak::Config;
 
@@ -82,6 +83,13 @@ pub enum Command {
         magnet: String,
         episode: Option<u32>,
     },
+    /// 播放中刷新直链：结果只回给调用方，不投递 `PlaybackEvent`，
+    /// 避免被当成新一次 `Ready` 而重启播放器。
+    RelinkPlayback {
+        magnet: String,
+        episode: Option<u32>,
+        reply: mpsc::SyncSender<Result<Vec<String>, String>>,
+    },
     Shutdown,
 }
 
@@ -98,6 +106,7 @@ impl Command {
             Self::RetryCaptcha { .. } => "验证后重试",
             Self::ProbePlayback { .. } => "探测资源",
             Self::ResolvePlayback { .. } => "播放取链",
+            Self::RelinkPlayback { .. } => "刷新播放直链",
             Self::Shutdown => "关闭服务",
         }
     }
@@ -133,6 +142,26 @@ impl Service {
     /// 用户停止 / 换片时作废仍在进行的取链。
     pub fn cancel_playback(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// 同步刷新一次播放直链（播放中节点失效时由本地代理调用）。
+    pub fn relink(
+        &self,
+        magnet: &str,
+        episode: Option<u32>,
+        timeout: Duration,
+    ) -> Result<Vec<String>, String> {
+        let (reply, receiver) = mpsc::sync_channel(1);
+        self.sender
+            .send(Command::RelinkPlayback {
+                magnet: magnet.to_owned(),
+                episode,
+                reply,
+            })
+            .map_err(|_| "PikPak 后台已停止".to_owned())?;
+        receiver
+            .recv_timeout(timeout)
+            .map_err(|_| "刷新播放直链超时".to_owned())?
     }
 }
 
@@ -213,6 +242,11 @@ fn run(
                 magnet,
                 episode,
             } => worker.resolve_playback(generation, magnet, episode),
+            Command::RelinkPlayback {
+                magnet,
+                episode,
+                reply,
+            } => worker.relink_playback(magnet, episode, reply),
             Command::Shutdown => break,
         }
     }
@@ -596,6 +630,61 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// 播放中刷新直链：复用缓存的临时文件 id，只查一次文件详情。
+    ///
+    /// 这里不投递 `Fallback`：播放已经开始，切 BT 的位置对不上；刷新失败就让
+    /// 本地代理继续用现有节点重试，真的取不到再由播放器报错。
+    fn relink_playback(
+        &mut self,
+        magnet: String,
+        episode: Option<u32>,
+        reply: mpsc::SyncSender<Result<Vec<String>, String>>,
+    ) {
+        self.ensure_session_for_playback();
+        let mut allow_recover = true;
+        let result = loop {
+            let Some(client) = self.sessions.client() else {
+                break Err("PikPak 未登录，无法刷新播放直链".to_owned());
+            };
+            match playback::refresh_links(client, &mut self.magnet_cache, &magnet, episode) {
+                Ok(urls) => break Ok(urls),
+                Err(ResolveFailure::Failed { message, auth }) if auth && allow_recover => {
+                    allow_recover = false;
+                    eprintln!("[ani-qt] PikPak 刷新直链：登录已过期，尝试自动重登");
+                    match self.sessions.recover(&self.config) {
+                        Ok(view) => {
+                            self.emit_view(
+                                Some(view),
+                                Some(String::from("PikPak 登录已过期，已自动重新登录")),
+                            );
+                            continue;
+                        }
+                        Err(error) => {
+                            let _ = self.sessions.expire();
+                            self.emit_error(error);
+                            break Err(message);
+                        }
+                    }
+                }
+                Err(ResolveFailure::Failed { message, auth }) => {
+                    if auth {
+                        let _ = self.sessions.expire();
+                        self.emit_expired("PikPak 登录已过期，请重新登录");
+                    }
+                    break Err(message);
+                }
+                Err(ResolveFailure::Unavailable(reason)) => break Err(reason),
+                Err(ResolveFailure::Cancelled) => break Err("刷新直链已取消".to_owned()),
+            }
+        };
+        self.sync_tokens();
+        match &result {
+            Ok(urls) => eprintln!("[ani-qt] PikPak 刷新直链成功：{} 个候选节点", urls.len()),
+            Err(error) => eprintln!("[ani-qt] PikPak 刷新直链失败：{error}"),
+        }
+        let _ = reply.send(result);
     }
 
     fn sync_tokens(&mut self) {
