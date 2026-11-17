@@ -8,8 +8,8 @@ use crate::bangumi::api::{ApiError, BangumiClient};
 use crate::bangumi::auth::{AuthError, SessionManager, SessionView};
 use crate::bangumi::cache::Cache;
 use crate::bangumi::model::{
-    CalendarDay, CollectionCard, Episode, EpisodeItem, Page, SubjectCard, SubjectDetail,
-    SubjectSummary, SubjectView, UserCollection,
+    CalendarDay, CollectionCard, CommentItem, Episode, EpisodeItem, Page, SubjectCard,
+    SubjectDetail, SubjectSummary, SubjectView, UserCollection,
 };
 use crate::bangumi::on_deck::{build_on_deck, OnDeckItem};
 use crate::bangumi::snapshot::{CollectionSnapshot, SnapshotStore};
@@ -27,6 +27,8 @@ const EPISODE_LIMIT: i32 = 100;
 const SUBJECT_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const ON_DECK_COLLECTION_LIMIT: i32 = 50;
 const EPISODE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// 吐槽更新不快，半小时内复用；进详情或切集时不重复拉整页。
+const COMMENT_TTL: Duration = Duration::from_secs(30 * 60);
 const ON_DECK_EPISODE_TTL: Duration = Duration::from_secs(60 * 60);
 const CALENDAR_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 const API_RETRY_ATTEMPTS: u32 = 3;
@@ -89,6 +91,10 @@ pub enum Command {
     Episodes {
         id: i32,
         offset: i32,
+        generation: u64,
+    },
+    EpisodeComments {
+        episode_id: i32,
         generation: u64,
     },
     OnDeck {
@@ -170,6 +176,14 @@ pub enum Event {
         offset: i32,
         data: Option<Vec<EpisodeItem>>,
         total: i32,
+        cached: bool,
+        error: Option<String>,
+        final_event: bool,
+    },
+    EpisodeComments {
+        generation: u64,
+        episode_id: i32,
+        data: Option<Vec<CommentItem>>,
         cached: bool,
         error: Option<String>,
         final_event: bool,
@@ -783,6 +797,59 @@ impl Worker {
         }
     }
 
+    /// 章节吐槽：先出 30 分钟内的缓存，再补一次网络刷新。
+    fn episode_comments(&mut self, episode_id: i32, generation: u64) {
+        if episode_id <= 0 {
+            self.emit(Event::EpisodeComments {
+                generation,
+                episode_id,
+                data: Some(Vec::new()),
+                cached: false,
+                error: None,
+                final_event: true,
+            });
+            return;
+        }
+
+        let key = format!("episode-comments-{episode_id}");
+        if let Some(cached) = self.cache.load::<Vec<CommentItem>>(&key, COMMENT_TTL) {
+            self.emit(Event::EpisodeComments {
+                generation,
+                episode_id,
+                data: Some(cached.data),
+                cached: true,
+                error: None,
+                final_event: cached.fresh,
+            });
+            if cached.fresh {
+                return;
+            }
+        }
+
+        match retry_api(|| self.api.episode_comments(episode_id)) {
+            Ok(list) => {
+                let items = list.iter().map(CommentItem::from).collect::<Vec<_>>();
+                let _ = self.cache.store(&key, &items);
+                self.emit(Event::EpisodeComments {
+                    generation,
+                    episode_id,
+                    data: Some(items),
+                    cached: false,
+                    error: None,
+                    final_event: true,
+                });
+            }
+            Err(error) => self.emit(Event::EpisodeComments {
+                generation,
+                episode_id,
+                data: None,
+                cached: false,
+                error: Some(error.message),
+                final_event: true,
+            }),
+        }
+    }
+
     fn episode_states(&mut self, id: i32, generation: u64) {
         let Some(username) = self.sessions.view().map(|view| view.username) else {
             self.emit(Event::EpisodeStates {
@@ -1038,6 +1105,10 @@ fn run(receiver: Receiver<Command>, events: Arc<Mutex<Vec<Event>>>) {
                 offset,
                 generation,
             } => worker.episodes(id, offset, generation),
+            Command::EpisodeComments {
+                episode_id,
+                generation,
+            } => worker.episode_comments(episode_id, generation),
             Command::OnDeck { generation } => worker.on_deck(generation),
             Command::EpisodeStates { id, generation } => worker.episode_states(id, generation),
             Command::SetEpisodeWatched {

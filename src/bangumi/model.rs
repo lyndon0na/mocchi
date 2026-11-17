@@ -435,6 +435,128 @@ impl From<&Episode> for EpisodeItem {
     }
 }
 
+/// 章节吐槽箱（新站私有接口）。只读：回复平铺在 `replies` 里。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EpisodeComment {
+    #[serde(default)]
+    pub id: i32,
+    #[serde(default, rename = "relatedID")]
+    pub related_id: i32,
+    #[serde(default, rename = "createdAt")]
+    pub created_at: i64,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub replies: Vec<EpisodeComment>,
+    #[serde(default)]
+    pub user: CommentUser,
+    #[serde(default)]
+    pub reactions: Vec<CommentReaction>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CommentUser {
+    #[serde(default)]
+    pub id: i32,
+    #[serde(default)]
+    pub nickname: String,
+    #[serde(default)]
+    pub avatar: CommentAvatar,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CommentAvatar {
+    #[serde(default)]
+    pub medium: String,
+    #[serde(default)]
+    pub small: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CommentReaction {
+    #[serde(default)]
+    pub value: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommentReplyItem {
+    pub id: i32,
+    pub nickname: String,
+    pub avatar: String,
+    pub date: String,
+    pub content: String,
+    pub likes: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommentItem {
+    pub id: i32,
+    pub nickname: String,
+    pub avatar: String,
+    pub date: String,
+    pub content: String,
+    pub likes: i32,
+    pub replies: Vec<CommentReplyItem>,
+}
+
+impl From<&EpisodeComment> for CommentItem {
+    fn from(comment: &EpisodeComment) -> Self {
+        Self {
+            id: comment.id,
+            nickname: if comment.user.nickname.trim().is_empty() {
+                "匿名".to_owned()
+            } else {
+                comment.user.nickname.clone()
+            },
+            avatar: comment.user.avatar.small.clone(),
+            date: local_date_from_unix(comment.created_at),
+            content: comment.content.trim().to_owned(),
+            likes: comment
+                .reactions
+                .iter()
+                .map(|reaction| reaction.value)
+                .sum(),
+            replies: comment
+                .replies
+                .iter()
+                .filter(|reply| !reply.content.trim().is_empty())
+                .map(|reply| CommentReplyItem {
+                    id: reply.id,
+                    nickname: if reply.user.nickname.trim().is_empty() {
+                        "匿名".to_owned()
+                    } else {
+                        reply.user.nickname.clone()
+                    },
+                    avatar: reply.user.avatar.small.clone(),
+                    date: local_date_from_unix(reply.created_at),
+                    content: reply.content.trim().to_owned(),
+                    likes: reply.reactions.iter().map(|reaction| reaction.value).sum(),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// 吐槽时间只显示日期，够用且不会因为时区把“昨天”算错。
+fn local_date_from_unix(seconds: i64) -> String {
+    if seconds <= 0 {
+        return String::new();
+    }
+    let stamp = seconds as libc::time_t;
+    let mut value = std::mem::MaybeUninit::<libc::tm>::uninit();
+    let result = unsafe { libc::localtime_r(&stamp, value.as_mut_ptr()) };
+    if result.is_null() {
+        return String::new();
+    }
+    let value = unsafe { value.assume_init() };
+    format!(
+        "{:04}-{:02}-{:02}",
+        value.tm_year + 1900,
+        value.tm_mon + 1,
+        value.tm_mday
+    )
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SubjectView {
     pub id: i32,

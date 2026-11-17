@@ -75,6 +75,7 @@ pub mod qobject {
         #[qproperty(i32, context_subject_id, cxx_name = "contextSubjectId", READ, NOTIFY = changed)]
         #[qproperty(f64, context_episode, cxx_name = "contextEpisode", READ, NOTIFY = changed)]
         #[qproperty(i32, context_episode_type, cxx_name = "contextEpisodeType", READ, NOTIFY = changed)]
+        #[qproperty(i32, context_episode_id, cxx_name = "contextEpisodeId", READ, NOTIFY = changed)]
         #[qproperty(QString, context_episode_label, cxx_name = "contextEpisodeLabel", READ, NOTIFY = changed)]
         #[qproperty(QString, continue_json, cxx_name = "continueJson", READ, NOTIFY = changed)]
         #[qproperty(bool, can_try_next_source, cxx_name = "canTryNextSource", READ, NOTIFY = changed)]
@@ -355,6 +356,7 @@ pub struct PlayerRust {
     context_subject_id: i32,
     context_episode: f64,
     context_episode_type: i32,
+    context_episode_id: i32,
     context_episode_label: QString,
     continue_json: QString,
     can_try_next_source: bool,
@@ -427,6 +429,7 @@ impl Default for PlayerRust {
             context_subject_id: 0,
             context_episode: 0.0,
             context_episode_type: 0,
+            context_episode_id: 0,
             context_episode_label: QString::default(),
             continue_json,
             can_try_next_source: false,
@@ -877,6 +880,7 @@ impl qobject::Player {
         let subject_id = context.meta.subject_id;
         let episode = context.meta.episode;
         let episode_type = context.meta.episode_type;
+        let episode_id = context.meta.episode_id;
         let episode_label = context.meta.episode_label.clone();
         let history_key = context.key();
 
@@ -925,6 +929,7 @@ impl qobject::Player {
             rust.context_subject_id = subject_id;
             rust.context_episode = episode;
             rust.context_episode_type = episode_type;
+            rust.context_episode_id = episode_id;
             rust.context_episode_label = QString::from(episode_label.as_str());
             rust.playing = false;
             rust.paused = false;
@@ -1152,6 +1157,7 @@ impl qobject::Player {
         let display_title = base.meta.title.clone();
         let context_episode = base.meta.episode;
         let context_episode_type = base.meta.episode_type;
+        let context_episode_id = base.meta.episode_id;
         let context_episode_label = base.meta.episode_label.clone();
 
         {
@@ -1201,6 +1207,7 @@ impl qobject::Player {
             rust.context_subject_id = subject_id;
             rust.context_episode = context_episode;
             rust.context_episode_type = context_episode_type;
+            rust.context_episode_id = context_episode_id;
             rust.context_episode_label = QString::from(context_episode_label.as_str());
             rust.playing = false;
             rust.paused = false;
@@ -1471,6 +1478,7 @@ impl qobject::Player {
         let subject_id = context.meta.subject_id;
         let episode = context.meta.episode;
         let episode_type = context.meta.episode_type;
+        let episode_id = context.meta.episode_id;
         let episode_label = context.meta.episode_label.clone();
         let generation = worker::service().begin_playback();
         {
@@ -1500,6 +1508,7 @@ impl qobject::Player {
             rust.context_subject_id = subject_id;
             rust.context_episode = episode;
             rust.context_episode_type = episode_type;
+            rust.context_episode_id = episode_id;
             rust.context_episode_label = QString::from(episode_label.as_str());
             rust.playing = false;
             rust.paused = false;
@@ -1579,6 +1588,7 @@ impl qobject::Player {
         let subject_id = context.meta.subject_id;
         let episode = context.meta.episode;
         let episode_type = context.meta.episode_type;
+        let episode_id = context.meta.episode_id;
         let episode_label = context.meta.episode_label.clone();
         let episode_hint = episode_number(context.meta.episode);
         {
@@ -1608,6 +1618,7 @@ impl qobject::Player {
             rust.context_subject_id = subject_id;
             rust.context_episode = episode;
             rust.context_episode_type = episode_type;
+            rust.context_episode_id = episode_id;
             rust.context_episode_label = QString::from(episode_label.as_str());
             rust.playing = false;
             rust.paused = false;

@@ -12,10 +12,12 @@ Rectangle {
     property var theme
     property var backend
     property var episodePage
+    property var bangumi: null
     property var sources: []
     property bool searchBusy: false
     property bool searchFailed: false
     property string searchMessage: ""
+    property bool commentsMode: false
 
     signal episodeRequested(var item)
     signal sourceRequested(int index)
@@ -123,6 +125,53 @@ Rectangle {
         else if (watchedStates[currentEpisode.id] === 2)
             parts.push("已看")
         return parts.join(" · ")
+    }
+
+    readonly property int commentEpisodeId: backend ? backend.contextEpisodeId : 0
+
+    readonly property var comments: {
+        if (!bangumi || commentEpisodeId <= 0
+                || bangumi.episodeCommentsEpisodeId !== commentEpisodeId)
+            return []
+        try {
+            var parsed = JSON.parse(bangumi.episodeCommentsJson)
+            return Array.isArray(parsed) ? parsed.slice().reverse() : []
+        } catch (error) {
+            return []
+        }
+    }
+
+    readonly property bool commentsLoading: !!bangumi
+        && bangumi.episodeCommentsEpisodeId === commentEpisodeId
+        && bangumi.episodeCommentsLoading
+
+    readonly property string commentsError: bangumi
+        && bangumi.episodeCommentsEpisodeId === commentEpisodeId
+        ? bangumi.episodeCommentsError : ""
+
+    function ensureComments(force) {
+        if (!panel.bangumi || panel.commentEpisodeId <= 0)
+            return
+        if (!force
+                && panel.bangumi.episodeCommentsEpisodeId === panel.commentEpisodeId
+                && (panel.commentsLoading || panel.comments.length > 0))
+            return
+        panel.bangumi.loadEpisodeComments(panel.commentEpisodeId)
+    }
+
+    onCommentsModeChanged: {
+        if (commentsMode)
+            ensureComments(false)
+    }
+
+    onCommentEpisodeIdChanged: {
+        if (commentsMode)
+            ensureComments(false)
+    }
+
+    onVisibleChanged: {
+        if (visible && commentsMode)
+            ensureComments(false)
     }
 
     function episodeNumber(item) {
@@ -274,9 +323,303 @@ Rectangle {
             }
         }
 
+        Rectangle {
+            id: modeBar
+            Layout.fillWidth: true
+            Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
+            implicitHeight: 30
+            radius: panel.theme ? panel.theme.radiusControl : 5
+            color: panel.theme ? panel.theme.base : "transparent"
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.margins: 3
+                spacing: 3
+
+                Repeater {
+                    model: [
+                        { "label": "选集", "mode": false },
+                        {
+                            "label": panel.comments.length > 0
+                                ? "评论 " + panel.comments.length : "评论",
+                            "mode": true
+                        }
+                    ]
+
+                    delegate: Rectangle {
+                        id: modeTab
+
+                        required property var modelData
+
+                        readonly property bool active: panel.commentsMode === modelData.mode
+
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        radius: panel.theme ? panel.theme.radiusControl - 1 : 4
+                        color: active
+                            ? (panel.theme ? panel.theme.selected : "transparent")
+                            : "transparent"
+
+                        HoverHandler { cursorShape: Qt.PointingHandCursor }
+
+                        TapHandler {
+                            onTapped: panel.commentsMode = modeTab.modelData.mode
+                        }
+
+                        Label {
+                            anchors.centerIn: parent
+                            text: modeTab.modelData.label
+                            color: panel.theme
+                                ? (modeTab.active ? panel.theme.textPrimary : panel.theme.textMuted)
+                                : "transparent"
+                            font.pixelSize: panel.theme ? panel.theme.fontMeta : 12
+                            font.bold: modeTab.active
+                        }
+                    }
+                }
+            }
+        }
+
         RowLayout {
             Layout.fillWidth: true
             Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
+            visible: panel.commentsMode
+            spacing: panel.theme ? panel.theme.gapSm : 8
+
+            Label {
+                text: "本集吐槽"
+                color: panel.theme ? panel.theme.textPrimary : "transparent"
+                font.pixelSize: panel.theme ? panel.theme.fontMeta : 12
+                font.bold: true
+            }
+
+            Label {
+                text: panel.comments.length > 0 ? panel.comments.length + " 条" : ""
+                color: panel.theme ? panel.theme.textMuted : "transparent"
+                font.pixelSize: panel.theme ? panel.theme.fontCaption : 11
+            }
+
+            Item { Layout.fillWidth: true }
+
+            BusyIndicator {
+                Layout.preferredWidth: 18
+                Layout.preferredHeight: 18
+                running: panel.commentsLoading && panel.comments.length > 0
+                visible: running
+            }
+
+            PlayerIconButton {
+                theme: panel.theme
+                iconName: "refresh"
+                iconSize: 16
+                iconColor: panel.theme ? panel.theme.textPrimary : "transparent"
+                hoverColor: panel.theme ? panel.theme.hover : "transparent"
+                pressedColor: panel.theme ? panel.theme.selected : "transparent"
+                enabled: panel.commentEpisodeId > 0 && !panel.commentsLoading
+                Accessible.name: qsTr("刷新吐槽")
+                onClicked: panel.ensureComments(true)
+            }
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: panel.commentsMode && panel.comments.length === 0
+            spacing: panel.theme ? panel.theme.gapSm : 8
+
+            Item { Layout.fillHeight: true }
+
+            BusyIndicator {
+                Layout.alignment: Qt.AlignHCenter
+                Layout.preferredWidth: 24
+                Layout.preferredHeight: 24
+                running: panel.commentsLoading
+                visible: running
+            }
+
+            Label {
+                Layout.fillWidth: true
+                Layout.leftMargin: panel.theme ? panel.theme.gapSm : 8
+                Layout.rightMargin: panel.theme ? panel.theme.gapSm : 8
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                text: {
+                    if (panel.commentEpisodeId <= 0)
+                        return "当前播放没有关联剧集"
+                    if (panel.commentsLoading)
+                        return "正在读取吐槽…"
+                    if (panel.commentsError.length > 0)
+                        return panel.commentsError
+                    return "还没有人吐槽"
+                }
+                color: panel.commentsError.length > 0 && !panel.commentsLoading && panel.theme
+                    ? panel.theme.danger
+                    : (panel.theme ? panel.theme.textMuted : "transparent")
+                font.pixelSize: panel.theme ? panel.theme.fontCaption : 11
+            }
+
+            KFlatButton {
+                Layout.alignment: Qt.AlignHCenter
+                theme: panel.theme
+                text: "重试"
+                visible: panel.commentsError.length > 0 && !panel.commentsLoading
+                font.pixelSize: panel.theme ? panel.theme.fontCaption : 11
+                onClicked: panel.ensureComments(true)
+            }
+
+            Item { Layout.fillHeight: true }
+        }
+
+        ListView {
+            id: commentList
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: panel.commentsMode && panel.comments.length > 0
+            clip: true
+            spacing: 8
+            model: panel.comments
+            boundsBehavior: Flickable.StopAtBounds
+
+            ScrollBar.vertical: KScrollBar { theme: panel.theme }
+
+            delegate: Item {
+                id: commentRow
+
+                required property var modelData
+
+                readonly property var replies: modelData.replies || []
+
+                width: ListView.view.width
+                implicitHeight: commentColumn.implicitHeight
+
+                ColumnLayout {
+                    id: commentColumn
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.rightMargin: panel.theme ? panel.theme.gapMd : 12
+                    spacing: 4
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: panel.theme ? panel.theme.gapSm : 8
+
+                        Rectangle {
+                            Layout.preferredWidth: 24
+                            Layout.preferredHeight: 24
+                            radius: 12
+                            color: panel.theme ? panel.theme.base : "transparent"
+                            clip: true
+
+                            Image {
+                                id: commentAvatar
+                                anchors.fill: parent
+                                source: commentRow.modelData.avatar || ""
+                                asynchronous: true
+                                cache: true
+                                fillMode: Image.PreserveAspectCrop
+                                visible: status === Image.Ready
+                            }
+
+                            Label {
+                                anchors.centerIn: parent
+                                visible: !commentAvatar.visible
+                                text: (commentRow.modelData.nickname || "?").charAt(0)
+                                color: panel.theme ? panel.theme.textMuted : "transparent"
+                                font.pixelSize: panel.theme ? panel.theme.fontCaption : 11
+                            }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: commentRow.modelData.nickname || ""
+                            color: panel.theme ? panel.theme.textPrimary : "transparent"
+                            font.pixelSize: panel.theme ? panel.theme.fontMeta : 12
+                            font.bold: true
+                            elide: Text.ElideRight
+                        }
+
+                        Label {
+                            text: commentRow.modelData.date || ""
+                            color: panel.theme ? panel.theme.textMuted : "transparent"
+                            font.pixelSize: panel.theme ? panel.theme.fontCaption : 11
+                        }
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 32
+                        text: commentRow.modelData.content || ""
+                        color: panel.theme ? panel.theme.textPrimary : "transparent"
+                        font.pixelSize: panel.theme ? panel.theme.fontMeta : 12
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                    }
+
+                    Label {
+                        Layout.leftMargin: 32
+                        visible: (commentRow.modelData.likes || 0) > 0
+                        text: "♥ " + (commentRow.modelData.likes || 0)
+                        color: panel.theme ? panel.theme.textMuted : "transparent"
+                        font.pixelSize: panel.theme ? panel.theme.fontCaption : 11
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 32
+                        visible: commentRow.replies.length > 0
+                        implicitHeight: replyColumn.implicitHeight
+                            + (panel.theme ? panel.theme.gapSm * 2 : 16)
+                        radius: panel.theme ? panel.theme.radiusControl : 5
+                        color: panel.theme ? panel.theme.base : "transparent"
+
+                        ColumnLayout {
+                            id: replyColumn
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: panel.theme ? panel.theme.gapSm : 8
+                            spacing: 4
+
+                            Repeater {
+                                model: commentRow.replies
+
+                                delegate: Label {
+                                    required property var modelData
+
+                                    Layout.fillWidth: true
+                                    text: (modelData.nickname || "匿名") + "：" + (modelData.content || "")
+                                    color: panel.theme ? panel.theme.textSecondary : "transparent"
+                                    font.pixelSize: panel.theme ? panel.theme.fontCaption : 11
+                                    wrapMode: Text.Wrap
+                                    textFormat: Text.PlainText
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Label {
+            Layout.fillWidth: true
+            Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
+            visible: panel.commentsMode && panel.commentEpisodeId > 0
+            text: "在 bgm.tv 查看本集吐槽"
+            horizontalAlignment: Text.AlignHCenter
+            color: panel.theme ? panel.theme.accent : "transparent"
+            font.pixelSize: panel.theme ? panel.theme.fontCaption : 11
+
+            HoverHandler { cursorShape: Qt.PointingHandCursor }
+
+            TapHandler {
+                onTapped: Qt.openUrlExternally("https://bgm.tv/ep/" + panel.commentEpisodeId)
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
+            visible: !panel.commentsMode
             spacing: panel.theme ? panel.theme.gapSm : 8
 
             Label {
@@ -307,6 +650,7 @@ Rectangle {
             id: episodeList
             Layout.fillWidth: true
             Layout.fillHeight: true
+            visible: !panel.commentsMode
             clip: true
             spacing: 2
             model: panel.mainEpisodes
@@ -410,6 +754,7 @@ Rectangle {
         Rectangle {
             Layout.fillWidth: true
             Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
+            visible: !panel.commentsMode
             implicitHeight: 1
             color: panel.theme ? panel.theme.hairline : "transparent"
         }
@@ -417,6 +762,7 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
+            visible: !panel.commentsMode
             spacing: panel.theme ? panel.theme.gapSm : 8
 
             Label {
@@ -451,7 +797,7 @@ Rectangle {
         Label {
             Layout.fillWidth: true
             Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
-            visible: panel.sources.length === 0 || panel.searchBusy
+            visible: !panel.commentsMode && (panel.sources.length === 0 || panel.searchBusy)
             text: panel.searchBusy
                 ? "正在搜索本集片源…"
                 : (panel.backend && panel.backend.resolving
@@ -466,7 +812,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: panel.sources.length === 0 || panel.searchBusy
                 ? 0 : Math.min(132, panel.sources.length * 40)
-            visible: panel.sources.length > 0 && !panel.searchBusy
+            visible: !panel.commentsMode && panel.sources.length > 0 && !panel.searchBusy
             clip: true
             spacing: 2
             model: panel.sources

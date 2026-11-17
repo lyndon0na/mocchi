@@ -5,11 +5,12 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::bangumi::model::{
-    CalendarDay, Episode, Page, SubjectDetail, SubjectSummary, User, UserCollection,
-    UserEpisodeCollection,
+    CalendarDay, Episode, EpisodeComment, Page, SubjectDetail, SubjectSummary, User,
+    UserCollection, UserEpisodeCollection,
 };
 
 const DEFAULT_API_BASE: &str = "https://api.bgm.tv";
+const DEFAULT_PRIVATE_API_BASE: &str = "https://next.bgm.tv";
 const DEFAULT_OAUTH_BASE: &str = "https://bgm.tv";
 
 #[derive(Debug, Clone)]
@@ -78,6 +79,7 @@ struct SearchFilter {
 pub struct BangumiClient {
     agent: ureq::Agent,
     api_base: String,
+    private_base: String,
     pub oauth_base: String,
     client_id: Option<String>,
     client_secret: Option<String>,
@@ -100,6 +102,10 @@ impl BangumiClient {
             .unwrap_or_else(|_| DEFAULT_OAUTH_BASE.to_owned())
             .trim_end_matches('/')
             .to_owned();
+        let private_base = std::env::var("ANI_BANGUMI_PRIVATE_API")
+            .unwrap_or_else(|_| DEFAULT_PRIVATE_API_BASE.to_owned())
+            .trim_end_matches('/')
+            .to_owned();
         let client_id = non_empty_env("ANI_BANGUMI_CLIENT_ID");
         let client_secret = non_empty_env("ANI_BANGUMI_CLIENT_SECRET");
         let user_agent = std::env::var("ANI_BANGUMI_UA")
@@ -110,6 +116,7 @@ impl BangumiClient {
         Self {
             agent: ureq::Agent::new_with_config(config),
             api_base,
+            private_base,
             oauth_base,
             client_id,
             client_secret,
@@ -192,6 +199,12 @@ impl BangumiClient {
             self.api_base, subject_id, limit, offset
         );
         decode(self.request(self.agent.get(&url), token).call())
+    }
+
+    /// 章节吐槽箱。走新站私有接口，免登录，一次返回全部吐槽和回复。
+    pub fn episode_comments(&self, episode_id: i32) -> Result<Vec<EpisodeComment>, ApiError> {
+        let url = format!("{}/p1/episodes/{episode_id}/comments", self.private_base);
+        decode(self.request(self.agent.get(&url), None).call())
     }
 
     pub fn collections(
@@ -418,6 +431,7 @@ impl BangumiClient {
         Self {
             agent: ureq::Agent::new_with_config(config),
             api_base: base.clone(),
+            private_base: base.clone(),
             oauth_base: base,
             client_id: Some("client".to_owned()),
             client_secret: Some("secret".to_owned()),
@@ -565,11 +579,55 @@ mod tests {
         BangumiClient {
             agent: ureq::Agent::new_with_config(config),
             api_base: server.base_url(),
+            private_base: server.base_url(),
             oauth_base: server.base_url(),
             client_id: Some("client".to_owned()),
             client_secret: Some("secret".to_owned()),
             user_agent: "ani-qt-test".to_owned(),
         }
+    }
+
+    #[test]
+    fn episode_comments_decode_private_api_payload() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/p1/episodes/1128641/comments")
+                .header("user-agent", "ani-qt-test");
+            then.status(200).json_body(serde_json::json!([{
+                "id": 1171862,
+                "mainID": 1128641,
+                "creatorID": 695549,
+                "relatedID": 0,
+                "createdAt": 1664904592,
+                "content": "第一集整体观感不错",
+                "state": 0,
+                "user": {
+                    "id": 695549,
+                    "nickname": "Earendil_C",
+                    "avatar": {
+                        "small": "https://example.invalid/avatar.jpg",
+                        "medium": "https://example.invalid/avatar_m.jpg"
+                    }
+                },
+                "reactions": [{"value": 54, "users": []}],
+                "replies": [{
+                    "id": 1174526,
+                    "relatedID": 1171862,
+                    "createdAt": 1665242912,
+                    "content": "太可爱了",
+                    "user": {"nickname": "甲"},
+                    "reactions": []
+                }]
+            }]));
+        });
+
+        let comments = client(&server).episode_comments(1128641).expect("comments");
+        mock.assert();
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0].user.nickname, "Earendil_C");
+        assert_eq!(comments[0].reactions[0].value, 54);
+        assert_eq!(comments[0].replies[0].content, "太可爱了");
     }
 
     #[test]

@@ -32,6 +32,8 @@ crate（M3）、BT 按需串流（M4）、设置页 / PikPak 账号会话（M5-1
 - 自动选源先探测前两条 PikPak 缓存，再只启动一条候选；
   快速失败最多自动换一条，慢失败留给手动换源
 - 搜不到或搜索失败时播放页可直接重试，或打开片源面板手动选择
+- 播放器右侧面板可在「选集 / 评论」间切换：按当前 Bangumi 集号读取本集吐槽
+  （含回复与点赞数），支持刷新与跳到 bgm.tv 网页；发评论仍需在网页完成
 - 详情页铺满整窗（隐藏侧栏），「封面横幅 + 剧集网格」：每格右上角可勾选「已看」，
   状态回写 Bangumi；失败会回滚；播放到 90% 会按设置自动标记
 - 详情页右键任意一集可批量标记「本集及之前」，补看多集不用逐个点
@@ -105,6 +107,8 @@ cargo test -p ani-source
 - `ANI_SHADER_CACHE_DIR`：覆盖内置 Anime4K 着色器的落盘目录（默认
   `$XDG_CACHE_HOME/ani-qt/shaders/anime4k-v4.0.1`）
 - `ANI_BANGUMI_API`：覆盖 Bangumi API 地址（测试时指向本地 mock）
+- `ANI_BANGUMI_PRIVATE_API`：覆盖新站私有 API 地址（默认 `https://next.bgm.tv`，
+  章节吐槽走 `/p1/episodes/{id}/comments`）
 - `ANI_BANGUMI_OAUTH`：覆盖 OAuth 地址（测试时指向本地 mock）
 - `ANI_BANGUMI_UA`：覆盖请求 User-Agent
 - `ANI_BANGUMI_DISABLE_AUTH=1`：跳过 keyring 会话恢复，用于 offscreen / 截图检查

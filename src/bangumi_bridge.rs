@@ -61,6 +61,10 @@ pub mod qobject {
         #[qproperty(i32, episodes_offset, cxx_name = "episodesOffset", READ, NOTIFY = changed)]
         #[qproperty(bool, episodes_has_more, cxx_name = "episodesHasMore", READ, NOTIFY = changed)]
         #[qproperty(bool, episodes_loading, cxx_name = "episodesLoading", READ, NOTIFY = changed)]
+        #[qproperty(QString, episode_comments_json, cxx_name = "episodeCommentsJson", READ, NOTIFY = changed)]
+        #[qproperty(i32, episode_comments_episode_id, cxx_name = "episodeCommentsEpisodeId", READ, NOTIFY = changed)]
+        #[qproperty(bool, episode_comments_loading, cxx_name = "episodeCommentsLoading", READ, NOTIFY = changed)]
+        #[qproperty(QString, episode_comments_error, cxx_name = "episodeCommentsError", READ, NOTIFY = changed)]
         #[qproperty(QString, on_deck_json, cxx_name = "onDeckJson", READ, NOTIFY = changed)]
         #[qproperty(bool, on_deck_loading, cxx_name = "onDeckLoading", READ, NOTIFY = changed)]
         #[qproperty(f64, on_deck_updated_at, cxx_name = "onDeckUpdatedAt", READ, NOTIFY = changed)]
@@ -125,6 +129,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "loadEpisodes"]
         fn load_episodes(self: Pin<&mut Self>, id: i32, offset: i32);
+
+        #[qinvokable]
+        #[cxx_name = "loadEpisodeComments"]
+        fn load_episode_comments(self: Pin<&mut Self>, episode_id: i32);
 
         #[qinvokable]
         #[cxx_name = "refreshOnDeck"]
@@ -221,6 +229,10 @@ pub struct BangumiRust {
     episodes_has_more: bool,
     episodes_loading: bool,
     episodes_subject_id: i32,
+    episode_comments_json: QString,
+    episode_comments_episode_id: i32,
+    episode_comments_loading: bool,
+    episode_comments_error: QString,
     on_deck_json: QString,
     on_deck_loading: bool,
     on_deck_updated_at: f64,
@@ -247,6 +259,7 @@ pub struct BangumiRust {
     collections_generation: u64,
     subject_generation: u64,
     episodes_generation: u64,
+    episode_comments_generation: u64,
     on_deck_generation: u64,
     episode_states_generation: u64,
     search_items: Vec<SubjectCard>,
@@ -354,6 +367,10 @@ impl Default for BangumiRust {
             episodes_has_more: false,
             episodes_loading: false,
             episodes_subject_id: 0,
+            episode_comments_json: QString::from("[]"),
+            episode_comments_episode_id: 0,
+            episode_comments_loading: false,
+            episode_comments_error: QString::default(),
             on_deck_json: QString::from(on_deck_json.as_str()),
             on_deck_loading: false,
             on_deck_updated_at,
@@ -380,6 +397,7 @@ impl Default for BangumiRust {
             collections_generation: 0,
             subject_generation: 0,
             episodes_generation: 0,
+            episode_comments_generation: 0,
             on_deck_generation: 0,
             episode_states_generation: 0,
             search_items: Vec::new(),
@@ -863,6 +881,28 @@ impl qobject::Bangumi {
             generation,
         });
         drop(rust);
+        self.as_mut().notify();
+    }
+
+    pub fn load_episode_comments(mut self: Pin<&mut Self>, episode_id: i32) {
+        let episode_id = episode_id.max(0);
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.episode_comments_generation = rust.episode_comments_generation.wrapping_add(1);
+            let generation = rust.episode_comments_generation;
+            if rust.episode_comments_episode_id != episode_id {
+                rust.episode_comments_episode_id = episode_id;
+                rust.episode_comments_json = QString::from("[]");
+            }
+            rust.episode_comments_error = QString::default();
+            rust.episode_comments_loading = episode_id > 0;
+            if episode_id > 0 {
+                rust.enqueue(Command::EpisodeComments {
+                    episode_id,
+                    generation,
+                });
+            }
+        }
         self.as_mut().notify();
     }
 
@@ -1485,6 +1525,30 @@ impl qobject::Bangumi {
                         if final_event {
                             rust.episodes_loading = false;
                         }
+                    }
+                    if final_event {
+                        rust.finish_one();
+                    }
+                }
+                Event::EpisodeComments {
+                    generation,
+                    episode_id,
+                    data,
+                    cached,
+                    error,
+                    final_event,
+                } => {
+                    if generation == rust.episode_comments_generation
+                        && episode_id == rust.episode_comments_episode_id
+                    {
+                        if let Some(items) = data {
+                            rust.episode_comments_json = json_qstring(&items);
+                        }
+                        rust.episode_comments_error = error.map(QString::from).unwrap_or_default();
+                        if final_event {
+                            rust.episode_comments_loading = false;
+                        }
+                        let _ = cached;
                     }
                     if final_event {
                         rust.finish_one();

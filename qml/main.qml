@@ -225,6 +225,7 @@ ApplicationWindow {
         backend: backend
         theme: theme
         episodePage: subjectPage
+        bangumi: bangumi
         episodeSearchBusy: subjectPage.episodeSearchBusy
         episodeSearchFailed: subjectPage.episodeSearchFailed
         episodeSearchMessage: subjectPage.episodeSearchMessage

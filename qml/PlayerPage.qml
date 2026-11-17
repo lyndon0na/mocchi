@@ -13,6 +13,7 @@ Item {
     property var backend
     property var theme
     property var episodePage: null
+    property var bangumi: null
     property bool active: false
     property bool isFullscreen: false
     signal back()
@@ -884,6 +885,7 @@ Item {
         theme: page.theme
         backend: page.backend
         episodePage: page.episodePage
+        bangumi: page.bangumi
         sources: page.sources
         searchBusy: page.episodeSearchBusy
         searchFailed: page.episodeSearchFailed
