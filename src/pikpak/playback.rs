@@ -168,8 +168,10 @@ impl MagnetCache {
             .insert(magnet.to_owned(), (Instant::now(), listing));
     }
 
-    fn file_id(&mut self, magnet: &str, file: &MagnetFile) -> Option<String> {
-        let key = file_key(magnet, file);
+    fn file_id(&mut self, file: &MagnetFile) -> Option<String> {
+        let Some(key) = file_key(file) else {
+            return None;
+        };
         let now = now_secs();
         let cached = self
             .files
@@ -182,8 +184,10 @@ impl MagnetCache {
         cached
     }
 
-    fn remember_file(&mut self, magnet: &str, file: &MagnetFile, id: &str) {
-        let key = file_key(magnet, file);
+    fn remember_file(&mut self, file: &MagnetFile, id: &str) {
+        let Some(key) = file_key(file) else {
+            return;
+        };
         if self.files.len() >= FILE_CACHE_LIMIT && !self.files.contains_key(&key) {
             if let Some(oldest) = self
                 .files
@@ -204,8 +208,11 @@ impl MagnetCache {
         self.persist();
     }
 
-    fn forget_file(&mut self, magnet: &str, file: &MagnetFile) {
-        if self.files.remove(&file_key(magnet, file)).is_some() {
+    fn forget_file(&mut self, file: &MagnetFile) {
+        let Some(key) = file_key(file) else {
+            return;
+        };
+        if self.files.remove(&key).is_some() {
             self.persist();
         }
     }
@@ -498,16 +505,8 @@ pub fn resolve(
     let file = select_video(&listing, request.episode).map_err(ResolveFailure::Unavailable)?;
 
     let file_name = sanitize_drive_name(&file.name, "未命名文件");
-    let from_cache = cache.file_id(&request.magnet, file).is_some();
-    let mut file_id = ensure_file_id(
-        client,
-        cache,
-        &request.magnet,
-        &folder_id,
-        file,
-        &mut stage,
-        &mut cancelled,
-    )?;
+    let from_cache = cache.file_id(file).is_some();
+    let mut file_id = ensure_file_id(client, cache, &folder_id, file, &mut stage, &mut cancelled)?;
 
     stage("正在获取播放直链…");
     check_cancelled(&mut cancelled)?;
@@ -515,20 +514,12 @@ pub fn resolve(
         Ok(detail) => detail,
         Err(error) if from_cache && file_no_longer_exists(&error) => {
             // 临时目录或文件可能被别的客户端清掉了；丢掉旧缓存，再走一次秒传。
-            cache.forget_file(&request.magnet, file);
+            cache.forget_file(file);
             client.forget_folder("", TEMP_FOLDER);
             let folder_id = client
                 .ensure_folder("", TEMP_FOLDER)
                 .map_err(ResolveFailure::from_error)?;
-            file_id = ensure_file_id(
-                client,
-                cache,
-                &request.magnet,
-                &folder_id,
-                file,
-                &mut stage,
-                &mut cancelled,
-            )?;
+            file_id = ensure_file_id(client, cache, &folder_id, file, &mut stage, &mut cancelled)?;
             client
                 .file_detail(&file_id)
                 .map_err(ResolveFailure::from_error)?
@@ -610,16 +601,28 @@ fn resolved_from_detail(
 fn ensure_file_id(
     client: &PikPakClient,
     cache: &mut MagnetCache,
-    magnet: &str,
     folder_id: &str,
     file: &MagnetFile,
     stage: &mut impl FnMut(&str),
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<String, ResolveFailure> {
-    if let Some(id) = cache.file_id(magnet, file) {
+    if let Some(id) = cache.file_id(file) {
         stage("复用上次的临时文件…");
         return Ok(id);
     }
+
+    let name = sanitize_drive_name(&file.name, "未命名文件");
+    stage("正在检查临时目录…");
+    check_cancelled(cancelled)?;
+    if let Some(id) = client
+        .find_file_id(folder_id, &name)
+        .map_err(ResolveFailure::from_error)?
+    {
+        stage("云端已有这个文件，直接取链…");
+        cache.remember_file(file, &id);
+        return Ok(id);
+    }
+
     if !file.available() {
         return Err(ResolveFailure::Unavailable(
             "PikPak 还没有缓存这个文件".to_owned(),
@@ -627,10 +630,9 @@ fn ensure_file_id(
     }
     stage("正在秒传…");
     check_cancelled(cancelled)?;
-    let name = sanitize_drive_name(&file.name, "未命名文件");
     match client.instant_save_file(folder_id, file) {
         Ok(InstantSave::Saved { file_id: Some(id) }) => {
-            cache.remember_file(magnet, file, &id);
+            cache.remember_file(file, &id);
             Ok(id)
         }
         Ok(InstantSave::Saved { file_id: None }) => {
@@ -640,7 +642,7 @@ fn ensure_file_id(
                 .ok_or_else(|| {
                     ResolveFailure::Unavailable("PikPak 秒传成功，但没有返回文件 id".to_owned())
                 })?;
-            cache.remember_file(magnet, file, &id);
+            cache.remember_file(file, &id);
             Ok(id)
         }
         Ok(InstantSave::Unavailable) => Err(ResolveFailure::Unavailable(
@@ -656,7 +658,7 @@ fn ensure_file_id(
                         "PikPak 临时目录里已有同名文件，但拿不到它的 id".to_owned(),
                     )
                 })?;
-            cache.remember_file(magnet, file, &id);
+            cache.remember_file(file, &id);
             Ok(id)
         }
         Err(error) => Err(ResolveFailure::from_error(error)),
@@ -667,16 +669,12 @@ fn file_no_longer_exists(error: &Error) -> bool {
     matches!(error, Error::InvalidInput(_) | Error::Api { code: 404, .. })
 }
 
-fn file_key(magnet: &str, file: &MagnetFile) -> String {
-    match file
-        .gcid
+fn file_key(file: &MagnetFile) -> Option<String> {
+    file.gcid
         .as_deref()
         .map(str::trim)
         .filter(|gcid| !gcid.is_empty())
-    {
-        Some(gcid) => format!("{}|gcid:{gcid}", magnet.trim()),
-        None => format!("{}|{}|{}", magnet.trim(), file.name, file.size),
-    }
+        .map(|gcid| format!("gcid:{gcid}"))
 }
 
 fn resolved_key(magnet: &str, episode: Option<u32>) -> String {
@@ -1090,8 +1088,8 @@ mod tests {
         assert_eq!(resolved.candidates[0], "https://media.invalid/original");
         assert_eq!(resolved.label, "1080P");
         assert_eq!(resolved.file_name, "Show - 02.mkv");
-        // 现在直接使用秒传返回的 file id，不再额外列一次 tmp。
-        assert_eq!(list_tmp.calls(), 1);
+        // 目录确认一次，秒传前按文件名查一次 tmp。
+        assert_eq!(list_tmp.calls(), 2);
         for mock in [resources, save, detail] {
             assert_eq!(mock.calls(), 1);
         }
@@ -1162,9 +1160,73 @@ mod tests {
         let _ = fs::remove_file(&path);
         assert_eq!(first.candidates[0], "https://media.invalid/original");
         assert_eq!(second.candidates[0], "https://media.invalid/original");
-        assert_eq!(files.calls(), 1);
+        assert_eq!(files.calls(), 2);
         assert_eq!(save.calls(), 1);
         assert_eq!(detail.calls(), 2);
+    }
+
+    #[test]
+    fn an_existing_tmp_file_is_reused_before_instant_save() {
+        let server = MockServer::start();
+        captcha_mock(&server);
+        let files = server.mock(|when, then| {
+            when.method(GET)
+                .path("/drive/v1/files")
+                .query_param("limit", "500");
+            then.status(200).json_body(json!({
+                "kind": "drive#fileList",
+                "files": [
+                    { "id": "tmp-folder", "name": "tmp", "kind": "drive#folder" },
+                    { "id": "existing-2", "name": "Show - 02.mkv", "kind": "drive#file" }
+                ],
+                "next_page_token": ""
+            }));
+        });
+        server.mock(|when, then| {
+            when.method(POST).path("/drive/v1/resource/list");
+            then.status(200).json_body(json!({
+                "list": { "resources": [
+                    { "name": "Show - 02.mkv", "size": 200, "meta": { "hash": "h2" } }
+                ]}
+            }));
+        });
+        let save = server.mock(|when, then| {
+            when.method(POST).path("/drive/v1/files");
+            then.status(200).json_body(json!({
+                "upload_type": "UPLOAD_TYPE_UNKNOWN",
+                "file": { "id": "new-2", "phase": "PHASE_TYPE_COMPLETE" }
+            }));
+        });
+        let detail = server.mock(|when, then| {
+            when.method(GET).path("/drive/v1/files/existing-2");
+            then.status(200).json_body(json!({
+                "id": "existing-2",
+                "name": "Show - 02.mkv",
+                "medias": [{
+                    "media_name": "1080P",
+                    "is_visible": true,
+                    "link": { "url": "https://media.invalid/existing" }
+                }]
+            }));
+        });
+
+        let client = mock_client(&server);
+        let resolved = resolve(
+            &client,
+            &mut MagnetCache::new(),
+            &ResolveRequest {
+                magnet: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_owned(),
+                episode: Some(2),
+            },
+            |_| {},
+            || false,
+        )
+        .expect("复用 tmp 文件");
+
+        assert_eq!(resolved.candidates[0], "https://media.invalid/existing");
+        assert_eq!(files.calls(), 2);
+        assert_eq!(save.calls(), 0);
+        assert_eq!(detail.calls(), 1);
     }
 
     #[test]
@@ -1223,24 +1285,36 @@ mod tests {
         {
             let mut cache = MagnetCache::at(path.clone());
             cache.bind_account("user-1");
-            cache.remember_file(magnet, &file, "file-2");
+            cache.remember_file(&file, "file-2");
             cache.remember_resolved(magnet, Some(2), "file-2", "Show - 02.mkv", 200);
         }
         {
             let mut cache = MagnetCache::at(path.clone());
             cache.bind_account("user-2");
-            assert!(cache.file_id(magnet, &file).is_none());
+            assert!(cache.file_id(&file).is_none());
             assert!(cache.resolved_file(magnet, Some(2)).is_none());
         }
         {
             let mut cache = MagnetCache::at(path.clone());
             cache.bind_account("user-1");
-            assert_eq!(cache.file_id(magnet, &file).as_deref(), Some("file-2"));
+            assert_eq!(cache.file_id(&file).as_deref(), Some("file-2"));
             let resolved = cache.resolved_file(magnet, Some(2)).expect("resolved");
             assert_eq!(resolved.file_id, "file-2");
             assert_eq!(resolved.file_name, "Show - 02.mkv");
             assert_eq!(resolved.size, 200);
         }
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn the_same_content_from_another_source_reuses_the_file_id() {
+        let path = temp_store_path("gcid");
+        let mut cache = MagnetCache::at(path.clone());
+        cache.bind_account("user-1");
+        cache.remember_file(&file("Show - 02.mkv", 200, Some("h2")), "file-2");
+
+        let same_content = file("Show - 02 [other].mkv", 200, Some("h2"));
+        assert_eq!(cache.file_id(&same_content).as_deref(), Some("file-2"));
         let _ = fs::remove_file(path);
     }
 
