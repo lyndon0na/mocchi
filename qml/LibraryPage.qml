@@ -72,12 +72,17 @@ Item {
             updateSubjects[update.subject_id] = true
 
             var best = null
+            var latest = null
             for (var j = 0; j < history.length; j++) {
                 var candidate = history[j]
                 if (candidate.subject_id !== update.subject_id
                         || candidate.episode_type !== 0)
                     continue
-                if (best === null || candidate.episode > best.episode + 0.01
+                if (latest === null || candidate.updated_at > latest.updated_at)
+                    latest = candidate
+                if (candidate.episode + 0.01 < update.next_episode)
+                    continue
+                if (best === null || candidate.episode < best.episode - 0.01
                         || (Math.abs(candidate.episode - best.episode) < 0.01
                             && candidate.updated_at > best.updated_at))
                     best = candidate
@@ -91,7 +96,6 @@ Item {
             var duration = 0
             var progress = 0
             var usingHistory = best !== null
-                && best.episode + 0.01 >= update.next_episode
             if (usingHistory) {
                 targetEpisode = best.episode
                 targetEpisodeId = best.episode_id || 0
@@ -108,8 +112,8 @@ Item {
                 unwatched = Math.max(1, unwatched
                     - Math.round(best.episode - update.next_episode))
             var activity = airdateSeconds(update.latest_airdate)
-            if (best !== null)
-                activity = Math.max(activity, best.updated_at || 0)
+            if (latest !== null)
+                activity = Math.max(activity, latest.updated_at || 0)
             activity = Math.max(activity, timestampSeconds(update.updated_at))
 
             result.push({
@@ -134,7 +138,8 @@ Item {
             })
         }
 
-        var seenHistory = {}
+        var picked = {}
+        var latestAt = {}
         for (var k = 0; k < history.length; k++) {
             var entry = history[k]
             if (entry.subject_id > 0 && updateSubjects[entry.subject_id] === true
@@ -143,28 +148,50 @@ Item {
             var group = entry.subject_id > 0
                 ? entry.subject_id + ":" + entry.episode_type
                 : entry.key
-            if (seenHistory[group] === true)
+            if (latestAt[group] === undefined
+                    || entry.updated_at > latestAt[group])
+                latestAt[group] = entry.updated_at
+            var current = picked[group]
+            if (current === undefined) {
+                picked[group] = k
                 continue
-            seenHistory[group] = true
+            }
+            var previous = history[current]
+            if (entry.episode < previous.episode - 0.01
+                    || (Math.abs(entry.episode - previous.episode) < 0.01
+                        && entry.updated_at > previous.updated_at))
+                picked[group] = k
+        }
+
+        for (var m = 0; m < history.length; m++) {
+            var chosen = history[m]
+            if (chosen.subject_id > 0 && updateSubjects[chosen.subject_id] === true
+                    && chosen.episode_type === 0)
+                continue
+            var chosenGroup = chosen.subject_id > 0
+                ? chosen.subject_id + ":" + chosen.episode_type
+                : chosen.key
+            if (picked[chosenGroup] !== m)
+                continue
             result.push({
                 kind: "history",
-                key: entry.key,
-                subject_id: entry.subject_id || 0,
-                title: historyTitle(entry),
+                key: chosen.key,
+                subject_id: chosen.subject_id || 0,
+                title: historyTitle(chosen),
                 name: "",
                 name_cn: "",
-                cover: entry.cover || "",
-                episode: entry.episode || 0,
-                episode_id: entry.episode_id || 0,
-                episode_label: entry.episode_label || "",
+                cover: chosen.cover || "",
+                episode: chosen.episode || 0,
+                episode_id: chosen.episode_id || 0,
+                episode_label: chosen.episode_label || "",
                 latest_aired_number: "",
                 next_episode: 0,
                 next_episode_id: 0,
                 unwatched: 0,
-                position: entry.position || 0,
-                duration: entry.duration || 0,
-                progress: entry.progress || 0,
-                sort_time: entry.updated_at || 0
+                position: chosen.position || 0,
+                duration: chosen.duration || 0,
+                progress: chosen.progress || 0,
+                sort_time: latestAt[chosenGroup] || chosen.updated_at || 0
             })
         }
 
