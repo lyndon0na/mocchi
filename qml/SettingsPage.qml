@@ -693,7 +693,8 @@ Item {
                 || page.pikpakPasswordMasked
                 || pikpakPasswordField.text.length === 0)
             return
-        page.submitPikPakCredentials()
+        page.pikpak.saveCredentials(pikpakUserField.text,
+                                    pikpakPasswordField.text)
     }
 
     function savedPikPakPassword() {
@@ -788,7 +789,7 @@ Item {
 
     function ensureSessions() {
         page.bangumi.ensureSession()
-        page.pikpak.ensureSession()
+        page.pikpak.loadCredentials()
     }
 
     onActiveChanged: {

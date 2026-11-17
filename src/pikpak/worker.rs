@@ -53,6 +53,11 @@ pub enum PlaybackEvent {
 
 pub enum Command {
     RestoreSession,
+    LoadCredentials,
+    SaveCredentials {
+        username: String,
+        password: String,
+    },
     Login {
         username: String,
         password: String,
@@ -82,6 +87,8 @@ impl Command {
     fn name(&self) -> &'static str {
         match self {
             Self::RestoreSession => "恢复会话",
+            Self::LoadCredentials => "读取已保存账号",
+            Self::SaveCredentials { .. } => "保存账号密码",
             Self::Login { .. } => "登录",
             Self::LoginSaved => "用保存的密码登录",
             Self::Logout => "退出登录",
@@ -180,6 +187,10 @@ fn run(
         eprintln!("[ani-qt] PikPak 后台：收到「{}」", command.name());
         match command {
             Command::RestoreSession => worker.restore_session(),
+            Command::LoadCredentials => worker.load_credentials(),
+            Command::SaveCredentials { username, password } => {
+                worker.save_credentials(&username, &password)
+            }
             Command::Login {
                 username,
                 password,
@@ -283,6 +294,29 @@ impl Worker {
                 eprintln!("[ani-qt] PikPak 后台：会话恢复失败：{}", error.message);
                 self.emit_error(error);
             }
+        }
+    }
+
+    /// 设置页回填只看本机钥匙串，不恢复会话、不发网络请求。
+    fn load_credentials(&mut self) {
+        if let Err(error) = self.sessions.load_remembered_credentials() {
+            eprintln!(
+                "[ani-qt] PikPak 后台：读取已保存账号失败：{}",
+                error.message
+            );
+        }
+        self.emit_view(self.sessions.view(), None);
+    }
+
+    /// 自动保存只写钥匙串；登录和连接校验留给「测试」按钮。
+    fn save_credentials(&mut self, username: &str, password: &str) {
+        eprintln!("[ani-qt] PikPak 后台：保存账号密码");
+        match self.sessions.save_credentials(username, password) {
+            Ok(()) => {
+                self.restore_attempted = false;
+                self.emit_view(self.sessions.view(), None);
+            }
+            Err(error) => self.emit_error(error),
         }
     }
 

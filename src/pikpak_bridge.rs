@@ -42,6 +42,14 @@ pub mod qobject {
         fn ensure_session(self: Pin<&mut Self>);
 
         #[qinvokable]
+        #[cxx_name = "loadCredentials"]
+        fn load_credentials(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "saveCredentials"]
+        fn save_credentials(self: Pin<&mut Self>, username: QString, password: QString);
+
+        #[qinvokable]
         fn login(
             self: Pin<&mut Self>,
             username: QString,
@@ -125,6 +133,16 @@ impl PikPakRust {
     fn enqueue(&mut self, command: Command) {
         self.busy_count += 1;
         self.busy = true;
+        if self.sender.send(command).is_err() {
+            self.busy_count = self.busy_count.saturating_sub(1);
+            self.busy = self.busy_count > 0;
+            self.error = QString::from("PikPak 后台服务已停止");
+        }
+    }
+
+    /// 本地读写钥匙串很快，不把按钮切到「连接中…」。
+    fn enqueue_quiet(&mut self, command: Command) {
+        self.busy_count += 1;
         if self.sender.send(command).is_err() {
             self.busy_count = self.busy_count.saturating_sub(1);
             self.busy = self.busy_count > 0;
@@ -216,6 +234,42 @@ impl qobject::PikPak {
             rust.error = QString::default();
             rust.captcha_url = QString::default();
             rust.enqueue(Command::RestoreSession);
+        }
+        self.as_mut().notify();
+    }
+
+    /// 只读取钥匙串里的账号信息回填设置页，不发起网络校验。
+    pub fn load_credentials(mut self: Pin<&mut Self>) {
+        {
+            let mut rust = self.as_mut().rust_mut();
+            if rust.disable_restore {
+                return;
+            }
+            rust.enqueue_quiet(Command::LoadCredentials);
+        }
+        self.as_mut().notify();
+    }
+
+    /// 只保存账号密码到钥匙串；连接测试由设置页「测试」按钮触发。
+    pub fn save_credentials(mut self: Pin<&mut Self>, username: QString, password: QString) {
+        let username = username.to_string();
+        let password = password.to_string();
+        let validation = if username.trim().is_empty() {
+            Some("请填写 PikPak 账号")
+        } else if password.is_empty() {
+            Some("请填写 PikPak 密码")
+        } else {
+            None
+        };
+        {
+            let mut rust = self.as_mut().rust_mut();
+            match validation {
+                Some(message) => rust.error = QString::from(message),
+                None => {
+                    rust.error = QString::default();
+                    rust.enqueue_quiet(Command::SaveCredentials { username, password });
+                }
+            }
         }
         self.as_mut().notify();
     }

@@ -510,6 +510,49 @@ impl PikPakSessionManager {
         Ok(view)
     }
 
+    /// 只把账号密码写入钥匙串，不发起登录请求；连接校验由设置页「测试」触发。
+    pub fn save_credentials(&mut self, username: &str, password: &str) -> Result<(), SessionError> {
+        let username = username.trim();
+        if username.is_empty() {
+            return Err(SessionError::new("请填写 PikPak 账号"));
+        }
+        if password.is_empty() {
+            return Err(SessionError::new("请填写 PikPak 密码"));
+        }
+        let account_changed = self
+            .remembered
+            .as_ref()
+            .map(|credentials| credentials.username != username)
+            .unwrap_or(false)
+            || self
+                .session
+                .as_ref()
+                .map(|session| session.username != username)
+                .unwrap_or(false);
+        let credentials = StoredCredentials {
+            version: CREDENTIALS_VERSION,
+            username: username.to_owned(),
+            password: password.to_owned(),
+        };
+        self.persist_credentials(&credentials)?;
+        self.remembered = Some(credentials);
+        if account_changed {
+            let _ = self.store.clear();
+            self.clear_local();
+            self.auto_login_attempted = false;
+            self.recovery_attempted = false;
+        }
+        Ok(())
+    }
+
+    /// 只从钥匙串读取已保存账号，不发起网络请求。
+    pub fn load_remembered_credentials(&mut self) -> Result<(), SessionError> {
+        if self.remembered.is_none() {
+            self.remembered = self.load_credentials()?;
+        }
+        Ok(())
+    }
+
     /// 用户显式选择「记住密码」后才有值；密码本身不暴露给界面。
     pub fn remembered_username(&self) -> Option<String> {
         self.remembered
