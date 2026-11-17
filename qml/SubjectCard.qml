@@ -7,6 +7,8 @@ Item {
 
     property var item: ({})
     property var theme
+    /// 追番页需要展示观看进度；探索 / 搜索保持干净的海报网格。
+    property bool showMeta: false
     signal clicked()
 
     implicitHeight: column.implicitHeight
@@ -19,28 +21,28 @@ Item {
         width: parent.width
         spacing: theme.gapSm
 
-        Rectangle {
+        Item {
             id: coverBlock
             width: parent.width
             height: width * 1.42
-            radius: theme.radiusSurface
-            color: theme.base
-            clip: true
 
-            Image {
-                id: cover
+            RoundedImage {
+                id: coverImage
                 anchors.fill: parent
                 source: card.item.cover || ""
+                radius: card.theme.mediaRadius
+                borderWidth: 1
+                borderColor: card.theme.hairline
+                backgroundColor: card.theme.surfaceRaised
                 asynchronous: true
                 cache: true
                 fillMode: Image.PreserveAspectCrop
-                visible: status === Image.Ready
                 opacity: mouseArea.containsMouse ? 0.92 : 1
             }
 
             Text {
                 anchors.centerIn: parent
-                visible: !cover.visible
+                visible: coverImage.status !== Image.Ready
                 text: (card.item.title || "?").charAt(0)
                 color: theme.textMuted
                 font.pixelSize: 34
@@ -81,6 +83,7 @@ Item {
 
         Label {
             width: parent.width
+            visible: card.showMeta
             text: {
                 if (card.item.ep_status !== undefined) {
                     var progress = "看到 " + card.item.ep_status

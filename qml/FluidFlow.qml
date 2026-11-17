@@ -22,7 +22,9 @@ Flow {
     property real minItemWidth: 210
 
     readonly property int columns: Math.max(1, Math.floor(width / Math.max(1, minItemWidth)))
+    // Flow 换行时会把小数宽度累加，刚好铺满的最后一列可能因浮点误差被
+    // 误判为放不下而整列换行；留 0.01px 余量避免右侧空出一整列。
     readonly property real itemWidth: columns > 0
-        ? (width - spacing * (columns - 1)) / columns
+        ? Math.max(0, (width - spacing * (columns - 1)) / columns - 0.01)
         : width
 }

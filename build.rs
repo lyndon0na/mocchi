@@ -22,6 +22,7 @@ const QML_FILES: &[&str] = &[
     "qml/MyAnimePage.qml",
     "qml/RefreshButton.qml",
     "qml/FluidFlow.qml",
+    "qml/RoundedImage.qml",
     "qml/ContinueCard.qml",
     "qml/SearchPage.qml",
     "qml/SubjectPage.qml",

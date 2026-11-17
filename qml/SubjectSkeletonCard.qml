@@ -6,6 +6,7 @@ Item {
     id: card
 
     property var theme
+    readonly property int titleLineHeight: Math.ceil(card.theme.fontBody * 1.35)
 
     implicitHeight: column.implicitHeight
 
@@ -17,18 +18,29 @@ Item {
         Rectangle {
             width: parent.width
             height: width * 1.42
-            radius: card.theme.radiusSurface
+            radius: card.theme.mediaRadius
             color: card.theme.surfaceRaised
             border.width: 1
             border.color: card.theme.hairline
+            antialiasing: true
         }
 
         Item {
             width: parent.width
-            height: 14
+            height: card.titleLineHeight * 2
 
             Rectangle {
+                y: (card.titleLineHeight - height) / 2
                 width: parent.width * 0.86
+                height: 11
+                radius: 5
+                color: Qt.rgba(card.theme.textPrimary.r, card.theme.textPrimary.g,
+                               card.theme.textPrimary.b, 0.16)
+            }
+
+            Rectangle {
+                y: card.titleLineHeight + (card.titleLineHeight - height) / 2
+                width: parent.width * 0.58
                 height: 11
                 radius: 5
                 color: Qt.rgba(card.theme.textPrimary.r, card.theme.textPrimary.g,
@@ -36,17 +48,5 @@ Item {
             }
         }
 
-        Item {
-            width: parent.width
-            height: 12
-
-            Rectangle {
-                width: parent.width * 0.45
-                height: 9
-                radius: 4
-                color: Qt.rgba(card.theme.textPrimary.r, card.theme.textPrimary.g,
-                               card.theme.textPrimary.b, 0.1)
-            }
-        }
     }
 }

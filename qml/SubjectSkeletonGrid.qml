@@ -6,7 +6,8 @@ Item {
     id: root
 
     property var theme
-    property int count: 12
+    /// 0 表示按可用宽高自动铺满；传正数可强制骨架数量。
+    property int count: 0
     property real minItemWidth: 176
     property real gap: theme ? theme.gapMd : 12
     /// 搜索结果顶部还有一行「共 N 条 + 排序」，骨架也占住这一行避免跳动。
@@ -58,7 +59,7 @@ Item {
             spacing: root.gap
 
             Repeater {
-                model: root.count
+                model: root.count > 0 ? root.count : root.fillCount
 
                 delegate: SubjectSkeletonCard {
                     width: flow.itemWidth
@@ -67,6 +68,21 @@ Item {
             }
         }
     }
+
+    // 用一个不参与布局的骨架实例量出当前卡片高度，行高再补上 Flow 的间距。
+    SubjectSkeletonCard {
+        id: metrics
+        width: flow.itemWidth
+        theme: root.theme
+        visible: false
+    }
+
+    readonly property real availableHeight: Math.max(0, height - (withHeader
+        ? 30 + column.spacing
+        : 0))
+    readonly property int rows: Math.max(1, Math.ceil(
+        availableHeight / Math.max(1, metrics.implicitHeight + gap)))
+    readonly property int fillCount: flow.columns * rows
 
     SequentialAnimation on opacity {
         running: root.visible

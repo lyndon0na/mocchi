@@ -273,6 +273,7 @@ Item {
                             width: grid.itemWidth
                             item: modelData
                             theme: page.theme
+                            showMeta: true
                             onClicked: page.openSubject(modelData.id)
                         }
                     }

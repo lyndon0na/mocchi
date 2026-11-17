@@ -471,7 +471,6 @@ Item {
             Layout.rightMargin: theme.gapLg
             visible: !page.searchMode && page.feedTotal() === 0 && bangumi.exploreBusy
             theme: page.theme
-            count: 12
             minItemWidth: 176
             gap: theme.gapMd
         }
@@ -482,7 +481,6 @@ Item {
             Layout.rightMargin: theme.gapLg
             visible: page.searchMode && page.items.length === 0 && bangumi.searchBusy
             theme: page.theme
-            count: 10
             minItemWidth: 200
             gap: theme.gapLg
             withHeader: true
