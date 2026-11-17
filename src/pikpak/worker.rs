@@ -40,7 +40,8 @@ pub enum PlaybackEvent {
     },
     Ready {
         generation: u64,
-        url: String,
+        /// 同对象、仅 Host 不同的候选地址；第一个是取链选中的主地址。
+        urls: Vec<String>,
         label: String,
         file_name: String,
         size: u64,
@@ -538,7 +539,7 @@ impl Worker {
                     eprintln!("[ani-qt] PikPak 取链完成：{}", resolved.label);
                     self.emit_playback(PlaybackEvent::Ready {
                         generation,
-                        url: resolved.url,
+                        urls: resolved.candidates,
                         label: resolved.label,
                         file_name: resolved.file_name,
                         size: resolved.size,

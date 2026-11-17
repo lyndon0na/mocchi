@@ -2530,7 +2530,7 @@ impl qobject::Player {
                 }
                 PlaybackEvent::Ready {
                     generation,
-                    url,
+                    urls,
                     label,
                     file_name,
                     size,
@@ -2551,6 +2551,7 @@ impl qobject::Player {
                         .as_ref()
                         .map(|context| context.key())
                         .and_then(|key| rust.history.resume_for(&key));
+                    let prime = resume.as_ref().is_none_or(|progress| progress.seconds < 2);
                     let audio_tags =
                         PreferredLanguage::parse(&rust.audio_lang.to_string()).audio_tags();
                     let sub_tags = PreferredLanguage::parse(&rust.sub_lang.to_string()).tags();
@@ -2571,19 +2572,40 @@ impl qobject::Player {
                     };
                     rust.pikpak_proxy.take();
                     rust.cache_ranges_json = QString::from("[]");
-                    let play_url = match RangeProxy::start(&url, size, &file_name) {
-                        Ok(proxy) => {
-                            let local = proxy.url().to_owned();
-                            eprintln!("[ani-qt] PikPak 本地多连接串流已就绪：{} 字节", size);
-                            rust.pikpak_proxy = Some(proxy);
-                            settings.cache_pause_wait = Some(0.5);
-                            settings.demuxer_max_bytes = Some(PIKPAK_DEMUXER_MAX_BYTES);
-                            settings.demuxer_max_back_bytes = Some(PIKPAK_DEMUXER_MAX_BACK_BYTES);
-                            local
-                        }
-                        Err(error) => {
-                            eprintln!("[ani-qt] PikPak 本地多连接代理启动失败，改用直链：{error}");
-                            url.clone()
+                    let direct_url = urls.first().cloned().unwrap_or_default();
+                    let stream_disabled = std::env::var("ANI_PIKPAK_STREAM")
+                        .map(|value| {
+                            matches!(
+                                value.trim().to_ascii_lowercase().as_str(),
+                                "off" | "0" | "direct"
+                            )
+                        })
+                        .unwrap_or(false);
+                    let play_url = if stream_disabled {
+                        eprintln!("[ani-qt] ANI_PIKPAK_STREAM 已关闭本地多连接串流，使用直链");
+                        direct_url
+                    } else {
+                        match RangeProxy::start(&urls, size, &file_name, prime) {
+                            Ok(proxy) => {
+                                let local = proxy.url().to_owned();
+                                eprintln!(
+                                    "[ani-qt] PikPak 本地多连接串流已就绪：{} 字节，{} 个候选节点",
+                                    size,
+                                    urls.len()
+                                );
+                                rust.pikpak_proxy = Some(proxy);
+                                settings.cache_pause_wait = Some(0.5);
+                                settings.demuxer_max_bytes = Some(PIKPAK_DEMUXER_MAX_BYTES);
+                                settings.demuxer_max_back_bytes =
+                                    Some(PIKPAK_DEMUXER_MAX_BACK_BYTES);
+                                local
+                            }
+                            Err(error) => {
+                                eprintln!(
+                                    "[ani-qt] PikPak 本地多连接代理启动失败，改用直链：{error}"
+                                );
+                                direct_url
+                            }
                         }
                     };
                     eprintln!("[ani-qt] PikPak 已就绪：{}（{}）", display_title, label);

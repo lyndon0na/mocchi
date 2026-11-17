@@ -11,6 +11,7 @@
 //! 直链是带签名的临时 URL：不缓存、不打印；`Debug` 会隐去 URL。
 
 use std::cmp::Reverse;
+use std::collections::HashSet;
 use std::fmt;
 
 use serde::Deserialize;
@@ -198,6 +199,58 @@ impl FileInfo {
             .into_iter()
             .find(PlayOption::playable)
             .map(|option| option.url)
+    }
+
+    /// 选中地址加上同族 CDN 节点的候选地址。
+    ///
+    /// PikPak 的签名挂在对象路径上，同一份 `getFile` 返回的不同
+    /// `dl-z01a-*` 节点之间可以互换 Host。候选 Host 从 `octetStream`、
+    /// `webContentLink` 和所有 `medias[]` 里收集，再把选中 URL 的 Host
+    /// 换掉；只接受 `dl-*.<同一根域>`，避免改到下载站或别的域。返回的
+    /// 第一个始终是 `selected`。
+    pub fn stream_candidates(&self, selected: &str) -> Vec<String> {
+        let selected = selected.trim();
+        if selected.is_empty() {
+            return Vec::new();
+        }
+        let Some(selected_host) = url_host(selected) else {
+            return vec![selected.to_owned()];
+        };
+        let Some((family, root)) = cdn_sibling(selected_host) else {
+            return vec![selected.to_owned()];
+        };
+        let mut hosts = Vec::new();
+        let mut seen = HashSet::new();
+        let mut add = |url: &str| {
+            let url = url.trim();
+            let Some(host) = url_host(url) else {
+                return;
+            };
+            if cdn_sibling(host) != Some((family, root)) {
+                return;
+            }
+            if seen.insert(host.to_ascii_lowercase()) {
+                hosts.push(host.to_owned());
+            }
+        };
+        add(selected);
+        add(&self.web_content_link);
+        add(&self.octet_stream);
+        for media in &self.medias {
+            add(&media.url);
+        }
+        let mut candidates = Vec::with_capacity(hosts.len());
+        for host in hosts {
+            if host.eq_ignore_ascii_case(selected_host) {
+                candidates.push(selected.to_owned());
+            } else if let Some(url) = replace_host(selected, &host) {
+                candidates.push(url);
+            }
+        }
+        if candidates.is_empty() {
+            candidates.push(selected.to_owned());
+        }
+        candidates
     }
 
     fn fallback_url(&self) -> Option<String> {
@@ -477,6 +530,29 @@ fn url_object_path(url: &str) -> Option<String> {
     Some(path.split('?').next().unwrap_or(path).to_owned())
 }
 
+/// URL 的主机名（去掉 userinfo 和端口）。
+fn url_host(url: &str) -> Option<&str> {
+    let (_, rest) = url.split_once("://")?;
+    let authority = rest.split('/').next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    let host = host.split(':').next().unwrap_or(host);
+    (!host.is_empty()).then_some(host)
+}
+
+/// `dl-<family>-<number>.<root>` 的家族与根域；只有同族节点能互换。
+fn cdn_sibling(host: &str) -> Option<(&str, &str)> {
+    let (edge, root) = host.split_once('.')?;
+    let rest = edge.strip_prefix("dl-")?;
+    let (family, number) = rest.rsplit_once('-')?;
+    (!family.is_empty() && !number.is_empty()).then_some((family, root))
+}
+
+fn replace_host(url: &str, host: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let (_, tail) = rest.split_once('/')?;
+    Some(format!("{scheme}://{host}/{tail}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -502,6 +578,35 @@ mod tests {
             {"media_name": "480P", "is_visible": true, "link": {"url": ""}}
         ]
     }"#;
+
+    #[test]
+    fn stream_candidates_pick_sibling_hosts_of_the_same_object() {
+        let detail = info(
+            r#"{
+                "id": "f1", "name": "a.mkv",
+                "web_content_link": "https://dl-z01a-0002.example/a.mkv?sign=1",
+                "links": {"application/octet-stream": {"url": "https://dl-z01a-0003.example/a.mkv?sign=1"}},
+                "medias": [
+                    {"media_name": "1080P", "is_origin": true, "is_visible": true,
+                     "link": {"url": "https://dl-z01a-0001.example/a.mkv?sign=1"}},
+                    {"media_name": "720P", "is_visible": true,
+                     "link": {"url": "https://dl-z01a-0004.example/b.mkv?sign=2"}},
+                    {"media_name": "480P", "is_visible": true,
+                     "link": {"url": "https://dl-a10b-0001.example/c.mkv?sign=3"}}
+                ]
+            }"#,
+        );
+        let selected = "https://dl-z01a-0001.example/a.mkv?sign=1";
+        let candidates = detail.stream_candidates(selected);
+        assert_eq!(candidates.len(), 4);
+        assert_eq!(candidates[0], selected);
+        assert!(candidates.contains(&"https://dl-z01a-0002.example/a.mkv?sign=1".to_owned()));
+        assert!(candidates.contains(&"https://dl-z01a-0003.example/a.mkv?sign=1".to_owned()));
+        // Host 可以从别的转码档里收集，路径仍用选中的对象。
+        assert!(candidates.contains(&"https://dl-z01a-0004.example/a.mkv?sign=1".to_owned()));
+        // 不同 family 的节点签名不通用，不能进候选池。
+        assert!(!candidates.iter().any(|url| url.contains("dl-a10b-0001")));
+    }
 
     #[test]
     fn original_comes_first_then_transcodes_by_height() {

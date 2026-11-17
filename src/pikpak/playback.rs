@@ -39,7 +39,8 @@ pub struct ResolveRequest {
 
 #[derive(Debug, Clone)]
 pub struct Resolved {
-    pub url: String,
+    /// 选中地址加同族 CDN 兄弟节点；第一个是主地址。
+    pub candidates: Vec<String>,
     pub label: String,
     pub file_name: String,
     /// 文件总字节数；本地多连接代理用它划块。
@@ -551,8 +552,9 @@ fn resolved_from_detail(
             "PikPak 文件大小是 0 字节".to_owned(),
         ));
     }
+    let candidates = detail.stream_candidates(&option.url);
     Ok(Resolved {
-        url: option.url,
+        candidates,
         label: option.label,
         file_name,
         size,
@@ -1039,7 +1041,7 @@ mod tests {
             || false,
         )
         .expect("取链成功");
-        assert_eq!(resolved.url, "https://media.invalid/original");
+        assert_eq!(resolved.candidates[0], "https://media.invalid/original");
         assert_eq!(resolved.label, "1080P");
         assert_eq!(resolved.file_name, "Show - 02.mkv");
         // 现在直接使用秒传返回的 file id，不再额外列一次 tmp。
@@ -1112,8 +1114,8 @@ mod tests {
             resolve(&client, &mut cache, &request, |_| {}, || false).expect("重启后复用")
         };
         let _ = fs::remove_file(&path);
-        assert_eq!(first.url, "https://media.invalid/original");
-        assert_eq!(second.url, "https://media.invalid/original");
+        assert_eq!(first.candidates[0], "https://media.invalid/original");
+        assert_eq!(second.candidates[0], "https://media.invalid/original");
         assert_eq!(files.calls(), 1);
         assert_eq!(save.calls(), 1);
         assert_eq!(detail.calls(), 2);

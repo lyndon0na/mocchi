@@ -8,6 +8,7 @@
 //! - 临时文件创建后立即 unlink，进程退出时由内核回收；
 //! - 上游链接失效后不重新取链，交给播放器报错并由上层决定是否换源。
 
+use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::FileExt;
@@ -23,10 +24,19 @@ const BLOCK_SIZE: u64 = 256 * 1024;
 /// 最多提前拉 16 MiB；mpv 自己还有 demuxer cache，这里只补网络抖动。
 const READ_AHEAD_BLOCKS: u64 = 64;
 const WORKERS: usize = 8;
+/// 起播只开 4 路：8 条冷连接同时握手会互相抢带宽，首块就绪后再扩到 8 路。
+const STARTUP_WORKERS: usize = 4;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
+/// 响应头 watchdog：节点接了连接却不回字节时，3 秒就换兄弟节点。
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(3);
+/// 响应体两块数据之间的最长静默；持续慢速但不断流不会被误杀。
+const READ_TIMEOUT: Duration = Duration::from_secs(5);
 const FETCH_RETRIES: usize = 3;
 /// 分块租约要长于 PikPak CDN 的正常响应时间；太短会把同一个块重复拉取。
 const BLOCK_LEASE: Duration = Duration::from_secs(10);
+/// 一个节点失败后先冷却一段时间，别让所有 worker 同时撞上去。
+const HOST_COOLDOWN: Duration = Duration::from_secs(20);
 const WORKER_WAKE: Duration = Duration::from_millis(250);
 /// 小于这个长度的 Range 视为探测请求（例如 mpv 读文件尾的 cues），
 /// 只按需取它覆盖的块，不移动主播放的预取窗口。
@@ -40,11 +50,15 @@ pub struct RangeProxy {
     shared: Arc<Shared>,
     accept: Option<JoinHandle<()>>,
     workers: Vec<JoinHandle<()>>,
+    hedge: Option<JoinHandle<()>>,
     _temp: TempPath,
 }
 
 struct Shared {
-    upstream: String,
+    /// 同对象、仅 Host 不同的候选地址；第一个是主地址。
+    upstreams: Vec<String>,
+    /// `false` = 续播，等播放器先发 Range 再预取，避免白拉 0 附近。
+    prime: bool,
     token: String,
     size: u64,
     file: File,
@@ -56,13 +70,33 @@ struct Shared {
 
 struct State {
     playhead: u64,
+    /// 每次新的主播放请求加一；旧 reader 不能把播放头拖回旧位置。
+    epoch: u64,
+    /// 是否已经收到第一个 Range 请求。
+    started: bool,
+    /// 起播块；通常是 0，续播/探测时是播放器第一个请求的块。
+    startup_anchor: u64,
+    /// 起播块就绪前只让一个 worker 探路，避免把块分给死节点。
+    probe_done: bool,
+    /// 起播 1 MiB 窗口就绪后放开剩余 worker。
+    startup_done: bool,
+    /// 已证明可用的节点；后续预取优先用它，失败才重新探索。
+    preferred_host: Option<usize>,
     /// 0 = 未取，1 = 取件中，2 = 已就绪，3 = 失败。
     blocks: Vec<u8>,
     claims: Vec<u64>,
     claimed_at: Vec<Instant>,
+    /// 每个块当前由哪个候选节点在拉，首块对冲要避开它。
+    block_host: Vec<Option<usize>>,
     next_claim: u64,
     /// 探测请求点名要的块，优先于播放头窗口领取。
     urgent: Vec<u64>,
+    /// 轮转选节点，避免所有块都挤在第一个 Host。
+    next_host: usize,
+    /// 节点失败后的冷却截止时间。
+    host_avoid_until: Vec<Option<Instant>>,
+    /// 首块对冲只做一次。
+    hedge_started: bool,
     error: Option<String>,
 }
 
@@ -76,8 +110,24 @@ impl Drop for TempPath {
 
 impl RangeProxy {
     /// `size` 来自 PikPak 文件详情；未知大小时不要启动代理。
-    pub fn start(upstream: &str, size: u64, file_name: &str) -> Result<Self, String> {
-        if upstream.trim().is_empty() {
+    ///
+    /// `upstreams` 是同一对象、仅 Host 不同的候选地址；`prime` 为 false 时
+    /// 等播放器先发 Range 再预取，续播不会白拉文件开头。
+    pub fn start(
+        upstreams: &[String],
+        size: u64,
+        file_name: &str,
+        prime: bool,
+    ) -> Result<Self, String> {
+        let mut seen = HashSet::new();
+        let upstreams: Vec<String> = upstreams
+            .iter()
+            .map(|url| url.trim())
+            .filter(|url| !url.is_empty())
+            .filter(|url| seen.insert((*url).to_owned()))
+            .map(str::to_owned)
+            .collect();
+        if upstreams.is_empty() {
             return Err("PikPak 播放链接为空".to_owned());
         }
         if size == 0 {
@@ -106,25 +156,40 @@ impl RangeProxy {
         let agent = ureq::Agent::new_with_config(
             ureq::Agent::config_builder()
                 .timeout_global(Some(FETCH_TIMEOUT))
-                .timeout_connect(Some(Duration::from_secs(15)))
+                .timeout_connect(Some(CONNECT_TIMEOUT))
+                .timeout_recv_response(Some(RESPONSE_TIMEOUT))
+                .timeout_per_read(Some(READ_TIMEOUT))
+                .timeout_recv_body(Some(FETCH_TIMEOUT))
                 .http_status_as_error(false)
                 .max_idle_connections(16)
                 .max_idle_connections_per_host(WORKERS)
                 .build(),
         );
         let block_count = size.div_ceil(BLOCK_SIZE);
+        let host_count = upstreams.len();
         let shared = Arc::new(Shared {
-            upstream: upstream.to_owned(),
+            upstreams,
+            prime,
             token: token.clone(),
             size,
             file,
             state: Mutex::new(State {
                 playhead: 0,
+                epoch: 0,
+                started: false,
+                startup_anchor: 0,
+                probe_done: false,
+                startup_done: false,
+                preferred_host: None,
                 blocks: vec![0; block_count as usize],
                 claims: vec![0; block_count as usize],
                 claimed_at: vec![Instant::now(); block_count as usize],
+                block_host: vec![None; block_count as usize],
                 next_claim: 0,
                 urgent: Vec::new(),
+                next_host: 0,
+                host_avoid_until: vec![None; host_count],
+                hedge_started: false,
                 error: None,
             }),
             cond: Condvar::new(),
@@ -141,6 +206,13 @@ impl RangeProxy {
             .ok_or_else(|| "PikPak 本地串流没有绑定到 IP 端口".to_owned())?;
         let content_type = content_type(file_name);
         let workers = spawn_workers(Arc::clone(&shared))?;
+        let hedge = {
+            let hedge_shared = Arc::clone(&shared);
+            thread::Builder::new()
+                .name("ani-pikpak-range-hedge".to_owned())
+                .spawn(move || hedge_first_block(hedge_shared))
+                .ok()
+        };
         let accept = {
             let accept_shared = Arc::clone(&shared);
             let accept_server = Arc::clone(&server);
@@ -163,6 +235,7 @@ impl RangeProxy {
             shared,
             accept: Some(accept),
             workers,
+            hedge,
             _temp: temp,
         })
     }
@@ -200,6 +273,7 @@ impl RangeProxy {
         self.shared.shutdown.store(true, Ordering::Release);
         self.shared.cond.notify_all();
         self.server.unblock();
+        self.hedge.take();
         if let Some(handle) = self.accept.take() {
             let _ = handle.join();
         }
@@ -252,7 +326,7 @@ fn spawn_workers(shared: Arc<Shared>) -> Result<Vec<JoinHandle<()>>, String> {
         let worker_shared = Arc::clone(&shared);
         match thread::Builder::new()
             .name(format!("ani-pikpak-range-{index}"))
-            .spawn(move || worker(worker_shared))
+            .spawn(move || worker(worker_shared, index))
         {
             Ok(handle) => handles.push(handle),
             Err(error) => {
@@ -269,13 +343,38 @@ fn shared_shutdown(shared: &Shared) {
     shared.cond.notify_all();
 }
 
-fn worker(shared: Arc<Shared>) {
+fn worker(shared: Arc<Shared>, index: usize) {
     loop {
         let (block, claim) = {
             let mut state = lock(&shared);
             loop {
                 if shared.shutdown.load(Ordering::Acquire) {
                     return;
+                }
+                if !shared.prime && !state.started {
+                    state = shared
+                        .cond
+                        .wait_timeout(state, WORKER_WAKE)
+                        .unwrap_or_else(|error| error.into_inner())
+                        .0;
+                    continue;
+                }
+                if index > 0 && !state.probe_done {
+                    // 起播块确认前只让 0 号 worker 探路，避免把块分给死节点。
+                    state = shared
+                        .cond
+                        .wait_timeout(state, WORKER_WAKE)
+                        .unwrap_or_else(|error| error.into_inner())
+                        .0;
+                    continue;
+                }
+                if index >= STARTUP_WORKERS && !state.startup_done {
+                    state = shared
+                        .cond
+                        .wait_timeout(state, WORKER_WAKE)
+                        .unwrap_or_else(|error| error.into_inner())
+                        .0;
+                    continue;
                 }
                 if let Some(claimed) = claim_block(&mut state, Instant::now()) {
                     break claimed;
@@ -290,12 +389,21 @@ fn worker(shared: Arc<Shared>) {
 
         let result = fetch_block(&shared, block);
         let mut state = lock(&shared);
+        if index == 0 {
+            // 探路失败也要放行其余 worker，否则一个坏块会卡死整个预取。
+            state.probe_done = true;
+        }
         let current = state.claims.get(block as usize).copied() == Some(claim);
         match result {
             Ok(()) => {
                 // 即使租约已经被别的 worker 接手，已经写进临时文件的数据仍然有效。
+                let already_ready = state.blocks[block as usize] == 2;
                 state.blocks[block as usize] = 2;
-                if block == 0 {
+                if !state.startup_done && startup_window_ready(&state) {
+                    state.startup_done = true;
+                    eprintln!("[ani-qt] PikPak 起播 1 MiB 窗口已就绪，扩到 {WORKERS} 路");
+                }
+                if block == 0 && !already_ready {
                     eprintln!("[ani-qt] PikPak 首块已就绪");
                 }
             }
@@ -365,6 +473,68 @@ fn claim_one(state: &mut State, block: u64, now: Instant) -> Option<u64> {
     Some(claim)
 }
 
+/// 轮转挑一个没在冷却的节点；全在冷却时挑最早解冻的那个。
+fn pick_host(state: &mut State, now: Instant, exclude: Option<usize>) -> usize {
+    let count = state.host_avoid_until.len();
+    if count == 0 {
+        return 0;
+    }
+    if let Some(preferred) = state.preferred_host {
+        if preferred < count
+            && Some(preferred) != exclude
+            && state.host_avoid_until[preferred].is_none_or(|until| until <= now)
+        {
+            return preferred;
+        }
+    }
+    let start = state.next_host % count;
+    for offset in 0..count {
+        let index = (start + offset) % count;
+        if Some(index) == exclude {
+            continue;
+        }
+        if state.host_avoid_until[index].is_none_or(|until| until <= now) {
+            state.next_host = (index + 1) % count;
+            return index;
+        }
+    }
+    let mut best: Option<(usize, Instant)> = None;
+    for (index, until) in state.host_avoid_until.iter().enumerate() {
+        if Some(index) == exclude {
+            continue;
+        }
+        let until = until.unwrap_or(now);
+        if best.is_none_or(|(_, best_until)| until < best_until) {
+            best = Some((index, until));
+        }
+    }
+    let (index, _) = best.unwrap_or((start, now));
+    state.next_host = (index + 1) % count;
+    index
+}
+
+/// 起播窗口 = anchor 起连续 `STARTUP_WORKERS` 块（通常 1 MiB）；全部就绪才放开 8 路。
+fn startup_window_ready(state: &State) -> bool {
+    let total = state.blocks.len() as u64;
+    if total == 0 {
+        return true;
+    }
+    let start = state.startup_anchor.min(total - 1);
+    let end = (start + STARTUP_WORKERS as u64).min(total);
+    state.blocks[start as usize..end as usize]
+        .iter()
+        .all(|status| *status == 2)
+}
+
+/// 只有当前 epoch 的 reader 能移动播放头；旧连接不能把预取拽回旧位置。
+fn move_playhead(state: &mut State, epoch: u64, block: u64) -> bool {
+    if state.epoch != epoch || state.playhead == block {
+        return false;
+    }
+    state.playhead = block;
+    true
+}
+
 fn fetch_block(shared: &Shared, block: u64) -> Result<(), String> {
     let start = block * BLOCK_SIZE;
     let end_exclusive = (start + BLOCK_SIZE).min(shared.size);
@@ -375,15 +545,48 @@ fn fetch_block(shared: &Shared, block: u64) -> Result<(), String> {
         if shared.shutdown.load(Ordering::Acquire) {
             return Err("PikPak 本地串流已停止".to_owned());
         }
-        match fetch_range(&shared.agent, &shared.upstream, start, end, expected) {
+        let (host, url) = {
+            let mut state = lock(shared);
+            let host = pick_host(&mut state, Instant::now(), None);
+            state.block_host[block as usize] = Some(host);
+            (host, shared.upstreams[host].clone())
+        };
+        match fetch_range(&shared.agent, &url, start, end, expected) {
             Ok(bytes) => {
                 shared
                     .file
                     .write_all_at(&bytes, start)
                     .map_err(|error| format!("写入 PikPak 临时文件失败：{error}"))?;
+                let mut state = lock(shared);
+                if let Some(until) = state.host_avoid_until.get_mut(host) {
+                    *until = None;
+                }
+                state.probe_done = true;
+                if state.preferred_host.is_none() {
+                    state.preferred_host = Some(host);
+                    eprintln!("[ani-qt] PikPak 锁定节点 {}", host_label(&url));
+                }
                 return Ok(());
             }
             Err(error) => {
+                eprintln!(
+                    "[ani-qt] PikPak 节点 {} 分块 {block} 失败：{error}；冷却 {}s",
+                    host_label(&url),
+                    HOST_COOLDOWN.as_secs()
+                );
+                {
+                    let mut state = lock(shared);
+                    if let Some(until) = state.host_avoid_until.get_mut(host) {
+                        *until = Some(Instant::now() + HOST_COOLDOWN);
+                    }
+                    if state.preferred_host == Some(host) {
+                        state.preferred_host = None;
+                    }
+                    if state.blocks[block as usize] == 2 {
+                        // 对冲/其他 worker 已经补齐这个块，不必再重试。
+                        return Ok(());
+                    }
+                }
                 last_error = error;
                 if attempt + 1 < FETCH_RETRIES {
                     thread::sleep(Duration::from_millis(200 * (attempt as u64 + 1)));
@@ -395,6 +598,98 @@ fn fetch_block(shared: &Shared, block: u64) -> Result<(), String> {
         "PikPak 分块读取失败（{} 字节 @ {start}）：{last_error}",
         expected
     ))
+}
+
+/// 首块同时向两个节点要，谁先给字节用谁；只对起播块做一次。
+fn hedge_first_block(shared: Arc<Shared>) {
+    let (block, exclude) = {
+        let mut state = lock(&shared);
+        loop {
+            if shared.shutdown.load(Ordering::Acquire) {
+                return;
+            }
+            if !shared.prime && !state.started {
+                state = shared
+                    .cond
+                    .wait_timeout(state, WORKER_WAKE)
+                    .unwrap_or_else(|error| error.into_inner())
+                    .0;
+                continue;
+            }
+            if state.hedge_started || shared.upstreams.len() < 2 {
+                return;
+            }
+            let block = if state.started {
+                state.startup_anchor
+            } else {
+                0
+            };
+            if block >= state.blocks.len() as u64 || matches!(state.blocks[block as usize], 2 | 3) {
+                return;
+            }
+            let Some(exclude) = state.block_host[block as usize] else {
+                state = shared
+                    .cond
+                    .wait_timeout(state, WORKER_WAKE)
+                    .unwrap_or_else(|error| error.into_inner())
+                    .0;
+                continue;
+            };
+            state.hedge_started = true;
+            break (block, Some(exclude));
+        }
+    };
+
+    let host = {
+        let mut state = lock(&shared);
+        if state.blocks[block as usize] == 2 {
+            return;
+        }
+        pick_host(&mut state, Instant::now(), exclude)
+    };
+    let start = block * BLOCK_SIZE;
+    let end_exclusive = (start + BLOCK_SIZE).min(shared.size);
+    let expected = (end_exclusive - start) as usize;
+    let url = shared.upstreams[host].clone();
+    let began = Instant::now();
+    match fetch_range(&shared.agent, &url, start, end_exclusive - 1, expected) {
+        Ok(bytes) => {
+            if shared.file.write_all_at(&bytes, start).is_err() {
+                return;
+            }
+            let mut state = lock(&shared);
+            let hit = state.blocks[block as usize] != 2;
+            if hit {
+                state.blocks[block as usize] = 2;
+                state.probe_done = true;
+                if state.preferred_host.is_none() {
+                    state.preferred_host = Some(host);
+                }
+                if !state.startup_done && startup_window_ready(&state) {
+                    state.startup_done = true;
+                }
+                shared.cond.notify_all();
+            }
+            drop(state);
+            if hit {
+                eprintln!(
+                    "[ani-qt] PikPak 首块对冲命中 {}（{} ms）",
+                    host_label(&url),
+                    began.elapsed().as_millis()
+                );
+            }
+        }
+        Err(error) => {
+            eprintln!("[ani-qt] PikPak 首块对冲失败 {}：{error}", host_label(&url));
+            let mut state = lock(&shared);
+            if let Some(until) = state.host_avoid_until.get_mut(host) {
+                *until = Some(Instant::now() + HOST_COOLDOWN);
+            }
+            if state.preferred_host == Some(host) {
+                state.preferred_host = None;
+            }
+        }
+    }
 }
 
 fn fetch_range(
@@ -487,10 +782,16 @@ fn respond(request: tiny_http::Request, shared: Arc<Shared>, content_type: &'sta
 
     let length = (end - start + 1) as usize;
     let primary = is_primary_range(length);
-    {
+    let epoch = {
         let mut state = lock(&shared);
         if primary {
+            state.epoch = state.epoch.wrapping_add(1);
             state.playhead = start / BLOCK_SIZE;
+            state.startup_anchor = state.playhead;
+            state.startup_done |= startup_window_ready(&state);
+            state.probe_done |= state.startup_done;
+            // 旧位置的探测块随 seek 一起作废，避免它们跟新位置抢连接。
+            state.urgent.clear();
         } else {
             let first = start / BLOCK_SIZE;
             let last = end / BLOCK_SIZE;
@@ -499,15 +800,22 @@ fn respond(request: tiny_http::Request, shared: Arc<Shared>, content_type: &'sta
                     state.urgent.push(block);
                 }
             }
+            if !state.started {
+                state.startup_anchor = first;
+                state.startup_done |= startup_window_ready(&state);
+                state.probe_done |= state.startup_done;
+            }
         }
+        state.started = true;
         reset_failures(&mut state);
         shared.cond.notify_all();
-    }
+        state.epoch
+    };
     eprintln!(
         "[ani-qt] PikPak 本地串流请求：bytes {start}-{end}/{}（{} 字节）",
         shared.size, length
     );
-    let reader = match RangeReader::new(Arc::clone(&shared), start, end + 1, primary) {
+    let reader = match RangeReader::new(Arc::clone(&shared), start, end + 1, primary, epoch) {
         Ok(reader) => reader,
         Err(error) => {
             eprintln!("[ani-qt] PikPak 本地串流打开失败：{error}");
@@ -545,10 +853,17 @@ struct RangeReader {
     end: u64,
     file: File,
     primary: bool,
+    epoch: u64,
 }
 
 impl RangeReader {
-    fn new(shared: Arc<Shared>, start: u64, end: u64, primary: bool) -> io::Result<Self> {
+    fn new(
+        shared: Arc<Shared>,
+        start: u64,
+        end: u64,
+        primary: bool,
+        epoch: u64,
+    ) -> io::Result<Self> {
         let file = shared.file.try_clone()?;
         Ok(Self {
             shared,
@@ -556,6 +871,7 @@ impl RangeReader {
             end,
             file,
             primary,
+            epoch,
         })
     }
 }
@@ -568,16 +884,17 @@ impl Read for RangeReader {
         let block = self.position / BLOCK_SIZE;
         {
             let mut state = lock(&self.shared);
-            if self.primary && state.playhead != block {
-                state.playhead = block;
+            if self.primary && move_playhead(&mut state, self.epoch, block) {
                 self.shared.cond.notify_all();
             }
             loop {
+                let stale = self.epoch != state.epoch;
                 if self.shared.shutdown.load(Ordering::Acquire) {
                     return Ok(0);
                 }
                 match state.blocks.get(block as usize).copied().unwrap_or(3) {
                     2 => break,
+                    3 if stale => return Ok(0),
                     3 => {
                         let message = state
                             .error
@@ -586,11 +903,27 @@ impl Read for RangeReader {
                         return Err(io::Error::other(message));
                     }
                     _ => {
-                        state = self
-                            .shared
-                            .cond
-                            .wait(state)
-                            .unwrap_or_else(|error| error.into_inner());
+                        if stale && state.blocks[block as usize] == 0 {
+                            // 新位置已经接管；旧连接不再为旧位置领新块。
+                            return Ok(0);
+                        }
+                        if stale {
+                            let (next, timeout) = self
+                                .shared
+                                .cond
+                                .wait_timeout(state, Duration::from_secs(2))
+                                .unwrap_or_else(|error| error.into_inner());
+                            state = next;
+                            if timeout.timed_out() && state.blocks[block as usize] != 2 {
+                                return Ok(0);
+                            }
+                        } else {
+                            state = self
+                                .shared
+                                .cond
+                                .wait(state)
+                                .unwrap_or_else(|error| error.into_inner());
+                        }
                     }
                 }
             }
@@ -656,6 +989,12 @@ fn header(name: &str, value: &str) -> Header {
     Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("固定的本地串流响应头")
 }
 
+/// 日志里只打主机名，不把带签名的完整 URL 写出去。
+fn host_label(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split(['/', '?']).next().unwrap_or(rest)
+}
+
 fn content_type(file_name: &str) -> &'static str {
     match file_name
         .rsplit_once('.')
@@ -693,6 +1032,14 @@ mod tests {
 
     impl Upstream {
         fn start(data: Vec<u8>) -> Self {
+            Self::start_with_status(data, 206)
+        }
+
+        fn start_failing() -> Self {
+            Self::start_with_status(vec![0; BLOCK_SIZE as usize], 500)
+        }
+
+        fn start_with_status(data: Vec<u8>, status: u16) -> Self {
             let server = Arc::new(Server::http("127.0.0.1:0").expect("upstream bind"));
             let addr = server.server_addr().to_ip().expect("upstream addr");
             let url = format!("http://{addr}/file");
@@ -700,6 +1047,10 @@ mod tests {
             let accept = Arc::clone(&server);
             let handle = thread::spawn(move || {
                 for request in accept.incoming_requests() {
+                    if status != 206 {
+                        let _ = request.respond(Response::empty(StatusCode(status)));
+                        continue;
+                    }
                     let range = request
                         .headers()
                         .iter()
@@ -717,7 +1068,7 @@ mod tests {
                         header("Content-Range", &format!("bytes {start}-{end}/{total}")),
                     ];
                     let _ = request.respond(Response::new(
-                        StatusCode(206),
+                        StatusCode(status),
                         headers,
                         Cursor::new(body),
                         Some(length),
@@ -757,13 +1108,71 @@ mod tests {
         let len = blocks.len();
         State {
             playhead,
+            epoch: 0,
+            started: true,
+            startup_anchor: playhead,
+            probe_done: true,
+            startup_done: true,
+            preferred_host: None,
             blocks,
             claims: vec![0; len],
             claimed_at: vec![Instant::now(); len],
+            block_host: vec![None; len],
             next_claim: 0,
             urgent: Vec::new(),
+            next_host: 0,
+            host_avoid_until: vec![None; 1],
+            hedge_started: false,
             error: None,
         }
+    }
+
+    #[test]
+    fn pick_host_skips_nodes_in_cooldown() {
+        let now = Instant::now();
+        let mut state = test_state(0, vec![0]);
+        state.host_avoid_until = vec![Some(now + HOST_COOLDOWN), None, None];
+        assert_eq!(pick_host(&mut state, now, None), 1);
+        assert_eq!(pick_host(&mut state, now, Some(1)), 2);
+        state.host_avoid_until = vec![Some(now + HOST_COOLDOWN); 3];
+        state.host_avoid_until[2] = Some(now + Duration::from_secs(1));
+        assert_eq!(pick_host(&mut state, now, None), 2);
+    }
+
+    #[test]
+    fn preferred_host_is_reused_until_it_cools_down() {
+        let now = Instant::now();
+        let mut state = test_state(0, vec![0]);
+        state.host_avoid_until = vec![None; 3];
+        state.preferred_host = Some(2);
+        assert_eq!(pick_host(&mut state, now, None), 2);
+        assert_eq!(pick_host(&mut state, now, Some(2)), 0);
+        state.host_avoid_until[2] = Some(now + HOST_COOLDOWN);
+        assert_eq!(pick_host(&mut state, now, None), 1);
+    }
+
+    #[test]
+    fn startup_window_needs_the_whole_first_mib() {
+        let mut state = test_state(4, vec![0; 12]);
+        state.blocks[4] = 2;
+        state.blocks[5] = 2;
+        state.blocks[6] = 2;
+        assert!(!startup_window_ready(&state));
+        state.blocks[7] = 2;
+        assert!(startup_window_ready(&state));
+
+        let tail = test_state(10, vec![2; 11]);
+        assert!(startup_window_ready(&tail));
+    }
+
+    #[test]
+    fn only_the_current_epoch_moves_the_playhead() {
+        let mut state = test_state(0, vec![0; 4]);
+        state.epoch = 2;
+        assert!(!move_playhead(&mut state, 1, 3));
+        assert_eq!(state.playhead, 0);
+        assert!(move_playhead(&mut state, 2, 3));
+        assert_eq!(state.playhead, 3);
     }
 
     #[test]
@@ -845,7 +1254,8 @@ mod tests {
         file.set_len(1024).expect("len");
         file.write_all_at(b"hello", 0).expect("write");
         let shared = Arc::new(Shared {
-            upstream: String::new(),
+            upstreams: Vec::new(),
+            prime: true,
             token: String::new(),
             size: 1024,
             file: file.try_clone().expect("clone"),
@@ -854,7 +1264,7 @@ mod tests {
             shutdown: AtomicBool::new(false),
             agent: ureq::Agent::new_with_defaults(),
         });
-        let mut reader = RangeReader::new(Arc::clone(&shared), 0, 5, true).expect("reader");
+        let mut reader = RangeReader::new(Arc::clone(&shared), 0, 5, true, 0).expect("reader");
         let mut buffer = [0u8; 8];
         assert_eq!(reader.read(&mut buffer).expect("read"), 5);
         assert_eq!(&buffer[..5], b"hello");
@@ -867,8 +1277,13 @@ mod tests {
             .map(|index| (index % 251) as u8)
             .collect::<Vec<_>>();
         let mut upstream = Upstream::start(data.clone());
-        let mut proxy =
-            RangeProxy::start(&upstream.url, data.len() as u64, "episode.mkv").expect("proxy");
+        let mut proxy = RangeProxy::start(
+            &[upstream.url.clone()],
+            data.len() as u64,
+            "episode.mkv",
+            true,
+        )
+        .expect("proxy");
         let agent = ureq::Agent::new_with_defaults();
 
         let mut response = agent
@@ -910,5 +1325,36 @@ mod tests {
 
         proxy.stop();
         upstream.stop();
+    }
+
+    #[test]
+    fn proxy_fails_over_to_a_sibling_host() {
+        let data = (0..BLOCK_SIZE * 2 + 123)
+            .map(|index| (index % 251) as u8)
+            .collect::<Vec<_>>();
+        let mut bad = Upstream::start_failing();
+        let mut good = Upstream::start(data.clone());
+        let mut proxy = RangeProxy::start(
+            &[bad.url.clone(), good.url.clone()],
+            data.len() as u64,
+            "episode.mkv",
+            true,
+        )
+        .expect("proxy");
+        let agent = ureq::Agent::new_with_defaults();
+
+        let body = agent
+            .get(proxy.url())
+            .header("Range", "bytes=0-1023")
+            .call()
+            .expect("range request")
+            .body_mut()
+            .read_to_vec()
+            .expect("range body");
+        assert_eq!(body, data[..1024]);
+
+        proxy.stop();
+        bad.stop();
+        good.stop();
     }
 }
