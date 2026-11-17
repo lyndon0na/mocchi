@@ -207,6 +207,12 @@ pub struct SessionSettings {
     pub vulkan: bool,
     /// 内置 Anime4K 画质增强；`Off` 时不碰用户的 `glsl-shaders`。
     pub anime4k: Anime4kMode,
+    /// 缓冲低于阈值后等多久再出首帧；`None` = 使用 mpv 默认值。
+    pub cache_pause_wait: Option<f64>,
+    /// mpv `demuxer-max-bytes`；`None` = 使用 mpv 默认值（150 MiB）。
+    pub demuxer_max_bytes: Option<u64>,
+    /// mpv `demuxer-max-back-bytes`；`None` = 使用 mpv 默认值（50 MiB）。
+    pub demuxer_max_back_bytes: Option<u64>,
 }
 
 impl SessionSettings {
@@ -231,6 +237,9 @@ impl SessionSettings {
             input_conf: None,
             vulkan: true,
             anime4k: Anime4kMode::Off,
+            cache_pause_wait: None,
+            demuxer_max_bytes: None,
+            demuxer_max_back_bytes: None,
         }
     }
 }

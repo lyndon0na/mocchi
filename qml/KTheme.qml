@@ -134,6 +134,9 @@ Item {
     readonly property color mediaText: theme.chromeText
     readonly property color mediaTextMuted: Qt.rgba(theme.mediaText.r, theme.mediaText.g,
                                                     theme.mediaText.b, 0.6)
+    /// 进度条已缓存区间：介于轨道与已播放之间，预览已下载到本地的部分。
+    readonly property color mediaCache: Qt.rgba(theme.mediaText.r, theme.mediaText.g,
+                                                theme.mediaText.b, 0.36)
 
     // —— 圆角与间距 ——
     readonly property int radiusSmall: 4

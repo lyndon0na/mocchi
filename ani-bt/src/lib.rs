@@ -10,7 +10,7 @@
 //! - 不做 RSS、自动搜源、做种策略和下载管理。
 
 mod config;
-mod range;
+pub mod range;
 mod select;
 mod server;
 mod session;

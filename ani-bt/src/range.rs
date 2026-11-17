@@ -1,12 +1,12 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RangeError {
+pub enum RangeError {
     Unsatisfiable,
 }
 
 /// 解析单段 `Range`；返回闭区间 `(start, end)`。
 ///
 /// 多段范围只取第一段：mpv / ffmpeg 播放本地文件时只需要单段。
-pub(crate) fn parse_range(header: &str, len: u64) -> Result<Option<(u64, u64)>, RangeError> {
+pub fn parse_range(header: &str, len: u64) -> Result<Option<(u64, u64)>, RangeError> {
     if len == 0 {
         return Err(RangeError::Unsatisfiable);
     }

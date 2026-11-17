@@ -89,6 +89,8 @@ Item {
     property int speedPercent: 100
     property string osdText: ""
     property var chapters: []
+    property string lastCacheRangesJson: ""
+    property var cacheRanges: []
     property int hoveredChapter: -1
     property real chapterHoverX: 0
     property real chapterTipY: 0
@@ -149,6 +151,23 @@ Item {
         }
     }
 
+    function refreshCacheRanges() {
+        if (backend === null) {
+            cacheRanges = []
+            return
+        }
+        var text = backend.cacheRangesJson || "[]"
+        if (text === lastCacheRangesJson)
+            return
+        lastCacheRangesJson = text
+        try {
+            var value = JSON.parse(text)
+            cacheRanges = Array.isArray(value) ? value : []
+        } catch (error) {
+            cacheRanges = []
+        }
+    }
+
     function scheduleNext(next) {
         if (!next || !next.item)
             return
@@ -182,6 +201,7 @@ Item {
         if (backend === null)
             return
         refreshSources()
+        refreshCacheRanges()
         syncEpisodeContext()
         if (!page.speedOpen)
             page.speedPercent = Math.round(backend.speed * 100)
@@ -1002,6 +1022,7 @@ Item {
     Component.onCompleted: {
         refreshSources()
         refreshChapters()
+        refreshCacheRanges()
         speedPercent = Math.round(backend.speed * 100)
         syncEpisodeContext()
     }
@@ -1316,12 +1337,25 @@ Item {
                 }
 
                 background: Rectangle {
+                    id: seekTrack
                     x: seekSlider.leftPadding
                     y: seekSlider.topPadding + seekSlider.availableHeight / 2 - height / 2
                     width: seekSlider.availableWidth
                     height: 3
                     radius: height / 2
                     color: page.theme.chromeTrack
+
+                    Repeater {
+                        model: page.cacheRanges
+
+                        delegate: Rectangle {
+                            x: modelData[0] * seekTrack.width
+                            width: Math.max(0, (modelData[1] - modelData[0]) * seekTrack.width)
+                            height: seekTrack.height
+                            radius: Math.min(seekTrack.radius, width / 2)
+                            color: page.theme.mediaCache
+                        }
+                    }
 
                     Rectangle {
                         width: seekSlider.visualPosition * parent.width

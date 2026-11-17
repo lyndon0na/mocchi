@@ -12,6 +12,7 @@ use ani_bt::{local_cache, Config as BtConfig, Event as BtEvent, Session as BtSes
 use crate::history::{
     episode_key, is_finished, HistoryItem, HistoryStore, PlaybackMeta, SourceKind,
 };
+use crate::pikpak::stream::RangeProxy;
 use crate::pikpak::worker::{self, Command as PikPakCommand, PlaybackEvent};
 use crate::player::embed;
 use crate::player::language::PreferredLanguage;
@@ -31,6 +32,10 @@ const AUTO_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 const AUTO_BT_START_TIMEOUT: Duration = Duration::from_secs(20);
 /// 自动播放最多保留的候选数，手动换源也受这个上限约束。
 const AUTO_PLAN_LIMIT: usize = 6;
+/// PikPak 串流的前向 demuxer 缓存：够覆盖网络抖动，又不会预取几分钟。
+const PIKPAK_DEMUXER_MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// PikPak 串流允许回退的 demuxer 缓存。
+const PIKPAK_DEMUXER_MAX_BACK_BYTES: u64 = 16 * 1024 * 1024;
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -50,6 +55,7 @@ pub mod qobject {
         #[qproperty(f64, position, READ, NOTIFY = changed)]
         #[qproperty(f64, duration, READ, NOTIFY = changed)]
         #[qproperty(bool, buffering, READ, NOTIFY = changed)]
+        #[qproperty(QString, cache_ranges_json, cxx_name = "cacheRangesJson", READ, NOTIFY = changed)]
         #[qproperty(bool, has_video, cxx_name = "hasVideo", READ, NOTIFY = changed)]
         #[qproperty(QString, error, READ, NOTIFY = changed)]
         #[qproperty(i32, volume, READ, NOTIFY = changed)]
@@ -348,6 +354,7 @@ pub struct PlayerRust {
     position: f64,
     duration: f64,
     buffering: bool,
+    cache_ranges_json: QString,
     has_video: bool,
     error: QString,
     volume: i32,
@@ -381,6 +388,8 @@ pub struct PlayerRust {
     resolve_deadline: Option<Instant>,
     pikpak_events: Arc<Mutex<Vec<PlaybackEvent>>>,
     pikpak_generation: u64,
+    /// 当前 PikPak 播放的本地多连接串流；换源/停止时随手丢掉。
+    pikpak_proxy: Option<RangeProxy>,
     playback_source: String,
     context_subject_id: i32,
     context_episode: f64,
@@ -421,6 +430,7 @@ impl Default for PlayerRust {
             position: 0.0,
             duration: 0.0,
             buffering: false,
+            cache_ranges_json: QString::from("[]"),
             has_video: false,
             error: QString::default(),
             volume: saved.volume,
@@ -454,6 +464,7 @@ impl Default for PlayerRust {
             resolve_deadline: None,
             pikpak_events: worker::service().playback_events(),
             pikpak_generation: 0,
+            pikpak_proxy: None,
             playback_source: String::new(),
             context_subject_id: 0,
             context_episode: 0.0,
@@ -932,6 +943,7 @@ impl qobject::Player {
             rust.flush_progress(false);
             rust.current = None;
             rust.cancel_pikpak();
+            rust.pikpak_proxy.take();
             rust.clear_auto();
             rust.playback_source.clear();
         }
@@ -1208,6 +1220,7 @@ impl qobject::Player {
             rust.flush_progress(false);
             rust.current = None;
             rust.cancel_pikpak();
+            rust.pikpak_proxy.take();
             rust.clear_auto();
             rust.auto_plan = Some(AutoPlan {
                 base: base.clone(),
@@ -1564,6 +1577,7 @@ impl qobject::Player {
             rust.flush_progress(false);
             rust.current = None;
             rust.cancel_pikpak();
+            rust.pikpak_proxy.take();
         }
         embed::stop();
         self.as_mut().stop_bt();
@@ -1673,6 +1687,7 @@ impl qobject::Player {
             rust.flush_progress(false);
             rust.current = None;
             rust.pikpak_generation = 0;
+            rust.pikpak_proxy.take();
             rust.resolving = false;
             rust.resolve_status = QString::default();
         }
@@ -2009,6 +2024,7 @@ impl qobject::Player {
             let finished = rust.flush_progress(ended);
             rust.current = None;
             rust.cancel_pikpak();
+            rust.pikpak_proxy.take();
             rust.clear_auto();
             rust.playback_source.clear();
             rust.file_name = QString::default();
@@ -2075,6 +2091,7 @@ impl qobject::Player {
             }
             rust.current = None;
             rust.cancel_pikpak();
+            rust.pikpak_proxy.take();
         }
         embed::shutdown_all();
         self.as_mut().stop_bt();
@@ -2516,6 +2533,7 @@ impl qobject::Player {
                     url,
                     label,
                     file_name,
+                    size,
                 } if generation == rust.pikpak_generation => {
                     rust.resolving = false;
                     rust.resolve_status = QString::default();
@@ -2551,9 +2569,26 @@ impl qobject::Player {
                         let generation = rust.embed_generation;
                         move |event| push_event(&events, generation, event)
                     };
+                    rust.pikpak_proxy.take();
+                    rust.cache_ranges_json = QString::from("[]");
+                    let play_url = match RangeProxy::start(&url, size, &file_name) {
+                        Ok(proxy) => {
+                            let local = proxy.url().to_owned();
+                            eprintln!("[ani-qt] PikPak 本地多连接串流已就绪：{} 字节", size);
+                            rust.pikpak_proxy = Some(proxy);
+                            settings.cache_pause_wait = Some(0.5);
+                            settings.demuxer_max_bytes = Some(PIKPAK_DEMUXER_MAX_BYTES);
+                            settings.demuxer_max_back_bytes = Some(PIKPAK_DEMUXER_MAX_BACK_BYTES);
+                            local
+                        }
+                        Err(error) => {
+                            eprintln!("[ani-qt] PikPak 本地多连接代理启动失败，改用直链：{error}");
+                            url.clone()
+                        }
+                    };
                     eprintln!("[ani-qt] PikPak 已就绪：{}（{}）", display_title, label);
                     match embed::start(
-                        &url,
+                        &play_url,
                         &display_title,
                         Arc::new(Cancel::default()),
                         PlaybackExtras {
@@ -2573,6 +2608,7 @@ impl qobject::Player {
                             rust.error = QString::default();
                         }
                         Err(reason) => {
+                            rust.pikpak_proxy.take();
                             rust.has_video = false;
                             rust.buffering = false;
                             rust.status = QString::from("PikPak 播放失败");
@@ -2597,6 +2633,7 @@ impl qobject::Player {
                     rust.resolve_status = QString::default();
                     rust.resolve_deadline = None;
                     rust.pikpak_generation = 0;
+                    rust.pikpak_proxy.take();
                     if let Some(context) = rust.current.clone() {
                         let source = context.meta.source.clone();
                         rust.current = None;
@@ -2654,6 +2691,7 @@ impl qobject::Player {
                     rust.bt_picker_hint = 0.0;
                     rust.bt_picker_visible = false;
                     rust.current = None;
+                    rust.pikpak_proxy.take();
                     rust.error = QString::from(reason.as_str());
                     rust.status = QString::from("播放失败");
                     if auto_start_failed {
@@ -2797,6 +2835,17 @@ impl qobject::Player {
             rust.refresh_auto_props();
             rust.error = QString::from("当前资源没有数据，可以换下一个源");
             rust.status = QString::from("当前资源没有数据");
+            changed = true;
+        }
+
+        if let Some(proxy) = rust.pikpak_proxy.as_ref() {
+            let cache_ranges = proxy.cached_ranges_json();
+            if rust.cache_ranges_json.to_string() != cache_ranges {
+                rust.cache_ranges_json = QString::from(cache_ranges.as_str());
+                changed = true;
+            }
+        } else if rust.cache_ranges_json.to_string() != "[]" {
+            rust.cache_ranges_json = QString::from("[]");
             changed = true;
         }
 

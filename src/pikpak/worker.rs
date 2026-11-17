@@ -43,6 +43,7 @@ pub enum PlaybackEvent {
         url: String,
         label: String,
         file_name: String,
+        size: u64,
     },
     /// `reason` 为空表示静默回退（例如未登录），不额外打扰用户。
     Fallback {
@@ -540,6 +541,7 @@ impl Worker {
                         url: resolved.url,
                         label: resolved.label,
                         file_name: resolved.file_name,
+                        size: resolved.size,
                     });
                     return;
                 }

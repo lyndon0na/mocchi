@@ -574,6 +574,21 @@ fn create_mpv(
                 return Err(err);
             }
         }
+        if let Some(wait) = settings.cache_pause_wait {
+            if let Err(err) = init.set_option("cache-pause-wait", wait.to_string().as_str()) {
+                eprintln!("[ani-qt] 内嵌播放器 cache-pause-wait 设置失败：{err}");
+            }
+        }
+        for (name, bytes) in [
+            ("demuxer-max-bytes", settings.demuxer_max_bytes),
+            ("demuxer-max-back-bytes", settings.demuxer_max_back_bytes),
+        ] {
+            if let Some(bytes) = bytes {
+                if let Err(err) = init.set_option(name, bytes.to_string().as_str()) {
+                    eprintln!("[ani-qt] 内嵌播放器 {name} 设置失败：{err}");
+                }
+            }
+        }
         // 内置预设开启时覆盖 embed-mpv.conf 的 glsl-shaders；关闭时保留用户配置。
         match anime4k::option_value(settings.anime4k) {
             Ok(Some(value)) => {
