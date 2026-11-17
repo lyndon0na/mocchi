@@ -38,6 +38,8 @@ Item {
     // 点击播放时立即写入的上下文，播放器右栏不必等搜源/开播后才出现。
     property var playContext: null
     property bool autoPlayPending: false
+    // 先用该集上次的片源开播；失败时再退回搜索。
+    property bool historyPlayPending: false
     property bool episodeSearchBusy: false
     property bool episodeSearchFailed: false
     property string episodeSearchMessage: ""
@@ -398,12 +400,48 @@ Item {
             playTitle: playTitle
         }
         playContext = episodeRequest
+        if (backend && (episodeType === undefined || episodeType === 0)
+                && backend.playEpisodeFromHistory(subjectId, number, 0,
+                                                  episodeId === undefined ? 0 : episodeId)) {
+            historyPlayPending = true
+            autoPlayPending = false
+            episodeSearchBusy = false
+            episodeSearchFailed = false
+            episodeSearchMessage = ""
+            playRequested()
+            finishHistoryPlay()
+            return
+        }
+        historyPlayPending = false
+        beginEpisodeSearch()
+        playRequested()
+    }
+
+    function beginEpisodeSearch() {
         autoPlayPending = true
         episodeSearchBusy = true
         episodeSearchFailed = false
         episodeSearchMessage = "正在搜索本集片源…"
-        source.search(subjectId, number, JSON.stringify(titles))
-        playRequested()
+        source.search(episodeRequest.subjectId, episodeRequest.episode,
+                      JSON.stringify(episodeRequest.titles))
+    }
+
+    // 历史片源打不开（缓存被删、文件不在了、取链或 BT 报错）时，退回普通搜源。
+    function finishHistoryPlay() {
+        if (!historyPlayPending || !backend || !episodeRequest)
+            return
+        if (backend.hasVideo) {
+            historyPlayPending = false
+            return
+        }
+        if (backend.error.length === 0)
+            return
+        if (backend.contextSubjectId !== episodeRequest.subjectId
+                || Math.abs(backend.contextEpisode - episodeRequest.episode) > 0.01)
+            return
+        historyPlayPending = false
+        episodeSearchFailed = false
+        beginEpisodeSearch()
     }
 
     // 首页「待看」直接开播：先切到对应番剧，让播放器右侧剧集面板在后台补齐；
@@ -472,6 +510,7 @@ Item {
     function cancelAutoPlay() {
         var pending = autoPlayPending
         autoPlayPending = false
+        historyPlayPending = false
         episodeSearchBusy = false
         episodeSearchFailed = false
         episodeSearchMessage = ""
@@ -482,6 +521,7 @@ Item {
 
     function clearPlayContext() {
         playContext = null
+        historyPlayPending = false
     }
 
     function openEpisodeSourceDialog() {
@@ -594,6 +634,7 @@ Item {
         target: page.backend
         function onChanged() {
             page.syncResume()
+            page.finishHistoryPlay()
         }
     }
 

@@ -9,7 +9,9 @@ use cxx_qt_lib::QString;
 
 use ani_bt::{local_cache, Config as BtConfig, Event as BtEvent, Session as BtSession};
 
-use crate::history::{is_finished, HistoryStore, PlaybackMeta, SourceKind};
+use crate::history::{
+    episode_key, is_finished, HistoryItem, HistoryStore, PlaybackMeta, SourceKind,
+};
 use crate::pikpak::worker::{self, Command as PikPakCommand, PlaybackEvent};
 use crate::player::embed;
 use crate::player::language::PreferredLanguage;
@@ -203,6 +205,17 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "resumeHistory"]
         fn resume_history(self: Pin<&mut Self>, key: QString);
+
+        /// 该集已有观看记录时，直接复用上次的片源与播放方式；返回是否命中。
+        #[qinvokable]
+        #[cxx_name = "playEpisodeFromHistory"]
+        fn play_episode_from_history(
+            self: Pin<&mut Self>,
+            subject_id: i32,
+            episode: f64,
+            episode_type: i32,
+            episode_id: i32,
+        ) -> bool;
 
         #[qinvokable]
         #[cxx_name = "removeHistory"]
@@ -1997,6 +2010,30 @@ impl qobject::Player {
             self.as_mut().notify();
             return;
         };
+        self.as_mut().open_history_item(item);
+    }
+
+    pub fn play_episode_from_history(
+        mut self: Pin<&mut Self>,
+        subject_id: i32,
+        episode: f64,
+        episode_type: i32,
+        episode_id: i32,
+    ) -> bool {
+        let key = episode_key(subject_id, episode_type, episode);
+        let item = self.as_mut().rust_mut().history.get(&key).cloned();
+        let Some(mut item) = item else {
+            return false;
+        };
+        if episode_id > 0 {
+            item.episode_id = episode_id;
+        }
+        self.as_mut().rust_mut().clear_auto();
+        self.as_mut().open_history_item(item);
+        true
+    }
+
+    fn open_history_item(mut self: Pin<&mut Self>, item: HistoryItem) {
         let context = PlaybackContext::from_history(&item);
         if item.source_kind == SourceKind::Local {
             self.as_mut()
