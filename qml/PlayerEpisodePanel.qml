@@ -12,6 +12,8 @@ Rectangle {
     property var theme
     property var backend
     property var episodePage
+    property var playContext: null
+    property bool usePlayContext: false
     property var bangumi: null
     property var sources: []
     property bool searchBusy: false
@@ -28,6 +30,20 @@ Rectangle {
     readonly property var watchedStates: episodePage
         ? (episodePage.episodeStates || ({})) : ({})
     readonly property var subject: episodePage ? episodePage.subject : null
+    // 搜源期间后端还停在上一条上下文，先用播放请求；开播后以后端为准。
+    readonly property var activeContext: usePlayContext ? playContext : null
+    readonly property int contextEpisode: activeContext
+        ? (activeContext.episode || 0)
+        : (backend ? backend.contextEpisode : 0)
+    readonly property int contextEpisodeType: activeContext
+        ? (activeContext.episodeType || 0)
+        : (backend ? backend.contextEpisodeType : 0)
+    readonly property int contextEpisodeId: activeContext
+        ? (activeContext.episodeId || 0)
+        : (backend ? backend.contextEpisodeId : 0)
+    readonly property string contextEpisodeLabel: activeContext
+        ? (activeContext.episodeLabel || "")
+        : (backend ? backend.contextEpisodeLabel : "")
 
     readonly property var mainEpisodes: {
         if (!episodePage || !Array.isArray(episodePage.episodes))
@@ -47,11 +63,11 @@ Rectangle {
     }
 
     readonly property int currentIndex: {
-        if (!backend || backend.contextEpisodeType !== 0 || backend.contextEpisode <= 0)
+        if (contextEpisodeType !== 0 || contextEpisode <= 0)
             return -1
         var list = mainEpisodes
         for (var i = 0; i < list.length; ++i) {
-            if (Math.abs(episodeNumber(list[i]) - backend.contextEpisode) < 0.01)
+            if (Math.abs(episodeNumber(list[i]) - contextEpisode) < 0.01)
                 return i
         }
         return -1
@@ -73,12 +89,18 @@ Rectangle {
     readonly property string subjectTitle: {
         if (subject && subject.title)
             return subject.title
+        if (activeContext && activeContext.subjectTitle)
+            return activeContext.subjectTitle
         if (backend && backend.title) {
             var split = backend.title.indexOf(" · ")
             return split > 0 ? backend.title.slice(0, split) : backend.title
         }
         return "剧集"
     }
+
+    readonly property string subjectCover: subject && subject.cover
+        ? subject.cover
+        : (activeContext && activeContext.cover ? activeContext.cover : "")
 
     readonly property string subjectMeta: {
         if (!subject)
@@ -96,10 +118,10 @@ Rectangle {
     readonly property string currentLabel: {
         if (currentEpisode && episodePage)
             return episodePage.episodeLabel(currentEpisode)
-        if (backend && backend.contextEpisodeLabel.length > 0)
-            return backend.contextEpisodeLabel
-        if (backend && backend.contextEpisode > 0)
-            return "第 " + Math.round(backend.contextEpisode) + " 集"
+        if (contextEpisodeLabel.length > 0)
+            return contextEpisodeLabel
+        if (contextEpisode > 0)
+            return "第 " + Math.round(contextEpisode) + " 集"
         return ""
     }
 
@@ -109,7 +131,7 @@ Rectangle {
     readonly property string currentMeta: {
         if (!currentEpisode) {
             var extra = []
-            if (backend && backend.contextEpisodeType !== 0)
+            if (contextEpisodeType !== 0)
                 extra.push("非本篇")
             if (searchBusy && searchMessage.length > 0)
                 extra.push(searchMessage)
@@ -127,7 +149,7 @@ Rectangle {
         return parts.join(" · ")
     }
 
-    readonly property int commentEpisodeId: backend ? backend.contextEpisodeId : 0
+    readonly property int commentEpisodeId: contextEpisodeId
 
     readonly property var comments: {
         if (!bangumi || commentEpisodeId <= 0
@@ -228,7 +250,7 @@ Rectangle {
                 Image {
                     id: cover
                     anchors.fill: parent
-                    source: panel.subject && panel.subject.cover ? panel.subject.cover : ""
+                    source: panel.subjectCover
                     asynchronous: true
                     cache: true
                     fillMode: Image.PreserveAspectCrop

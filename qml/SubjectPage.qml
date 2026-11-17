@@ -35,6 +35,8 @@ Item {
     property int resumeEpisodeId: 0
     property string lastContinueJson: ""
     property var episodeRequest: null
+    // 点击播放时立即写入的上下文，播放器右栏不必等搜源/开播后才出现。
+    property var playContext: null
     property bool autoPlayPending: false
     property bool episodeSearchBusy: false
     property bool episodeSearchFailed: false
@@ -371,10 +373,11 @@ Item {
             episodeDialog.open()
             return
         }
-        startAutoPlay(number, episodeDialog.episodeLabel, episodeDialog.titles, item.id)
+        startAutoPlay(number, episodeDialog.episodeLabel, episodeDialog.titles,
+                      item.id, null, item.ep_type)
     }
 
-    function startAutoPlay(number, label, titles, episodeId, meta) {
+    function startAutoPlay(number, label, titles, episodeId, meta, episodeType) {
         var metaTitle = meta && meta.subjectTitle ? meta.subjectTitle : ""
         var title = metaTitle.length > 0
             ? metaTitle
@@ -386,6 +389,7 @@ Item {
         episodeRequest = {
             subjectId: subjectId,
             episode: number,
+            episodeType: episodeType === undefined ? 0 : episodeType,
             episodeId: episodeId === undefined ? 0 : episodeId,
             subjectTitle: title,
             episodeLabel: label,
@@ -393,6 +397,7 @@ Item {
             titles: titles,
             playTitle: playTitle
         }
+        playContext = episodeRequest
         autoPlayPending = true
         episodeSearchBusy = true
         episodeSearchFailed = false
@@ -406,11 +411,7 @@ Item {
     function playOnDeck(item) {
         if (!item || item.subject_id <= 0)
             return
-        if (subjectId !== item.subject_id) {
-            subjectId = item.subject_id
-        } else if (episodes.length === 0) {
-            load()
-        }
+        ensureSubject(item.subject_id)
         var titles = []
         if (item.title && item.title.length > 0)
             titles.push(item.title)
@@ -424,7 +425,7 @@ Item {
         startAutoPlay(Math.round(item.episode), label, titles, item.episode_id || 0, {
             subjectTitle: item.title,
             cover: item.cover
-        })
+        }, 0)
     }
 
     function finishAutoPlay() {
@@ -476,6 +477,11 @@ Item {
         episodeSearchMessage = ""
         if (pending && source)
             source.clear()
+        playContext = null
+    }
+
+    function clearPlayContext() {
+        playContext = null
     }
 
     function openEpisodeSourceDialog() {
@@ -539,7 +545,8 @@ Item {
     function playNextEpisode(item) {
         if (!item)
             return
-        startAutoPlay(episodeNumber(item), episodeLabel(item), subjectTitles(), item.id)
+        startAutoPlay(episodeNumber(item), episodeLabel(item), subjectTitles(),
+                      item.id, null, item.ep_type)
     }
 
     onSubjectIdChanged: {
@@ -1519,6 +1526,17 @@ Item {
         onPlayRequested: {
             page.episodeSearchFailed = false
             page.episodeSearchMessage = ""
+            page.playContext = {
+                subjectId: episodeDialog.subjectId,
+                episode: episodeDialog.episodeNumber,
+                episodeType: episodeDialog.episodeType,
+                episodeId: episodeDialog.episodeId,
+                subjectTitle: episodeDialog.subjectTitle,
+                episodeLabel: episodeDialog.episodeLabel,
+                cover: episodeDialog.subjectCover,
+                titles: episodeDialog.titles,
+                playTitle: episodeDialog.playTitle
+            }
             page.playRequested()
         }
     }

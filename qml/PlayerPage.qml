@@ -13,6 +13,7 @@ Item {
     property var backend
     property var theme
     property var episodePage: null
+    property var playContext: null
     property var bangumi: null
     property bool active: false
     property bool isFullscreen: false
@@ -37,10 +38,18 @@ Item {
     property bool preFullscreenPanelOpen: true
 
     readonly property int episodePanelWidth: 300
+    readonly property bool playContextCurrent: playContext && playContext.subjectId > 0
+        && (episodeSearchBusy || episodeSearchFailed
+            || backend === null
+            || backend.contextSubjectId !== playContext.subjectId
+            || backend.contextEpisode <= 0)
+    readonly property int contextSubjectId: playContextCurrent
+        ? playContext.subjectId
+        : (backend !== null ? backend.contextSubjectId : 0)
     readonly property bool episodePanelAvailable: backend !== null
-        && backend.contextSubjectId > 0
+        && contextSubjectId > 0
         && episodePage !== null
-        && episodePage.subjectId === backend.contextSubjectId
+        && episodePage.subjectId === contextSubjectId
     readonly property bool episodePanelShown: episodePanelAvailable
         && episodePanelOpen
 
@@ -51,6 +60,12 @@ Item {
         } else {
             episodePanelOpen = preFullscreenPanelOpen
         }
+    }
+
+    onPlayContextChanged: {
+        if (episodePage && playContext && playContext.subjectId > 0
+                && episodePage.subjectId !== playContext.subjectId)
+            episodePage.ensureSubject(playContext.subjectId)
     }
 
     property bool seeking: false
@@ -165,9 +180,14 @@ Item {
     function syncEpisodeContext() {
         if (backend === null || episodePage === null)
             return
-        var id = backend.contextSubjectId
+        var id = contextSubjectId
         if (id > 0 && episodePage.subjectId !== id)
             episodePage.ensureSubject(id)
+    }
+
+    function clearPlayContext() {
+        if (episodePage && episodePage.clearPlayContext)
+            episodePage.clearPlayContext()
     }
 
     function stepVolume(delta) {
@@ -565,6 +585,7 @@ Item {
         ]
         onAccepted: {
             page.currentVideo = String(selectedFile)
+            page.clearPlayContext()
             page.backend.openFile(page.currentVideo, "")
         }
     }
@@ -583,6 +604,7 @@ Item {
         id: btDialog
         backend: page.backend
         theme: page.theme
+        onPlayRequested: page.clearPlayContext()
     }
 
     BtEpisodeDialog {
@@ -885,6 +907,8 @@ Item {
         theme: page.theme
         backend: page.backend
         episodePage: page.episodePage
+        playContext: page.playContext
+        usePlayContext: page.playContextCurrent
         bangumi: page.bangumi
         sources: page.sources
         searchBusy: page.episodeSearchBusy
