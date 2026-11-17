@@ -21,6 +21,7 @@ Item {
     signal toggleFullscreen()
     signal retrySearchRequested()
     signal chooseSourceRequested()
+    signal sourceSearchRequested()
     signal nextPlayRequested(var item)
     signal episodePlayRequested(var item)
 
@@ -28,6 +29,19 @@ Item {
     property bool chromeVisible: true
     property string lastSourcesJson: ""
     property var sources: []
+    property var sourceMenuAnchor: null
+    readonly property real sourceMenuPreferredWidth: {
+        var itemPadding = page.theme.gapSm * 2
+        var markerWidth = 32
+        var widest = sourceMetrics.advanceWidth("换下一个源") + itemPadding
+        for (var i = 0; i < page.sources.length; ++i) {
+            var label = page.sources[i].label || ""
+            widest = Math.max(widest,
+                sourceMetrics.advanceWidth(label) + itemPadding + markerWidth)
+        }
+        return Math.min(Math.max(184, widest + page.theme.gapXs * 2),
+            Math.max(184, page.width - 32))
+    }
     property var pendingNext: null
     property int pendingNextSeconds: 5
     property bool episodeSearchBusy: false
@@ -527,6 +541,13 @@ Item {
         padding: page.theme.gapSm
         spacing: page.theme.gapSm
 
+        property bool elideText: false
+
+        FontMetrics {
+            id: itemMetrics
+            font: control.font
+        }
+
         contentItem: IconLabel {
             spacing: control.spacing
             display: control.display
@@ -534,7 +555,12 @@ Item {
             icon.width: 20
             icon.height: 20
             icon.color: control.enabled ? page.theme.mediaText : page.theme.mediaTextMuted
-            text: control.text
+            text: control.elideText
+                ? itemMetrics.elidedText(control.text, Text.ElideRight,
+                    Math.max(0, control.availableWidth
+                        - ((control.icon.name || "").length > 0
+                            ? control.icon.width + control.spacing : 0)))
+                : control.text
             font: control.font
             color: control.enabled ? page.theme.mediaText : page.theme.mediaTextMuted
             mirrored: control.mirrored
@@ -773,7 +799,7 @@ Item {
         Column {
             anchors.centerIn: parent
             spacing: 10
-            visible: page.episodeSearchBusy
+            visible: page.episodeSearchBusy && !page.backend.hasVideo
 
             ChromeSpinner {
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -793,6 +819,7 @@ Item {
             width: Math.min(parent.width - 48, 440)
             spacing: 10
             visible: page.episodeSearchFailed
+                     && !page.backend.hasVideo
                      && !page.backend.resolving && !page.backend.btActive
 
             Label {
@@ -827,7 +854,7 @@ Item {
                 }
 
                 PlayerActionButton {
-                    text: "选择片源…"
+                    text: "选择资源…"
                     icon.name: "view-list-details"
                     icon.width: 16
                     icon.height: 16
@@ -920,14 +947,15 @@ Item {
             page.showChrome()
         }
         onSourceRequested: function (index) {
+            episodePanel.sourceMode = false
             if (page.backend !== null)
                 page.backend.playSource(index)
             page.showChrome()
         }
-        onNextSourceRequested: {
-            if (page.backend !== null)
-                page.backend.playNextSource()
+        // 面板只有当前资源的 0-1 条候选时，点按钮补拉候选。
+        onSourcesRequested: {
             page.showChrome()
+            page.sourceSearchRequested()
         }
     }
 
@@ -1003,13 +1031,13 @@ Item {
     onEpisodeSearchBusyChanged: {
         if (!page.episodeSearchBusy || page.backend === null)
             return
-        // 切集后先清掉上一集的候选，避免面板在搜源期间还显示旧片源。
+        // 切集后先清掉上一集的候选，避免面板在搜源期间还显示旧资源。
         page.sources = []
         page.lastSourcesJson = ""
     }
 
     onEpisodeSearchFailedChanged: {
-        // 搜源失败时旧片源通常还在播，恢复它的候选方便继续换源。
+        // 搜源失败时旧资源通常还在播，恢复它的候选方便继续换源。
         if (page.episodeSearchFailed)
             page.refreshSources()
     }
@@ -1116,7 +1144,7 @@ Item {
                 selected: page.episodePanelOpen
                 theme: page.theme
                 iconName: "layout-sidebar"
-                Accessible.name: qsTr("剧集与片源")
+                Accessible.name: qsTr("剧集与资源")
                 onClicked: {
                     page.closeFloatingPanels()
                     page.episodePanelOpen = !page.episodePanelOpen
@@ -1128,10 +1156,18 @@ Item {
                 visible: page.sources.length > 1
                 theme: page.theme
                 iconName: "refresh"
-                Accessible.name: qsTr("切换片源")
+                Accessible.name: qsTr("切换资源")
                 onClicked: {
                     page.closeFloatingPanels()
-                    sourceMenu.open()
+                    if (page.episodePanelAvailable) {
+                        page.episodePanelOpen = true
+                        episodePanel.sourceMode = true
+                        if (page.sources.length <= 1)
+                            page.sourceSearchRequested()
+                    } else {
+                        page.sourceMenuAnchor = sourceButton
+                        sourceMenu.open()
+                    }
                 }
             }
 
@@ -1702,14 +1738,21 @@ Item {
         when: !volumeSlider.pressed
     }
 
+    FontMetrics {
+        id: sourceMetrics
+    }
+
     PlayerMenu {
         id: sourceMenu
         parent: page
+        width: page.sourceMenuPreferredWidth
 
         onAboutToShow: {
-            var anchor = sourceButton.mapToItem(page, 0, 0)
-            x = Math.min(page.width - width - 8, anchor.x + sourceButton.width - width)
-            y = anchor.y + sourceButton.height
+            var item = page.sourceMenuAnchor || sourceButton
+            var anchor = item.mapToItem(page, 0, 0)
+            x = Math.max(8, Math.min(page.width - width - 8,
+                anchor.x + item.width - width))
+            y = Math.min(page.height - height - 8, anchor.y + item.height + 4)
         }
 
         PlayerMenuItem {
@@ -1725,6 +1768,7 @@ Item {
                 required property var modelData
 
                 text: modelData.label
+                elideText: true
                 checkable: true
                 checked: modelData.active
                 onTriggered: page.backend.playSource(modelData.index)

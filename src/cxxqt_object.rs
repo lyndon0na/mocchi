@@ -194,6 +194,22 @@ pub mod qobject {
             episode_id: i32,
         );
 
+        /// 只把候选资源装进选源计划供面板预览，不开始播放，也不打断当前播放。
+        #[qinvokable]
+        #[cxx_name = "previewSources"]
+        fn preview_sources(
+            self: Pin<&mut Self>,
+            releases_json: QString,
+            title: QString,
+            subject_id: i32,
+            episode: f64,
+            episode_type: i32,
+            subject_title: QString,
+            episode_label: QString,
+            cover: QString,
+            episode_id: i32,
+        );
+
         #[qinvokable]
         #[cxx_name = "playNextSource"]
         fn play_next_source(self: Pin<&mut Self>);
@@ -206,7 +222,7 @@ pub mod qobject {
         #[cxx_name = "resumeHistory"]
         fn resume_history(self: Pin<&mut Self>, key: QString);
 
-        /// 该集已有观看记录时，直接复用上次的片源与播放方式；返回是否命中。
+        /// 该集已有观看记录时，直接复用上次的资源与播放方式；返回是否命中。
         #[qinvokable]
         #[cxx_name = "playEpisodeFromHistory"]
         fn play_episode_from_history(
@@ -549,6 +565,8 @@ struct AutoPlan {
     stage_deadline: Option<Instant>,
     /// 自动回退只允许一次；手动换源不受这个标记影响。
     fallback_used: bool,
+    /// 只加载候选给界面预览，还没有真正开始播放。
+    preview: bool,
 }
 
 fn normal_title(title: QString) -> String {
@@ -584,7 +602,7 @@ fn episode_number(episode: f64) -> Option<u32> {
     None
 }
 
-/// 候选片源在本地已有完整 BT 缓存时直接走本地，省掉一次 PikPak 取链。
+/// 候选资源在本地已有完整 BT 缓存时直接走本地，省掉一次 PikPak 取链。
 ///
 /// 只读缓存的元数据和目标文件已分配的磁盘块，不联网。点集、自动回退和
 /// 手动换源都走这里，行为和续播保持同一套判断。
@@ -729,6 +747,14 @@ impl PlayerRust {
             self.sources_json = QString::from("[]");
             return;
         };
+        // 预览态还没开始播，用当前实际播放的源标记勾选；其余情况按计划下标标记。
+        let playing_source = if plan.preview {
+            self.current
+                .as_ref()
+                .map(|context| context.meta.source.clone())
+        } else {
+            None
+        };
         self.can_try_next_source = plan.index + 1 < plan.candidates.len();
         let items = plan
             .candidates
@@ -738,7 +764,11 @@ impl PlayerRust {
                 serde_json::json!({
                     "index": index,
                     "label": candidate.label,
-                    "active": index == plan.index,
+                    "active": if plan.preview {
+                        playing_source.as_deref() == Some(candidate.source.as_str())
+                    } else {
+                        index == plan.index
+                    },
                 })
             })
             .collect::<Vec<_>>();
@@ -1108,7 +1138,7 @@ impl qobject::Player {
             .open_playback_source(source, context, prefer_pikpak && is_pikpak_source);
     }
 
-    /// 自动选一条片源开播：本地已有完整缓存的候选直接开本地，否则先探测
+    /// 自动选一条资源开播：本地已有完整缓存的候选直接开本地，否则先探测
     /// 前两条 PikPak 缓存，再只启动一条候选。
     #[allow(clippy::too_many_arguments)]
     pub fn play_best(
@@ -1127,8 +1157,8 @@ impl qobject::Player {
         if candidates.is_empty() {
             let mut rust = self.as_mut().rust_mut();
             rust.clear_auto();
-            rust.error = QString::from("没有可用的片源候选");
-            rust.status = QString::from("片源不可用");
+            rust.error = QString::from("没有可用的资源候选");
+            rust.status = QString::from("资源不可用");
             drop(rust);
             self.as_mut().notify();
             return;
@@ -1146,7 +1176,7 @@ impl qobject::Player {
             cover.to_string(),
             String::new(),
         );
-        // 按候选顺序找第一条本地已完整缓存的片源；命中就不必再探测 PikPak，
+        // 按候选顺序找第一条本地已完整缓存的资源；命中就不必再探测 PikPak，
         // 也不该因为探测结果换成另一条需要重新取链的候选。
         let cached_index = candidates.iter().position(|candidate| {
             candidate.prefer_pikpak && has_complete_cache(&candidate.source, episode)
@@ -1192,6 +1222,7 @@ impl qobject::Player {
                 probe_deadline: probing.then(|| Instant::now() + AUTO_PROBE_TIMEOUT),
                 stage_deadline: None,
                 fallback_used: false,
+                preview: false,
             });
             rust.refresh_auto_props();
         }
@@ -1257,6 +1288,55 @@ impl qobject::Player {
         self.as_mut().notify();
     }
 
+    /// 只把候选资源装进选源计划供面板展示，不开始播放、不打断当前播放。
+    #[allow(clippy::too_many_arguments)]
+    pub fn preview_sources(
+        mut self: Pin<&mut Self>,
+        releases_json: QString,
+        title: QString,
+        subject_id: i32,
+        episode: f64,
+        episode_type: i32,
+        subject_title: QString,
+        episode_label: QString,
+        cover: QString,
+        episode_id: i32,
+    ) {
+        let candidates = source_plan::plan(&releases_json.to_string(), AUTO_PLAN_LIMIT);
+        if candidates.is_empty() {
+            self.as_mut().notify();
+            return;
+        }
+        let base = PlaybackContext::new(
+            candidates[0].source.clone(),
+            normal_title(title),
+            subject_id,
+            episode,
+            episode_type,
+            episode_id,
+            subject_title.to_string(),
+            episode_label.to_string(),
+            cover.to_string(),
+            String::new(),
+        );
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.auto_plan = Some(AutoPlan {
+                base,
+                candidates,
+                probe_indices: Vec::new(),
+                index: 0,
+                phase: AutoPhase::Stopped,
+                probe_deadline: None,
+                stage_deadline: None,
+                fallback_used: false,
+                preview: true,
+            });
+            rust.refresh_auto_props();
+        }
+        self.as_mut().notify();
+    }
+
     fn start_auto_candidate(mut self: Pin<&mut Self>, index: usize, note: Option<String>) {
         let (source, context, prefer_pikpak, label, cached) = {
             let mut rust = self.as_mut().rust_mut();
@@ -1269,6 +1349,7 @@ impl qobject::Player {
                 }
                 let candidate = plan.candidates[index].clone();
                 plan.index = index;
+                plan.preview = false;
                 plan.phase = AutoPhase::Starting;
                 plan.probe_deadline = None;
                 plan.stage_deadline = Some(Instant::now() + AUTO_PIKPAK_TIMEOUT);
@@ -1281,7 +1362,7 @@ impl qobject::Player {
                 });
                 (candidate, context)
             };
-            // 完整缓存命中的候选直接走 BT，PikPak 只服务没缓存的片源。
+            // 完整缓存命中的候选直接走 BT，PikPak 只服务没缓存的资源。
             let cached = candidate.prefer_pikpak
                 && has_complete_cache(&candidate.source, context.meta.episode);
             rust.auto_probe_generation = 0;
@@ -1365,7 +1446,7 @@ impl qobject::Player {
                 }
                 rust.refresh_auto_props();
                 rust.error = QString::from(reason.as_str());
-                rust.status = QString::from("当前片源不可用，可以手动换源");
+                rust.status = QString::from("当前资源不可用，可以手动换源");
                 rust.resolving = false;
                 rust.resolve_deadline = None;
                 drop(rust);
@@ -1377,7 +1458,7 @@ impl qobject::Player {
                 plan.stage_deadline = None;
             }
             rust.error = QString::default();
-            rust.status = QString::from(format!("{reason}，正在尝试下一个片源…").as_str());
+            rust.status = QString::from(format!("{reason}，正在尝试下一个资源…").as_str());
             index + 1
         };
         self.as_mut().start_auto_candidate(next, Some(reason));
@@ -2172,7 +2253,7 @@ impl qobject::Player {
                                 continue;
                             }
                         }
-                        auto_advance = Some(String::from("这个片源里没有找到当前集"));
+                        auto_advance = Some(String::from("这个资源里没有找到当前集"));
                         changed = true;
                         continue;
                     }
@@ -2692,7 +2773,7 @@ impl qobject::Player {
             auto_start = Some(0);
             changed = true;
         } else if stage_expired {
-            eprintln!("[ani-qt] 自动选源：当前片源启动超时，保留候选等待手动换源");
+            eprintln!("[ani-qt] 自动选源：当前资源启动超时，保留候选等待手动换源");
             worker::service().cancel_playback();
             if let Some(session) = rust.bt.take() {
                 session.stop();
@@ -2714,8 +2795,8 @@ impl qobject::Player {
                 plan.stage_deadline = None;
             }
             rust.refresh_auto_props();
-            rust.error = QString::from("当前片源没有数据，可以换下一个源");
-            rust.status = QString::from("当前片源没有数据");
+            rust.error = QString::from("当前资源没有数据，可以换下一个源");
+            rust.status = QString::from("当前资源没有数据");
             changed = true;
         }
 

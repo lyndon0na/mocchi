@@ -235,6 +235,7 @@ ApplicationWindow {
         onToggleFullscreen: root.toggleFullscreen()
         onRetrySearchRequested: subjectPage.retryEpisodePlay()
         onChooseSourceRequested: subjectPage.openEpisodeSourceDialog()
+        onSourceSearchRequested: subjectPage.loadEpisodeSources()
         onNextPlayRequested: function (item) { subjectPage.playNextEpisode(item) }
         onEpisodePlayRequested: function (item) { subjectPage.playNextEpisode(item) }
     }

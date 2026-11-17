@@ -1,6 +1,6 @@
 [package]
 name = "ani-bt"
-description = "ani-qt 的按需 BT 片源与本地串流"
+description = "ani-qt 的按需 BT 资源与本地串流"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"

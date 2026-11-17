@@ -28,7 +28,7 @@ Dialog {
         ? subjectTitle + (episodeLabel.length > 0 ? " · " + episodeLabel : "")
         : episodeLabel
 
-    title: "选择片源"
+    title: "选择资源"
     modal: true
     width: 720
     height: 600
@@ -92,7 +92,7 @@ Dialog {
 
             Label {
                 text: dialog.source
-                    ? (dialog.source.busy ? "正在搜索片源…" : dialog.source.status)
+                    ? (dialog.source.busy ? "正在搜索资源…" : dialog.source.status)
                     : ""
                 color: dialog.theme.textMuted
                 font.pixelSize: dialog.theme.fontMeta

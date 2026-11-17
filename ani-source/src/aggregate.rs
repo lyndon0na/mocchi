@@ -1,4 +1,4 @@
-//! 并行查询多个公开片源站，合并、去重并统一排序。
+//! 并行查询多个公开资源站，合并、去重并统一排序。
 
 use std::collections::HashMap;
 
@@ -67,7 +67,7 @@ impl Provider for Sources {
                 }
                 Err(_) => {
                     if first_error.is_none() {
-                        first_error = Some(SourceError::Network("片源搜索线程异常退出".to_owned()));
+                        first_error = Some(SourceError::Network("资源搜索线程异常退出".to_owned()));
                     }
                     failed.push(name);
                 }
@@ -76,7 +76,7 @@ impl Provider for Sources {
 
         if success_count == 0 {
             return Err(first_error
-                .unwrap_or_else(|| SourceError::Network("所有片源站点都不可用".to_owned())));
+                .unwrap_or_else(|| SourceError::Network("所有资源站点都不可用".to_owned())));
         }
 
         let mut releases = merge_releases(releases);

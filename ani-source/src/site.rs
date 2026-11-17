@@ -193,7 +193,7 @@ impl Provider for RssSite {
         if any_success {
             Ok(empty("没有找到本集资源"))
         } else {
-            Err(first_error.unwrap_or_else(|| SourceError::Network("片源搜索失败".to_owned())))
+            Err(first_error.unwrap_or_else(|| SourceError::Network("资源搜索失败".to_owned())))
         }
     }
 

@@ -1,4 +1,4 @@
-//! 用真实片源站数据手动验收：
+//! 用真实资源站数据手动验收：
 
 use ani_source::{Provider, SourceQuery, Sources};
 

@@ -4,7 +4,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// 播放器右侧常驻面板：当前剧集信息、本篇选集、当前片源。
+// 播放器右侧常驻面板：当前剧集信息（含换源入口）、本篇选集、临时资源模式、本集吐槽。
 // 只负责展示和发信号，选源 / 开播仍由详情页和播放器后端处理。
 Rectangle {
     id: panel
@@ -20,10 +20,12 @@ Rectangle {
     property bool searchFailed: false
     property string searchMessage: ""
     property bool commentsMode: false
+    // 资源模式：选集列表临时被候选资源列表覆盖，选完自动回到选集。
+    property bool sourceMode: false
 
     signal episodeRequested(var item)
     signal sourceRequested(int index)
-    signal nextSourceRequested()
+    signal sourcesRequested()
 
     color: theme ? theme.surface : "transparent"
 
@@ -186,12 +188,19 @@ Rectangle {
             ensureComments(false)
     }
 
+    onSourceModeChanged: {
+        if (sourceMode)
+            commentsMode = false
+    }
+
     onCommentEpisodeIdChanged: {
         if (commentsMode)
             ensureComments(false)
     }
 
     onVisibleChanged: {
+        if (!visible)
+            sourceMode = false
         if (visible && commentsMode)
             ensureComments(false)
     }
@@ -305,7 +314,7 @@ Rectangle {
                 id: currentColumn
                 anchors.fill: parent
                 anchors.leftMargin: panel.theme ? panel.theme.gapMd : 12
-                anchors.rightMargin: panel.theme ? panel.theme.gapMd : 12
+                anchors.rightMargin: (panel.theme ? panel.theme.gapMd : 12) + 40
                 anchors.topMargin: panel.theme ? panel.theme.gapSm : 8
                 anchors.bottomMargin: panel.theme ? panel.theme.gapSm : 8
                 spacing: 3
@@ -322,7 +331,7 @@ Rectangle {
                 Label {
                     Layout.fillWidth: true
                     text: panel.currentTitle.length > 0
-                        ? panel.currentTitle : (panel.searchBusy ? "正在搜索本集片源…" : "暂无剧集标题")
+                        ? panel.currentTitle : (panel.searchBusy ? "正在搜索本集资源…" : "暂无剧集标题")
                     color: panel.theme ? panel.theme.textPrimary : "transparent"
                     font.pixelSize: panel.theme ? panel.theme.fontMeta : 12
                     wrapMode: Text.Wrap
@@ -343,12 +352,34 @@ Rectangle {
                     elide: Text.ElideRight
                 }
             }
+
+            PlayerIconButton {
+                id: switchSourceButton
+                anchors.right: parent.right
+                anchors.rightMargin: panel.theme ? panel.theme.gapSm : 8
+                anchors.verticalCenter: parent.verticalCenter
+                selected: panel.sourceMode
+                theme: panel.theme
+                iconName: "switch-horizontal"
+                iconSize: 16
+                iconColor: panel.theme ? panel.theme.textPrimary : "transparent"
+                hoverColor: panel.theme ? panel.theme.hover : "transparent"
+                pressedColor: panel.theme ? panel.theme.selected : "transparent"
+                selectedColor: panel.theme ? panel.theme.selected : "transparent"
+                Accessible.name: qsTr("切换资源")
+                onClicked: {
+                    panel.sourceMode = !panel.sourceMode
+                    if (panel.sourceMode && panel.sources.length <= 1)
+                        panel.sourcesRequested()
+                }
+            }
         }
 
         Rectangle {
             id: modeBar
             Layout.fillWidth: true
             Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
+            visible: !panel.sourceMode
             implicitHeight: 30
             radius: panel.theme ? panel.theme.radiusControl : 5
             color: panel.theme ? panel.theme.base : "transparent"
@@ -641,7 +672,7 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
-            visible: !panel.commentsMode
+            visible: !panel.commentsMode && !panel.sourceMode
             spacing: panel.theme ? panel.theme.gapSm : 8
 
             Label {
@@ -672,7 +703,7 @@ Rectangle {
             id: episodeList
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: !panel.commentsMode
+            visible: !panel.commentsMode && !panel.sourceMode
             clip: true
             spacing: 2
             model: panel.mainEpisodes
@@ -773,22 +804,14 @@ Rectangle {
             }
         }
 
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
-            visible: !panel.commentsMode
-            implicitHeight: 1
-            color: panel.theme ? panel.theme.hairline : "transparent"
-        }
-
         RowLayout {
             Layout.fillWidth: true
             Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
-            visible: !panel.commentsMode
+            visible: panel.sourceMode
             spacing: panel.theme ? panel.theme.gapSm : 8
 
             Label {
-                text: "片源"
+                text: "选择资源"
                 color: panel.theme ? panel.theme.textPrimary : "transparent"
                 font.pixelSize: panel.theme ? panel.theme.fontMeta : 12
                 font.bold: true
@@ -796,45 +819,41 @@ Rectangle {
 
             Label {
                 text: panel.sources.length > 0
-                    ? panel.sources.length + " 个候选" : ""
+                    ? panel.sources.length + " 条" : ""
                 color: panel.theme ? panel.theme.textMuted : "transparent"
                 font.pixelSize: panel.theme ? panel.theme.fontCaption : 11
             }
 
             Item { Layout.fillWidth: true }
-
-            PlayerIconButton {
-                theme: panel.theme
-                iconName: "refresh"
-                iconSize: 16
-                iconColor: panel.theme ? panel.theme.textPrimary : "transparent"
-                hoverColor: panel.theme ? panel.theme.hover : "transparent"
-                pressedColor: panel.theme ? panel.theme.selected : "transparent"
-                enabled: panel.backend && panel.backend.canTryNextSource
-                Accessible.name: qsTr("换下一个源")
-                onClicked: panel.nextSourceRequested()
-            }
         }
 
         Label {
             Layout.fillWidth: true
+            Layout.fillHeight: true
             Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
-            visible: !panel.commentsMode && (panel.sources.length === 0 || panel.searchBusy)
+            visible: panel.sourceMode
+                && (panel.sources.length === 0 || panel.searchBusy)
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
             text: panel.searchBusy
-                ? "正在搜索本集片源…"
+                ? "正在搜索本集资源…"
                 : (panel.backend && panel.backend.resolving
-                    ? "正在解析片源…" : "暂无候选片源")
-            color: panel.theme ? panel.theme.textMuted : "transparent"
+                    ? "正在解析资源…"
+                    : (panel.searchFailed && panel.searchMessage.length > 0
+                        ? panel.searchMessage : "暂无可用资源"))
+            color: panel.searchFailed && panel.searchMessage.length > 0
+                ? (panel.theme ? panel.theme.danger : "transparent")
+                : (panel.theme ? panel.theme.textMuted : "transparent")
             font.pixelSize: panel.theme ? panel.theme.fontCaption : 11
-            elide: Text.ElideRight
+            wrapMode: Text.Wrap
         }
 
         ListView {
             id: sourceList
             Layout.fillWidth: true
-            Layout.preferredHeight: panel.sources.length === 0 || panel.searchBusy
-                ? 0 : Math.min(132, panel.sources.length * 40)
-            visible: !panel.commentsMode && panel.sources.length > 0 && !panel.searchBusy
+            Layout.fillHeight: true
+            visible: panel.sourceMode && panel.sources.length > 0
+                && !panel.searchBusy
             clip: true
             spacing: 2
             model: panel.sources
@@ -850,7 +869,7 @@ Rectangle {
                 readonly property bool active: !!modelData.active
 
                 width: ListView.view.width
-                height: 38
+                height: 40
                 radius: panel.theme ? panel.theme.radiusControl : 5
                 color: active
                     ? (panel.theme ? panel.theme.selected : "transparent")
@@ -859,13 +878,17 @@ Rectangle {
 
                 HoverHandler {
                     id: sourceHover
-                    cursorShape: sourceRow.active
-                        ? Qt.ArrowCursor : Qt.PointingHandCursor
+                    cursorShape: Qt.PointingHandCursor
                 }
 
                 TapHandler {
-                    enabled: !sourceRow.active
-                    onTapped: panel.sourceRequested(sourceRow.modelData.index)
+                    onTapped: {
+                        if (sourceRow.active) {
+                            panel.sourceMode = false
+                        } else {
+                            panel.sourceRequested(sourceRow.modelData.index)
+                        }
+                    }
                 }
 
                 RowLayout {
@@ -880,6 +903,8 @@ Rectangle {
                         text: sourceRow.modelData.label
                         color: panel.theme ? panel.theme.textPrimary : "transparent"
                         font.pixelSize: panel.theme ? panel.theme.fontMeta : 12
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 2
                         elide: Text.ElideRight
                     }
 

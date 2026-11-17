@@ -94,7 +94,7 @@ impl Command {
             Self::Logout => "退出登录",
             Self::ForgetCredentials => "忘记密码",
             Self::RetryCaptcha { .. } => "验证后重试",
-            Self::ProbePlayback { .. } => "探测片源",
+            Self::ProbePlayback { .. } => "探测资源",
             Self::ResolvePlayback { .. } => "播放取链",
             Self::Shutdown => "关闭服务",
         }

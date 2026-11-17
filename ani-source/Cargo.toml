@@ -1,6 +1,6 @@
 [package]
 name = "ani-source"
-description = "ani-qt 的番剧片源搜索：AniBT RSS → 候选种子"
+description = "ani-qt 的番剧资源搜索：AniBT RSS → 候选种子"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"

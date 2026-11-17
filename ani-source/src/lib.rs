@@ -1,4 +1,4 @@
-//! 番剧片源搜索：按 Bangumi ID + 集数找到可播放的种子。
+//! 番剧资源搜索：按 Bangumi ID + 集数找到可播放的种子。
 //!
 //! 只做「搜索、排序、拼磁力」三件事，不下载、不解析视频、不碰界面。
 //! 第一版 provider 是 AniBT 的公开 RSS；失败时由调用方回退到手动磁力。
@@ -22,7 +22,7 @@ pub use rank::{episode_covers, rank};
 pub use rss::{parse_feed, Release};
 pub use site::{RssSite, Site, SiteConfig};
 
-/// 一次片源搜索的条件。
+/// 一次资源搜索的条件。
 #[derive(Debug, Clone, Default)]
 pub struct SourceQuery {
     /// Bangumi 的 subject id；0 表示未知，跳过按番剧查询。

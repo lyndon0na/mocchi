@@ -3,7 +3,7 @@
 //! `cargo test embed::tests -- --ignored --nocapture`
 //!
 //! 需要当前会话有 `WAYLAND_DISPLAY` 与 ffmpeg。mpv 连的是进程内代理，
-//! 不会在桌面上开窗口；片源无音轨，不会出声。
+//! 不会在桌面上开窗口；资源无音轨，不会出声。
 
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -43,7 +43,7 @@ fn buffering_covers_cache_seek_and_startup_but_not_user_pause() {
 }
 
 #[test]
-#[ignore = "需要 Wayland 会话与 ffmpeg；手动运行，验证 HDR 片源能出 10bit 帧"]
+#[ignore = "需要 Wayland 会话与 ffmpeg；手动运行，验证 HDR 资源能出 10bit 帧"]
 fn embedded_pipeline_delivers_hdr_frame() {
     if let Err(reason) = available() {
         eprintln!("跳过：{reason}");

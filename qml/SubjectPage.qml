@@ -38,7 +38,10 @@ Item {
     // 点击播放时立即写入的上下文，播放器右栏不必等搜源/开播后才出现。
     property var playContext: null
     property bool autoPlayPending: false
-    // 先用该集上次的片源开播；失败时再退回搜索。
+    // 只拉候选资源给播放器面板换源用，不自动开播。
+    property bool sourceListPending: false
+    property var sourceListRequest: null
+    // 先用该集上次的资源开播；失败时再退回搜索。
     property bool historyPlayPending: false
     property bool episodeSearchBusy: false
     property bool episodeSearchFailed: false
@@ -55,7 +58,7 @@ Item {
     // 标题随内容宽度小幅放大：900 宽约 28px，1180 约 30px，1600 约 32px。
     readonly property int titleSize: Math.round(28 + Math.max(0, Math.min(1,
         (contentWidth - 900) / 540)) * 4)
-    // 封面按横幅高度等比放大，宽度保持 1:1.414 的片源比例。
+    // 封面按横幅高度等比放大，宽度保持 1:1.414 的画面比例。
     readonly property real posterHeight: Math.max(160, Math.round(heroHeight * 0.62))
     readonly property real posterWidth: Math.round(posterHeight / 1.414)
     readonly property int totalEpisodes: subject && subject.total_episodes > 0
@@ -419,14 +422,15 @@ Item {
 
     function beginEpisodeSearch() {
         autoPlayPending = true
+        sourceListPending = false
         episodeSearchBusy = true
         episodeSearchFailed = false
-        episodeSearchMessage = "正在搜索本集片源…"
+        episodeSearchMessage = "正在搜索本集资源…"
         source.search(episodeRequest.subjectId, episodeRequest.episode,
                       JSON.stringify(episodeRequest.titles))
     }
 
-    // 历史片源打不开（缓存被删、文件不在了、取链或 BT 报错）时，退回普通搜源。
+    // 历史资源打不开（缓存被删、文件不在了、取链或 BT 报错）时，退回普通搜源。
     function finishHistoryPlay() {
         if (!historyPlayPending || !backend || !episodeRequest)
             return
@@ -445,7 +449,7 @@ Item {
     }
 
     // 首页「待看」直接开播：先切到对应番剧，让播放器右侧剧集面板在后台补齐；
-    // 片源搜索不等详情返回，标题和封面用首页条目自带的元数据。
+    // 资源搜索不等详情返回，标题和封面用首页条目自带的元数据。
     function playOnDeck(item) {
         if (!item || item.subject_id <= 0)
             return
@@ -467,6 +471,10 @@ Item {
     }
 
     function finishAutoPlay() {
+        if (sourceListPending) {
+            finishSourceList()
+            return
+        }
         if (!autoPlayPending || !source || source.busy)
             return
         if (!episodeRequest
@@ -501,15 +509,93 @@ Item {
             return
         var request = episodeRequest
         autoPlayPending = true
+        sourceListPending = false
         episodeSearchBusy = true
         episodeSearchFailed = false
-        episodeSearchMessage = "正在搜索本集片源…"
+        episodeSearchMessage = "正在搜索本集资源…"
         source.search(request.subjectId, request.episode, JSON.stringify(request.titles))
     }
 
+    // 面板里点「切换资源」时只补拉候选，不自动开播，也不打断当前播放。
+    // 从「继续播放」直接进播放器时没有 episodeRequest，用后端上下文补一份。
+    function currentSourceRequest() {
+        var hasContext = !!backend && backend.contextSubjectId > 0
+            && backend.contextEpisode > 0
+        if (episodeRequest && (!hasContext
+                || (episodeRequest.subjectId === backend.contextSubjectId
+                    && Math.abs(episodeRequest.episode - backend.contextEpisode) < 0.01)))
+            return episodeRequest
+        if (!hasContext)
+            return null
+        var label = backend.contextEpisodeLabel.length > 0
+            ? backend.contextEpisodeLabel
+            : "第 " + Math.round(backend.contextEpisode) + " 集"
+        var baseTitle = subject && subject.title ? subject.title : ""
+        return {
+            subjectId: backend.contextSubjectId,
+            episode: backend.contextEpisode,
+            episodeType: backend.contextEpisodeType || 0,
+            episodeId: backend.contextEpisodeId || 0,
+            subjectTitle: baseTitle,
+            episodeLabel: label,
+            cover: subject && subject.cover ? subject.cover : "",
+            titles: subjectTitles(),
+            playTitle: baseTitle.length > 0 ? baseTitle + " · " + label : label
+        }
+    }
+
+    function loadEpisodeSources() {
+        if (!source || source.busy || autoPlayPending)
+            return
+        var request = currentSourceRequest()
+        if (!request)
+            return
+        sourceListRequest = request
+        sourceListPending = true
+        episodeSearchBusy = true
+        episodeSearchFailed = false
+        episodeSearchMessage = "正在搜索本集资源…"
+        source.search(request.subjectId, request.episode,
+                      JSON.stringify(request.titles))
+    }
+
+    function finishSourceList() {
+        if (!sourceListPending || !source || source.busy
+                || !sourceListRequest || !backend)
+            return
+        if (source.subjectId !== sourceListRequest.subjectId
+                || source.episode !== sourceListRequest.episode)
+            return
+        var request = sourceListRequest
+        sourceListPending = false
+        sourceListRequest = null
+        episodeSearchBusy = false
+        if (source.error.length > 0) {
+            episodeSearchFailed = true
+            episodeSearchMessage = source.error
+            return
+        }
+        var candidates = parseItems(source.releasesJson)
+        if (candidates.length === 0) {
+            episodeSearchFailed = true
+            episodeSearchMessage = source.note.length > 0
+                ? source.note : "没有找到本集资源"
+            return
+        }
+        episodeSearchFailed = false
+        episodeSearchMessage = ""
+        backend.previewSources(source.releasesJson, request.playTitle,
+                               request.subjectId, request.episode,
+                               request.episodeType || 0,
+                               request.subjectTitle, request.episodeLabel,
+                               request.cover, request.episodeId)
+    }
+
     function cancelAutoPlay() {
-        var pending = autoPlayPending
+        var pending = autoPlayPending || sourceListPending
         autoPlayPending = false
+        sourceListPending = false
+        sourceListRequest = null
         historyPlayPending = false
         episodeSearchBusy = false
         episodeSearchFailed = false

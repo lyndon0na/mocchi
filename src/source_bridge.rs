@@ -1,4 +1,4 @@
-//! 片源搜索 QML 桥接：网络在后台线程，GUI 线程只排空事件。
+//! 资源搜索 QML 桥接：网络在后台线程，GUI 线程只排空事件。
 
 use std::collections::HashMap;
 use std::pin::Pin;
@@ -92,7 +92,7 @@ impl Default for SourceRust {
             releases_json: QString::from("[]"),
             error: QString::default(),
             note: QString::default(),
-            status: QString::from("选择集数后搜索片源"),
+            status: QString::from("选择集数后搜索资源"),
             busy: false,
             subject_id: 0,
             episode: 0,
@@ -125,7 +125,7 @@ impl qobject::Source {
             rust.error = QString::default();
             rust.note = QString::default();
             rust.releases_json = QString::from("[]");
-            rust.status = QString::from("正在搜索片源…");
+            rust.status = QString::from("正在搜索资源…");
             let command = Command::Search {
                 subject_id,
                 episode,
@@ -134,8 +134,8 @@ impl qobject::Source {
             };
             if rust.sender.send(command).is_err() {
                 rust.busy = false;
-                rust.status = QString::from("片源搜索服务已停止");
-                rust.error = QString::from("片源搜索服务已停止");
+                rust.status = QString::from("资源搜索服务已停止");
+                rust.error = QString::from("资源搜索服务已停止");
             }
         }
         self.as_mut().notify();
@@ -149,7 +149,7 @@ impl qobject::Source {
             rust.releases_json = QString::from("[]");
             rust.error = QString::default();
             rust.note = QString::default();
-            rust.status = QString::from("选择集数后搜索片源");
+            rust.status = QString::from("选择集数后搜索资源");
         }
         self.as_mut().notify();
     }
@@ -190,7 +190,7 @@ impl qobject::Source {
                                 rust.releases_json = json_qstring(&releases);
                             }
                             None => {
-                                rust.status = QString::from("片源搜索失败");
+                                rust.status = QString::from("资源搜索失败");
                                 rust.releases_json = QString::from("[]");
                             }
                         }

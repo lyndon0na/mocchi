@@ -17,11 +17,11 @@ impl SourceError {
         match self {
             Self::RateLimited {
                 retry_after: Some(seconds),
-            } => format!("片源服务请求过快，请 {seconds} 秒后重试"),
-            Self::RateLimited { retry_after: None } => "片源服务请求过快，请稍后重试".to_owned(),
-            Self::Http { status } => format!("片源服务返回 HTTP {status}"),
-            Self::Network(reason) => format!("片源服务连接失败：{reason}"),
-            Self::Parse(reason) => format!("片源数据解析失败：{reason}"),
+            } => format!("资源服务请求过快，请 {seconds} 秒后重试"),
+            Self::RateLimited { retry_after: None } => "资源服务请求过快，请稍后重试".to_owned(),
+            Self::Http { status } => format!("资源服务返回 HTTP {status}"),
+            Self::Network(reason) => format!("资源服务连接失败：{reason}"),
+            Self::Parse(reason) => format!("资源数据解析失败：{reason}"),
         }
     }
 }
