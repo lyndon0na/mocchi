@@ -4,20 +4,28 @@
 //! 任何一步失败都返回可展示的原因，由播放器决定回退 BT。
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ani_pikpak::{
     sanitize_drive_name, Error, FileInfo, InstantSave, MagnetFile, MagnetListing, PikPakClient,
 };
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 
 /// 秒传文件统一放在 PikPak 根目录下的这个文件夹里。
 pub const TEMP_FOLDER: &str = "tmp";
 
 const LISTING_TTL: Duration = Duration::from_secs(10 * 60);
 const LISTING_CACHE_LIMIT: usize = 32;
+/// 文件 id 跨重启保留 30 天；临时目录被清掉时由 `file_detail` 404 触发重建。
+const FILE_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+const FILE_CACHE_LIMIT: usize = 64;
+const FILE_STORE_VERSION: u32 = 1;
 
 const VIDEO_EXTS: &[&str] = &[
     "mkv", "mp4", "webm", "avi", "mov", "ts", "m2ts", "m4v", "flv", "wmv",
@@ -34,37 +42,369 @@ pub struct Resolved {
     pub url: String,
     pub label: String,
     pub file_name: String,
+    /// 文件总字节数；本地多连接代理用它划块。
+    pub size: u64,
 }
 
 /// 磁力解析结果缓存：自动选源先探测前两条，真正播放时复用同一份文件清单。
-#[derive(Default)]
+///
+/// `files` 和 `resolved` 会按账号写入 `$XDG_STATE_HOME/ani-qt/pikpak/file-ids.json`；
+/// 磁力清单本身只保留在内存里。
 pub struct MagnetCache {
     entries: HashMap<String, (Instant, MagnetListing)>,
+    files: HashMap<String, CachedFileId>,
+    resolved: HashMap<String, ResolvedFile>,
+    account: Option<String>,
+    path: PathBuf,
+}
+
+#[derive(Debug, Clone)]
+struct CachedFileId {
+    id: String,
+    saved_at: u64,
+}
+
+#[derive(Debug, Clone)]
+struct ResolvedFile {
+    file_id: String,
+    file_name: String,
+    size: u64,
+    saved_at: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct StoredFileId {
+    key: String,
+    id: String,
+    saved_at: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct StoredResolvedFile {
+    key: String,
+    file_id: String,
+    file_name: String,
+    size: u64,
+    saved_at: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct FileStore {
+    version: u32,
+    account_id: String,
+    #[serde(default)]
+    files: Vec<StoredFileId>,
+    #[serde(default)]
+    resolved: Vec<StoredResolvedFile>,
 }
 
 impl MagnetCache {
     pub fn new() -> Self {
-        Self::default()
+        Self::at(default_path())
     }
 
-    /// 切换账号后旧缓存里的「已缓存」判断不再可信。
+    fn at(path: PathBuf) -> Self {
+        Self {
+            entries: HashMap::new(),
+            files: HashMap::new(),
+            resolved: HashMap::new(),
+            account: None,
+            path,
+        }
+    }
+
+    /// 会话恢复 / 登录后绑定账号；不同账号不能复用对方的临时文件 id。
+    pub fn bind_account(&mut self, account_id: &str) {
+        let account_id = account_id.trim();
+        if account_id.is_empty() {
+            self.clear();
+            return;
+        }
+        if self.account.as_deref() == Some(account_id) {
+            return;
+        }
+        self.entries.clear();
+        self.files.clear();
+        self.resolved.clear();
+        self.account = Some(account_id.to_owned());
+        self.load();
+    }
+
+    /// 退出登录 / 切换账号时清空内存；磁盘缓存留给下次同账号登录。
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.files.clear();
+        self.resolved.clear();
+        self.account = None;
     }
 
     fn listing(&mut self, client: &PikPakClient, magnet: &str) -> Result<MagnetListing, Error> {
-        if let Some((at, listing)) = self.entries.get(magnet) {
-            if at.elapsed() < LISTING_TTL {
-                return Ok(listing.clone());
-            }
+        if let Some(listing) = self.cached_listing(magnet) {
+            return Ok(listing);
         }
         let listing = client.list_magnet_resources(magnet)?;
+        self.remember_listing(magnet, listing.clone());
+        Ok(listing)
+    }
+
+    pub(crate) fn cached_listing(&mut self, magnet: &str) -> Option<MagnetListing> {
+        let cached = self
+            .entries
+            .get(magnet)
+            .filter(|(at, _)| at.elapsed() < LISTING_TTL)
+            .map(|(_, listing)| listing.clone());
+        if cached.is_none() {
+            self.entries.remove(magnet);
+        }
+        cached
+    }
+
+    pub(crate) fn remember_listing(&mut self, magnet: &str, listing: MagnetListing) {
         if self.entries.len() >= LISTING_CACHE_LIMIT {
             self.entries.clear();
         }
         self.entries
-            .insert(magnet.to_owned(), (Instant::now(), listing.clone()));
-        Ok(listing)
+            .insert(magnet.to_owned(), (Instant::now(), listing));
+    }
+
+    fn file_id(&mut self, magnet: &str, file: &MagnetFile) -> Option<String> {
+        let key = file_key(magnet, file);
+        let now = now_secs();
+        let cached = self
+            .files
+            .get(&key)
+            .filter(|entry| now.saturating_sub(entry.saved_at) < FILE_TTL.as_secs())
+            .map(|entry| entry.id.clone());
+        if cached.is_none() && self.files.remove(&key).is_some() {
+            self.persist();
+        }
+        cached
+    }
+
+    fn remember_file(&mut self, magnet: &str, file: &MagnetFile, id: &str) {
+        let key = file_key(magnet, file);
+        if self.files.len() >= FILE_CACHE_LIMIT && !self.files.contains_key(&key) {
+            if let Some(oldest) = self
+                .files
+                .iter()
+                .min_by_key(|(_, entry)| entry.saved_at)
+                .map(|(key, _)| key.clone())
+            {
+                self.files.remove(&oldest);
+            }
+        }
+        self.files.insert(
+            key,
+            CachedFileId {
+                id: id.to_owned(),
+                saved_at: now_secs(),
+            },
+        );
+        self.persist();
+    }
+
+    fn forget_file(&mut self, magnet: &str, file: &MagnetFile) {
+        if self.files.remove(&file_key(magnet, file)).is_some() {
+            self.persist();
+        }
+    }
+
+    /// 重启后按「磁力 + 集数」直接拿上次的临时文件 id，跳过磁力列表和秒传。
+    fn resolved_file(&mut self, magnet: &str, episode: Option<u32>) -> Option<ResolvedFile> {
+        let key = resolved_key(magnet, episode);
+        let now = now_secs();
+        let entry = match self.resolved.get(&key) {
+            Some(entry) if now.saturating_sub(entry.saved_at) < FILE_TTL.as_secs() => entry.clone(),
+            Some(_) => {
+                self.resolved.remove(&key);
+                self.persist();
+                return None;
+            }
+            None => return None,
+        };
+        Some(entry)
+    }
+
+    fn remember_resolved(
+        &mut self,
+        magnet: &str,
+        episode: Option<u32>,
+        file_id: &str,
+        file_name: &str,
+        size: u64,
+    ) {
+        let key = resolved_key(magnet, episode);
+        if self.resolved.len() >= FILE_CACHE_LIMIT && !self.resolved.contains_key(&key) {
+            if let Some(oldest) = self
+                .resolved
+                .iter()
+                .min_by_key(|(_, entry)| entry.saved_at)
+                .map(|(key, _)| key.clone())
+            {
+                self.resolved.remove(&oldest);
+            }
+        }
+        self.resolved.insert(
+            key,
+            ResolvedFile {
+                file_id: file_id.to_owned(),
+                file_name: file_name.to_owned(),
+                size,
+                saved_at: now_secs(),
+            },
+        );
+        self.persist();
+    }
+
+    fn forget_resolved(&mut self, magnet: &str, episode: Option<u32>) {
+        let key = resolved_key(magnet, episode);
+        if let Some(entry) = self.resolved.remove(&key) {
+            self.files.retain(|_, cached| cached.id != entry.file_id);
+            self.persist();
+        }
+    }
+
+    fn load(&mut self) {
+        let Some(account) = self.account.as_deref() else {
+            return;
+        };
+        let Ok(bytes) = fs::read(&self.path) else {
+            return;
+        };
+        let Ok(file) = serde_json::from_slice::<FileStore>(&bytes) else {
+            return;
+        };
+        if file.version != FILE_STORE_VERSION || file.account_id != account {
+            return;
+        }
+
+        let now = now_secs();
+        let ttl = FILE_TTL.as_secs();
+        let mut files: Vec<StoredFileId> = file
+            .files
+            .into_iter()
+            .filter(|entry| !entry.key.is_empty() && !entry.id.is_empty())
+            .filter(|entry| now.saturating_sub(entry.saved_at) < ttl)
+            .collect();
+        files.sort_by(|left, right| right.saved_at.cmp(&left.saved_at));
+        files.truncate(FILE_CACHE_LIMIT);
+        self.files = files
+            .into_iter()
+            .map(|entry| {
+                (
+                    entry.key,
+                    CachedFileId {
+                        id: entry.id,
+                        saved_at: entry.saved_at,
+                    },
+                )
+            })
+            .collect();
+
+        let mut resolved: Vec<StoredResolvedFile> = file
+            .resolved
+            .into_iter()
+            .filter(|entry| !entry.key.is_empty() && !entry.file_id.is_empty())
+            .filter(|entry| now.saturating_sub(entry.saved_at) < ttl)
+            .collect();
+        resolved.sort_by(|left, right| right.saved_at.cmp(&left.saved_at));
+        resolved.truncate(FILE_CACHE_LIMIT);
+        self.resolved = resolved
+            .into_iter()
+            .map(|entry| {
+                (
+                    entry.key,
+                    ResolvedFile {
+                        file_id: entry.file_id,
+                        file_name: entry.file_name,
+                        size: entry.size,
+                        saved_at: entry.saved_at,
+                    },
+                )
+            })
+            .collect();
+    }
+
+    fn persist(&self) {
+        let Some(account) = self.account.as_deref() else {
+            return;
+        };
+        let parent = self
+            .path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        if let Err(error) = fs::create_dir_all(parent) {
+            eprintln!("[ani-qt] 创建 PikPak 文件 id 缓存目录失败：{error}");
+            return;
+        }
+
+        let mut files: Vec<StoredFileId> = self
+            .files
+            .iter()
+            .map(|(key, entry)| StoredFileId {
+                key: key.clone(),
+                id: entry.id.clone(),
+                saved_at: entry.saved_at,
+            })
+            .collect();
+        files.sort_by(|left, right| right.saved_at.cmp(&left.saved_at));
+        files.truncate(FILE_CACHE_LIMIT);
+
+        let mut resolved: Vec<StoredResolvedFile> = self
+            .resolved
+            .iter()
+            .map(|(key, entry)| StoredResolvedFile {
+                key: key.clone(),
+                file_id: entry.file_id.clone(),
+                file_name: entry.file_name.clone(),
+                size: entry.size,
+                saved_at: entry.saved_at,
+            })
+            .collect();
+        resolved.sort_by(|left, right| right.saved_at.cmp(&left.saved_at));
+        resolved.truncate(FILE_CACHE_LIMIT);
+
+        let store = FileStore {
+            version: FILE_STORE_VERSION,
+            account_id: account.to_owned(),
+            files,
+            resolved,
+        };
+        let bytes = match serde_json::to_vec(&store) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                eprintln!("[ani-qt] 序列化 PikPak 文件 id 缓存失败：{error}");
+                return;
+            }
+        };
+        let temp = self
+            .path
+            .with_extension(format!("tmp-{}", std::process::id()));
+        let result = (|| -> Result<(), String> {
+            let mut handle = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&temp)
+                .map_err(|error| format!("写入临时文件失败：{error}"))?;
+            handle
+                .write_all(&bytes)
+                .map_err(|error| format!("写入临时文件失败：{error}"))?;
+            drop(handle);
+            fs::rename(&temp, &self.path).map_err(|error| format!("提交失败：{error}"))
+        })();
+        if let Err(error) = result {
+            let _ = fs::remove_file(&temp);
+            eprintln!("[ani-qt] 写入 PikPak 文件 id 缓存失败：{error}");
+        }
+    }
+}
+
+impl Default for MagnetCache {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -108,6 +448,31 @@ pub fn resolve(
     mut stage: impl FnMut(&str),
     mut cancelled: impl FnMut() -> bool,
 ) -> Result<Resolved, ResolveFailure> {
+    // 重启后的快速路径：上次已经知道这一集对应的临时文件 id，直接查详情。
+    if let Some(cached) = cache.resolved_file(&request.magnet, request.episode) {
+        stage("复用上次的临时文件…");
+        check_cancelled(&mut cancelled)?;
+        match client.file_detail(&cached.file_id) {
+            Ok(detail) => {
+                let file_id = cached.file_id;
+                let resolved = resolved_from_detail(detail, cached.file_name, cached.size)?;
+                cache.remember_resolved(
+                    &request.magnet,
+                    request.episode,
+                    &file_id,
+                    &resolved.file_name,
+                    resolved.size,
+                );
+                return Ok(resolved);
+            }
+            Err(error) if file_no_longer_exists(&error) => {
+                cache.forget_resolved(&request.magnet, request.episode);
+                client.forget_folder("", TEMP_FOLDER);
+            }
+            Err(error) => return Err(ResolveFailure::from_error(error)),
+        }
+    }
+
     stage("正在准备 PikPak 临时目录…");
     check_cancelled(&mut cancelled)?;
     let folder_id = client
@@ -122,69 +487,183 @@ pub fn resolve(
     let file = select_video(&listing, request.episode).map_err(ResolveFailure::Unavailable)?;
 
     let file_name = sanitize_drive_name(&file.name, "未命名文件");
-    stage("正在检查临时目录…");
-    check_cancelled(&mut cancelled)?;
-    let existing = client
-        .find_file_id(&folder_id, &file_name)
-        .map_err(ResolveFailure::from_error)?;
-    let file_id = match existing {
-        Some(id) => {
-            stage("云端已有这个文件，直接取链…");
-            id
-        }
-        None => {
-            if !file.available() {
-                return Err(ResolveFailure::Unavailable(
-                    "PikPak 还没有缓存这个文件".to_owned(),
-                ));
-            }
-            stage("正在秒传…");
-            check_cancelled(&mut cancelled)?;
-            match client.instant_save_file(&folder_id, file) {
-                Ok(InstantSave::Saved { file_id: Some(id) }) => id,
-                Ok(InstantSave::Saved { file_id: None }) => {
-                    return Err(ResolveFailure::Unavailable(
-                        "PikPak 秒传成功，但没有返回文件 id".to_owned(),
-                    ));
-                }
-                Ok(InstantSave::Unavailable) => {
-                    return Err(ResolveFailure::Unavailable(
-                        "PikPak 没有缓存这个文件".to_owned(),
-                    ));
-                }
-                // 检查和秒传之间可能刚被同一账号的另一端存过；再查一次即可。
-                Err(Error::DuplicateName) => client
-                    .find_file_id(&folder_id, &file_name)
-                    .map_err(ResolveFailure::from_error)?
-                    .ok_or_else(|| {
-                        ResolveFailure::Unavailable(
-                            "PikPak 临时目录里已有同名文件，但拿不到它的 id".to_owned(),
-                        )
-                    })?,
-                Err(error) => return Err(ResolveFailure::from_error(error)),
-            }
-        }
-    };
+    let from_cache = cache.file_id(&request.magnet, file).is_some();
+    let mut file_id = ensure_file_id(
+        client,
+        cache,
+        &request.magnet,
+        &folder_id,
+        file,
+        &mut stage,
+        &mut cancelled,
+    )?;
 
     stage("正在获取播放直链…");
     check_cancelled(&mut cancelled)?;
-    let detail = client
-        .file_detail(&file_id)
-        .map_err(ResolveFailure::from_error)?;
+    let detail = match client.file_detail(&file_id) {
+        Ok(detail) => detail,
+        Err(error) if from_cache && file_no_longer_exists(&error) => {
+            // 临时目录或文件可能被别的客户端清掉了；丢掉旧缓存，再走一次秒传。
+            cache.forget_file(&request.magnet, file);
+            client.forget_folder("", TEMP_FOLDER);
+            let folder_id = client
+                .ensure_folder("", TEMP_FOLDER)
+                .map_err(ResolveFailure::from_error)?;
+            file_id = ensure_file_id(
+                client,
+                cache,
+                &request.magnet,
+                &folder_id,
+                file,
+                &mut stage,
+                &mut cancelled,
+            )?;
+            client
+                .file_detail(&file_id)
+                .map_err(ResolveFailure::from_error)?
+        }
+        Err(error) => return Err(ResolveFailure::from_error(error)),
+    };
+    let resolved = resolved_from_detail(detail, file_name, file.size)?;
+    cache.remember_resolved(
+        &request.magnet,
+        request.episode,
+        &file_id,
+        &resolved.file_name,
+        resolved.size,
+    );
+    Ok(resolved)
+}
+
+fn resolved_from_detail(
+    detail: FileInfo,
+    file_name: String,
+    fallback_size: u64,
+) -> Result<Resolved, ResolveFailure> {
     let option = detail
         .play_options()
         .into_iter()
         .find(|option| option.playable())
         .ok_or_else(|| ResolveFailure::Unavailable(no_link_reason(&detail)))?;
-
+    let size = detail.size.unwrap_or(fallback_size);
+    if size == 0 {
+        return Err(ResolveFailure::Unavailable(
+            "PikPak 文件大小是 0 字节".to_owned(),
+        ));
+    }
     Ok(Resolved {
         url: option.url,
         label: option.label,
         file_name,
+        size,
     })
 }
 
+fn ensure_file_id(
+    client: &PikPakClient,
+    cache: &mut MagnetCache,
+    magnet: &str,
+    folder_id: &str,
+    file: &MagnetFile,
+    stage: &mut impl FnMut(&str),
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<String, ResolveFailure> {
+    if let Some(id) = cache.file_id(magnet, file) {
+        stage("复用上次的临时文件…");
+        return Ok(id);
+    }
+    if !file.available() {
+        return Err(ResolveFailure::Unavailable(
+            "PikPak 还没有缓存这个文件".to_owned(),
+        ));
+    }
+    stage("正在秒传…");
+    check_cancelled(cancelled)?;
+    let name = sanitize_drive_name(&file.name, "未命名文件");
+    match client.instant_save_file(folder_id, file) {
+        Ok(InstantSave::Saved { file_id: Some(id) }) => {
+            cache.remember_file(magnet, file, &id);
+            Ok(id)
+        }
+        Ok(InstantSave::Saved { file_id: None }) => {
+            let id = client
+                .find_file_id(folder_id, &name)
+                .map_err(ResolveFailure::from_error)?
+                .ok_or_else(|| {
+                    ResolveFailure::Unavailable("PikPak 秒传成功，但没有返回文件 id".to_owned())
+                })?;
+            cache.remember_file(magnet, file, &id);
+            Ok(id)
+        }
+        Ok(InstantSave::Unavailable) => Err(ResolveFailure::Unavailable(
+            "PikPak 没有缓存这个文件".to_owned(),
+        )),
+        // 同一账号的另一端可能刚存过；再查一次即可。
+        Err(Error::DuplicateName) => {
+            let id = client
+                .find_file_id(folder_id, &name)
+                .map_err(ResolveFailure::from_error)?
+                .ok_or_else(|| {
+                    ResolveFailure::Unavailable(
+                        "PikPak 临时目录里已有同名文件，但拿不到它的 id".to_owned(),
+                    )
+                })?;
+            cache.remember_file(magnet, file, &id);
+            Ok(id)
+        }
+        Err(error) => Err(ResolveFailure::from_error(error)),
+    }
+}
+
+fn file_no_longer_exists(error: &Error) -> bool {
+    matches!(error, Error::InvalidInput(_) | Error::Api { code: 404, .. })
+}
+
+fn file_key(magnet: &str, file: &MagnetFile) -> String {
+    match file
+        .gcid
+        .as_deref()
+        .map(str::trim)
+        .filter(|gcid| !gcid.is_empty())
+    {
+        Some(gcid) => format!("{}|gcid:{gcid}", magnet.trim()),
+        None => format!("{}|{}|{}", magnet.trim(), file.name, file.size),
+    }
+}
+
+fn resolved_key(magnet: &str, episode: Option<u32>) -> String {
+    match episode {
+        Some(episode) => format!("{}|ep:{episode}", magnet.trim()),
+        None => format!("{}|ep:none", magnet.trim()),
+    }
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn default_path() -> PathBuf {
+    if let Some(path) = std::env::var_os("ANI_PIKPAK_FILE_IDS_FILE") {
+        if !path.is_empty() {
+            return PathBuf::from(path);
+        }
+    }
+    let root = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .map(|home| home.join(".local").join("state"))
+        })
+        .unwrap_or_else(|| PathBuf::from(".ani-qt-state"));
+    root.join("ani-qt").join("pikpak").join("file-ids.json")
+}
+
 /// 探测某个磁力是否已有「当前集」的缓存文件，供自动选源在开播前比较。
+#[cfg(test)]
 pub fn cached_for_episode(
     client: &PikPakClient,
     cache: &mut MagnetCache,
@@ -193,6 +672,10 @@ pub fn cached_for_episode(
 ) -> Result<bool, Error> {
     let listing = cache.listing(client, magnet)?;
     Ok(listing_has_cached_episode(&listing, episode))
+}
+
+pub(crate) fn cached_in_listing(listing: &MagnetListing, episode: Option<u32>) -> bool {
+    listing_has_cached_episode(listing, episode)
 }
 
 fn listing_has_cached_episode(listing: &MagnetListing, episode: Option<u32>) -> bool {
@@ -382,6 +865,17 @@ mod tests {
         }
     }
 
+    fn temp_store_path(label: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "ani-pikpak-{label}-{}-{stamp}.json",
+            std::process::id()
+        ))
+    }
+
     #[test]
     fn batch_prefers_the_requested_episode() {
         let listing = listing(vec![
@@ -548,15 +1042,15 @@ mod tests {
         assert_eq!(resolved.url, "https://media.invalid/original");
         assert_eq!(resolved.label, "1080P");
         assert_eq!(resolved.file_name, "Show - 02.mkv");
-        // 第一次列目录找 tmp，第二次在 tmp 里确认文件是否已经存在。
-        assert_eq!(list_tmp.calls(), 2);
+        // 现在直接使用秒传返回的 file id，不再额外列一次 tmp。
+        assert_eq!(list_tmp.calls(), 1);
         for mock in [resources, save, detail] {
             assert_eq!(mock.calls(), 1);
         }
     }
 
     #[test]
-    fn an_existing_tmp_file_is_reused_without_saving_again() {
+    fn a_resolved_tmp_file_is_reused_after_restart() {
         let server = MockServer::start();
         captcha_mock(&server);
         let files = server.mock(|when, then| {
@@ -567,7 +1061,6 @@ mod tests {
                 "kind": "drive#fileList",
                 "files": [
                     { "id": "tmp-folder", "name": "tmp", "kind": "drive#folder" },
-                    { "id": "file-2", "name": "Show - 02.mkv", "kind": "drive#file" }
                 ],
                 "next_page_token": ""
             }));
@@ -581,8 +1074,13 @@ mod tests {
             }));
         });
         let save = server.mock(|when, then| {
-            when.method(POST).path("/drive/v1/files");
-            then.status(200);
+            when.method(POST)
+                .path("/drive/v1/files")
+                .body_includes("Show - 02.mkv");
+            then.status(200).json_body(json!({
+                "upload_type": "UPLOAD_TYPE_UNKNOWN",
+                "file": { "id": "file-2", "phase": "PHASE_TYPE_COMPLETE" }
+            }));
         });
         let detail = server.mock(|when, then| {
             when.method(GET).path("/drive/v1/files/file-2");
@@ -598,21 +1096,56 @@ mod tests {
         });
 
         let client = mock_client(&server);
-        let resolved = resolve(
-            &client,
-            &mut MagnetCache::new(),
-            &ResolveRequest {
-                magnet: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_owned(),
-                episode: Some(2),
-            },
-            |_| {},
-            || false,
-        )
-        .expect("复用已有文件");
-        assert_eq!(resolved.url, "https://media.invalid/original");
-        assert_eq!(files.calls(), 2);
-        assert_eq!(save.calls(), 0);
-        assert_eq!(detail.calls(), 1);
+        let request = ResolveRequest {
+            magnet: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_owned(),
+            episode: Some(2),
+        };
+        let path = temp_store_path("restart");
+        let first = {
+            let mut cache = MagnetCache::at(path.clone());
+            cache.bind_account("user-1");
+            resolve(&client, &mut cache, &request, |_| {}, || false).expect("首次取链")
+        };
+        let second = {
+            let mut cache = MagnetCache::at(path.clone());
+            cache.bind_account("user-1");
+            resolve(&client, &mut cache, &request, |_| {}, || false).expect("重启后复用")
+        };
+        let _ = fs::remove_file(&path);
+        assert_eq!(first.url, "https://media.invalid/original");
+        assert_eq!(second.url, "https://media.invalid/original");
+        assert_eq!(files.calls(), 1);
+        assert_eq!(save.calls(), 1);
+        assert_eq!(detail.calls(), 2);
+    }
+
+    #[test]
+    fn persisted_file_ids_are_scoped_to_the_account() {
+        let path = temp_store_path("account");
+        let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+        let file = file("Show - 02.mkv", 200, Some("h2"));
+        {
+            let mut cache = MagnetCache::at(path.clone());
+            cache.bind_account("user-1");
+            cache.remember_file(magnet, &file, "file-2");
+            cache.remember_resolved(magnet, Some(2), "file-2", "Show - 02.mkv", 200);
+        }
+        {
+            let mut cache = MagnetCache::at(path.clone());
+            cache.bind_account("user-2");
+            assert!(cache.file_id(magnet, &file).is_none());
+            assert!(cache.resolved_file(magnet, Some(2)).is_none());
+        }
+        {
+            let mut cache = MagnetCache::at(path.clone());
+            cache.bind_account("user-1");
+            assert_eq!(cache.file_id(magnet, &file).as_deref(), Some("file-2"));
+            let resolved = cache.resolved_file(magnet, Some(2)).expect("resolved");
+            assert_eq!(resolved.file_id, "file-2");
+            assert_eq!(resolved.file_name, "Show - 02.mkv");
+            assert_eq!(resolved.size, 200);
+        }
+        let _ = fs::remove_file(path);
     }
 
     #[test]

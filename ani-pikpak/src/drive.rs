@@ -79,6 +79,13 @@ impl PikPakClient {
         if name.is_empty() {
             return Err(Error::InvalidInput("目录名不能为空".to_owned()));
         }
+        if let Some(id) = self.cached_folder(parent_id, name) {
+            eprintln!(
+                "[ani-pikpak] 复用已缓存的目录 {name}（{}）",
+                parent_label(parent_id)
+            );
+            return Ok(id);
+        }
 
         eprintln!(
             "[ani-pikpak] 检查目录 {name}（{}）",
@@ -90,6 +97,7 @@ impl PikPakClient {
                 "[ani-pikpak] 复用目录 {name}（{}）",
                 parent_label(parent_id)
             );
+            self.remember_folder(parent_id, name, &id);
             return Ok(id);
         }
         let before: HashSet<String> = entries.into_iter().map(|folder| folder.id).collect();
@@ -104,6 +112,7 @@ impl PikPakClient {
             Err(Error::DuplicateName) => {
                 // 列表和创建之间可能刚被人建好；再查一次即可。
                 if let (Some(id), _) = self.find_folder(parent_id, name)? {
+                    self.remember_folder(parent_id, name, &id);
                     return Ok(id);
                 }
                 return Err(Error::DuplicateName);
@@ -120,6 +129,7 @@ impl PikPakClient {
                     "[ani-pikpak] 目录 {name} 已就绪（第 {} 次回查）",
                     attempt + 1
                 );
+                self.remember_folder(parent_id, name, &id);
                 return Ok(id);
             }
         }

@@ -281,8 +281,9 @@ impl Worker {
         match self.sessions.restore(&self.config) {
             Ok(outcome) => {
                 eprintln!("[ani-qt] PikPak 后台：会话恢复完成");
-                if outcome.view.is_some() {
-                    self.magnet_cache.clear();
+                match outcome.view.as_ref() {
+                    Some(view) => self.magnet_cache.bind_account(&view.user_id),
+                    None => self.magnet_cache.clear(),
                 }
                 self.emit_view(outcome.view, outcome.notice);
             }
@@ -336,7 +337,7 @@ impl Worker {
         {
             Ok(view) => {
                 eprintln!("[ani-qt] PikPak 后台：登录完成");
-                self.magnet_cache.clear();
+                self.magnet_cache.bind_account(&view.user_id);
                 self.emit_view(Some(view), None);
             }
             Err(error) => {
@@ -361,7 +362,7 @@ impl Worker {
         eprintln!("[ani-qt] PikPak 后台：使用保存的密码登录");
         match self.sessions.login_with_saved(&self.config) {
             Ok(view) => {
-                self.magnet_cache.clear();
+                self.magnet_cache.bind_account(&view.user_id);
                 self.emit_view(Some(view), None);
             }
             Err(error) => self.emit_error(error),
@@ -385,7 +386,7 @@ impl Worker {
             .login_with_saved_captcha(&self.config, captcha)
         {
             Ok(view) => {
-                self.magnet_cache.clear();
+                self.magnet_cache.bind_account(&view.user_id);
                 self.emit_view(Some(view), None);
             }
             Err(error) => self.emit_error(error),
@@ -407,15 +408,61 @@ impl Worker {
             return;
         };
 
-        let mut cached = Vec::new();
+        // 两条候选并行探测：缓存命中直接判断，未命中的磁力清单并发请求。
+        // 网络请求期间不持有缓存的锁，否则第二条仍会等第一条返回。
+        let probes: Vec<String> = magnets.iter().take(2).cloned().collect();
+        let mut results: Vec<(usize, Result<_, _>)> = Vec::with_capacity(probes.len());
+        let mut pending = Vec::new();
+        for (index, magnet) in probes.iter().enumerate() {
+            match self.magnet_cache.cached_listing(magnet) {
+                Some(listing) => results.push((index, Ok(listing))),
+                None => pending.push((index, magnet.clone())),
+            }
+        }
+        if !pending.is_empty() {
+            let fetched = thread::scope(|scope| {
+                let handles: Vec<_> = pending
+                    .into_iter()
+                    .map(|(index, magnet)| {
+                        let client = client;
+                        scope.spawn(move || {
+                            (index, magnet.clone(), client.list_magnet_resources(&magnet))
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|handle| handle.join())
+                    .collect::<Vec<_>>()
+            });
+            for outcome in fetched {
+                match outcome {
+                    Ok((index, magnet, result)) => {
+                        if let Ok(listing) = &result {
+                            self.magnet_cache.remember_listing(&magnet, listing.clone());
+                        }
+                        results.push((index, result));
+                    }
+                    Err(_) => {
+                        results.push((
+                            usize::MAX,
+                            Err(ani_pikpak::Error::ApiChanged(
+                                "PikPak 缓存探测线程异常结束".to_owned(),
+                            )),
+                        ));
+                    }
+                }
+            }
+        }
+        results.sort_by_key(|(index, _)| *index);
+        let mut cached = Vec::with_capacity(results.len());
         let mut error = None;
-        for magnet in magnets.iter().take(2) {
-            match playback::cached_for_episode(client, &mut self.magnet_cache, magnet, episode) {
-                Ok(value) => cached.push(value),
+        for (_, outcome) in results {
+            match outcome {
+                Ok(listing) => cached.push(playback::cached_in_listing(&listing, episode)),
                 Err(failure) => {
                     cached.push(false);
-                    error = Some(failure.to_string());
-                    break;
+                    error.get_or_insert_with(|| failure.to_string());
                 }
             }
         }

@@ -118,6 +118,8 @@ cargo test -p ani-source
 - `ANI_PIKPAK_DEVICE_ID`：覆盖 PikPak 设备 id（调试用，不写文件）
 - `ANI_PIKPAK_DEVICE_FILE`：覆盖设备 id 文件路径（默认
   `$XDG_STATE_HOME/ani-qt/pikpak/device-id`）
+- `ANI_PIKPAK_FILE_IDS_FILE`：覆盖临时文件 id 缓存路径（默认
+  `$XDG_STATE_HOME/ani-qt/pikpak/file-ids.json`）
 - `ANI_PIKPAK_*`：覆盖 PikPak 端点与客户端身份，见
   [`ani-pikpak/README.md`](ani-pikpak/README.md)
 - `ANI_BT_CACHE_DIR`：BT 与字幕缓存根目录（默认 `~/.cache/ani-qt`）

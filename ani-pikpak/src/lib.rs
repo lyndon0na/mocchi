@@ -15,8 +15,9 @@ pub mod auth;
 pub mod media;
 pub mod resource;
 
+use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -46,6 +47,14 @@ pub struct PikPakClient {
     http: HttpClient,
     captcha: CaptchaSource,
     tokens: Mutex<TokenPair>,
+    folders: Mutex<HashMap<String, CachedFolder>>,
+}
+
+const FOLDER_TTL: Duration = Duration::from_secs(30 * 60);
+
+struct CachedFolder {
+    id: String,
+    at: Instant,
 }
 
 impl PikPakClient {
@@ -91,6 +100,7 @@ impl PikPakClient {
             http,
             captcha,
             tokens: Mutex::new(tokens),
+            folders: Mutex::new(HashMap::new()),
         })
     }
 
@@ -111,6 +121,40 @@ impl PikPakClient {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone()
+    }
+
+    /// 已确认存在的目录 id；同一进程内连续播放不必反复列根目录。
+    pub(crate) fn cached_folder(&self, parent_id: &str, name: &str) -> Option<String> {
+        let key = folder_key(parent_id, name);
+        let mut folders = self
+            .folders
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        folders.retain(|_, folder| folder.at.elapsed() < FOLDER_TTL);
+        folders.get(&key).map(|folder| folder.id.clone())
+    }
+
+    pub(crate) fn remember_folder(&self, parent_id: &str, name: &str, id: &str) {
+        let key = folder_key(parent_id, name);
+        let mut folders = self
+            .folders
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        folders.insert(
+            key,
+            CachedFolder {
+                id: id.to_owned(),
+                at: Instant::now(),
+            },
+        );
+    }
+
+    /// 丢掉某个目录的缓存 id；目录被外部删除或移动后调用。
+    pub fn forget_folder(&self, parent_id: &str, name: &str) {
+        self.folders
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&folder_key(parent_id, name));
     }
 
     /// 立即刷新令牌并更新客户端内部状态。
@@ -202,6 +246,10 @@ impl PikPakClient {
             other => other,
         }
     }
+}
+
+fn folder_key(parent_id: &str, name: &str) -> String {
+    format!("{}\u{0}{}", parent_id.trim(), name.trim())
 }
 
 pub(crate) fn now_secs() -> i64 {

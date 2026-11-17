@@ -71,6 +71,8 @@ pub struct MediaStream {
     pub visible: bool,
     pub need_more_quota: bool,
     pub height: Option<u32>,
+    /// 官方给的档位类别：`category_origin` / `category_transcode`。
+    pub category: String,
 }
 
 /// 一个可直接展示的画质档位。
@@ -127,8 +129,19 @@ impl FileInfo {
 
     /// 选出可播放的档位（原画在前，转码按清晰度降序）。
     pub fn play_options(&self) -> Vec<PlayOption> {
-        let mut options: Vec<PlayOption> = self.medias.iter().map(MediaStream::to_option).collect();
-        options.sort_by_key(|option| (!option.original, Reverse(option.height.unwrap_or(0))));
+        let mut streams: Vec<&MediaStream> = self.medias.iter().collect();
+        streams.sort_by_key(|stream| {
+            let raw = self.is_raw_original(stream);
+            (
+                !raw,
+                stream.original && !raw,
+                Reverse(stream.height.unwrap_or(0)),
+            )
+        });
+        let mut options: Vec<PlayOption> = streams
+            .into_iter()
+            .map(|stream| stream.to_option(self.is_raw_original(stream)))
+            .collect();
 
         if self.medias.is_empty() {
             if let Some(url) = self.fallback_url() {
@@ -143,6 +156,36 @@ impl FileInfo {
             }
         }
         options
+    }
+
+    /// 真正的原画档，而不是官方把转码流塞进 `is_origin` 的情况。
+    fn is_raw_original(&self, stream: &MediaStream) -> bool {
+        if !stream.original
+            || !stream.visible
+            || stream.need_more_quota
+            || stream.url.trim().is_empty()
+        {
+            return false;
+        }
+        if stream.category.to_ascii_lowercase().contains("transcod") {
+            return false;
+        }
+        if stream.url.to_ascii_lowercase().contains("transcod") {
+            return false;
+        }
+        let Some(origin_path) = url_object_path(&stream.url) else {
+            return true;
+        };
+        let octet_path = url_object_path(&self.octet_stream);
+        if octet_path.as_deref() == Some(origin_path.as_str()) {
+            return true;
+        }
+        // 同一对象路径如果也出现在非原画档里，这个“原画”其实是转码。
+        !self
+            .medias
+            .iter()
+            .filter(|other| !other.original)
+            .any(|other| url_object_path(&other.url).as_deref() == Some(origin_path.as_str()))
     }
 
     pub fn has_playable(&self) -> bool {
@@ -167,7 +210,7 @@ impl FileInfo {
 }
 
 impl MediaStream {
-    fn to_option(&self) -> PlayOption {
+    fn to_option(&self, raw_original: bool) -> PlayOption {
         let reason = if self.need_more_quota {
             Some(PlayReason::Quota)
         } else if !self.visible {
@@ -177,7 +220,7 @@ impl MediaStream {
         } else {
             None
         };
-        let label = if self.original {
+        let label = if raw_original {
             "原画".to_owned()
         } else if self.name.trim().is_empty() {
             "转码".to_owned()
@@ -188,7 +231,7 @@ impl MediaStream {
             label,
             url: self.url.clone(),
             height: self.height,
-            original: self.original,
+            original: raw_original,
             available: reason.is_none(),
             reason,
         }
@@ -265,6 +308,8 @@ struct MediaDto {
     #[serde(default)]
     link: Option<LinkDto>,
     #[serde(default)]
+    category: String,
+    #[serde(default)]
     video: Option<VideoDto>,
 }
 
@@ -317,6 +362,7 @@ impl FileDto {
                         .and_then(|video| video.height)
                         .filter(|height| *height > 0)
                         .or_else(|| height_from_label(&media.media_name)),
+                    category: media.category,
                 }
             })
             .collect();
@@ -394,6 +440,7 @@ impl fmt::Debug for MediaStream {
             .field("visible", &self.visible)
             .field("need_more_quota", &self.need_more_quota)
             .field("height", &self.height)
+            .field("category", &self.category)
             .finish()
     }
 }
@@ -418,6 +465,16 @@ fn redacted(value: &str) -> &'static str {
     } else {
         "<redacted>"
     }
+}
+
+/// URL 里从路径开始的部分（不含查询串），用来识别“原画”是否只是转码的别名。
+fn url_object_path(url: &str) -> Option<String> {
+    let url = url.trim();
+    let scheme_end = url.find("://")?;
+    let rest = &url[scheme_end + 3..];
+    let path_start = rest.find('/')?;
+    let path = &rest[path_start..];
+    Some(path.split('?').next().unwrap_or(path).to_owned())
 }
 
 #[cfg(test)]
@@ -464,6 +521,62 @@ mod tests {
         assert!(options[2].playable());
         assert_eq!(options[3].reason, Some(PlayReason::NotReady));
         assert_eq!(options[4].reason, Some(PlayReason::Hidden));
+    }
+
+    #[test]
+    fn a_transcode_marked_as_origin_does_not_outrank_real_transcodes() {
+        let info = info(
+            r#"{
+                "links": {"application/octet-stream": {"url": "https://download.invalid/raw"}},
+                "medias": [
+                    {"media_name": "Original", "is_origin": true, "category": "category_transcode",
+                     "link": {"url": "https://transcoded.invalid/1080"}},
+                    {"media_name": "720P", "video": {"height": 720},
+                     "link": {"url": "https://media.invalid/720"}}
+                ]
+            }"#,
+        );
+        let options = info.play_options();
+        assert_eq!(options[0].label, "720P");
+        assert_eq!(options[1].label, "Original");
+    }
+
+    #[test]
+    fn an_origin_sharing_the_octet_path_is_still_raw() {
+        let info = info(
+            r#"{
+                "links": {"application/octet-stream": {"url": "https://download.invalid/file?sign=2"}},
+                "medias": [
+                    {"media_name": "1080P", "video": {"height": 1080},
+                     "link": {"url": "https://media.invalid/1080"}},
+                    {"media_name": "Original", "is_origin": true,
+                     "link": {"url": "https://download.invalid/file?sign=1"}}
+                ]
+            }"#,
+        );
+        let options = info.play_options();
+        assert_eq!(options[0].label, "原画");
+        assert_eq!(options[0].url, "https://download.invalid/file?sign=1");
+    }
+
+    #[test]
+    fn an_origin_reusing_a_transcode_path_is_not_raw() {
+        let info = info(
+            r#"{
+                "medias": [
+                    {"media_name": "Original", "is_origin": true,
+                     "link": {"url": "https://media.invalid/v/1080?sign=1"}},
+                    {"media_name": "1080P", "video": {"height": 1080},
+                     "link": {"url": "https://media.invalid/v/1080?sign=2"}},
+                    {"media_name": "720P", "video": {"height": 720},
+                     "link": {"url": "https://media.invalid/v/720"}}
+                ]
+            }"#,
+        );
+        let options = info.play_options();
+        assert_eq!(options[0].label, "1080P");
+        assert_eq!(options[1].label, "720P");
+        assert_eq!(options[2].label, "Original");
     }
 
     #[test]

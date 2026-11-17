@@ -4,6 +4,7 @@
 //! 每个业务请求都带 `x-captcha-token`；登录 action 是
 //! `POST:/v1/auth/signin`，其 meta 只带用户名，其他 action 带设备签名。
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 use md5::{Digest, Md5};
@@ -139,7 +140,8 @@ struct InitResponse {
 pub(crate) struct CaptchaSource {
     http: HttpClient,
     config: Config,
-    cached: Mutex<Option<(String, CaptchaToken)>>,
+    cached: Mutex<HashMap<String, CaptchaToken>>,
+    init_lock: Mutex<()>,
 }
 
 impl CaptchaSource {
@@ -147,7 +149,8 @@ impl CaptchaSource {
         Self {
             http,
             config,
-            cached: Mutex::new(None),
+            cached: Mutex::new(HashMap::new()),
+            init_lock: Mutex::new(()),
         }
     }
 
@@ -162,23 +165,35 @@ impl CaptchaSource {
                 .cached
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            if let Some((cached_action, token)) = cache.as_ref() {
-                if cached_action == action && token.is_usable() {
-                    return Ok(token.clone());
-                }
+            let previous = cache.remove(action);
+            cache.retain(|_, token| token.is_usable());
+            if let Some(token) = previous.as_ref().filter(|token| token.is_usable()) {
+                cache.insert(action.to_owned(), token.clone());
+                return Ok(token.clone());
             }
-            cache
-                .take()
-                .map(|(_, token)| token)
-                .filter(|token| !token.token.trim().is_empty())
+            previous.filter(|token| !token.token.trim().is_empty())
         };
 
+        // 同一 action 首次并发请求只申请一次；后来的线程等它写入缓存后直接复用。
+        let _init = self
+            .init_lock
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        {
+            let cache = self
+                .cached
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(token) = cache.get(action).filter(|token| token.is_usable()) {
+                return Ok(token.clone());
+            }
+        }
         let token = self.init(action, username, user_id, previous.as_ref())?;
         let mut cache = self
             .cached
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        *cache = Some((action.to_owned(), token.clone()));
+        cache.insert(action.to_owned(), token.clone());
         Ok(token)
     }
 
@@ -187,7 +202,7 @@ impl CaptchaSource {
             .cached
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        *cache = None;
+        cache.clear();
     }
 
     fn init(
