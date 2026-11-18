@@ -564,6 +564,15 @@ Item {
                 subject_id: movedId,
                 title: moved.title,
                 cover: moved.cover || "",
+                key: moved.key || "",
+                episode: moved.episode || 0,
+                episode_id: moved.episode_id || 0,
+                episode_label: moved.episode_label || "",
+                play_label: moved.play_label || "",
+                ep_status: movedWatched,
+                total_episodes: movedTotal,
+                unwatched: moved.unwatched || 0,
+                progress: moved.progress || 0,
                 status_line: page.continueStatus(movedWatched, movedTotal,
                     moved.unwatched || 0),
                 wait_line: "",
@@ -585,6 +594,15 @@ Item {
                 subject_id: staleId,
                 title: stale.title || stale.name_cn || stale.name || "",
                 cover: stale.cover || "",
+                key: "",
+                episode: 0,
+                episode_id: 0,
+                episode_label: "",
+                play_label: "",
+                ep_status: staleWatched,
+                total_episodes: staleTotal,
+                unwatched: staleTotal - staleWatched,
+                progress: 0,
                 status_line: page.continueStatus(staleWatched, staleTotal,
                     staleTotal - staleWatched),
                 wait_line: "",
@@ -817,7 +835,7 @@ Item {
                                 id: pendingTitle
                                 text: "待看"
                                 color: page.theme.textPrimary
-                                font.pixelSize: theme.fontSection
+                                font.pixelSize: theme.fontSectionLarge
                                 font.bold: true
                             }
 
@@ -865,7 +883,7 @@ Item {
                                 id: waitingTitle
                                 text: "等更新"
                                 color: page.theme.textPrimary
-                                font.pixelSize: theme.fontSection
+                                font.pixelSize: theme.fontSectionLarge
                                 font.bold: true
                             }
 
@@ -955,7 +973,7 @@ Item {
                                 id: continueTitle
                                 text: "继续"
                                 color: page.theme.textPrimary
-                                font.pixelSize: theme.fontSection
+                                font.pixelSize: theme.fontSectionLarge
                                 font.bold: true
                             }
 
@@ -978,12 +996,12 @@ Item {
                             Repeater {
                                 model: page.continueVisibleItems
 
-                                delegate: HomeWaitingRow {
+                                delegate: HomeContinueCard {
                                     width: continueGrid.itemWidth
                                     item: modelData
                                     theme: page.theme
-                                    elevated: true
-                                    onOpenRequested: page.openSubjectRequested(modelData.subject_id)
+                                    onPlayRequested: page.playItem(modelData)
+                                    onOpenDetailRequested: page.openSubjectRequested(modelData.subject_id)
                                 }
                             }
                         }
@@ -1015,7 +1033,7 @@ Item {
                                 id: localTitle
                                 text: "本机播放"
                                 color: page.theme.textPrimary
-                                font.pixelSize: theme.fontSection
+                                font.pixelSize: theme.fontSectionLarge
                                 font.bold: true
                             }
 

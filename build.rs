@@ -22,6 +22,7 @@ const QML_FILES: &[&str] = &[
     "qml/HomeHero.qml",
     "qml/HomeRemoveButton.qml",
     "qml/HomeWaitingRow.qml",
+    "qml/HomeContinueCard.qml",
     "qml/HomeHistoryRow.qml",
     "qml/MyAnimePage.qml",
     "qml/RefreshButton.qml",

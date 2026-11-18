@@ -8,16 +8,12 @@ Rectangle {
 
     property var item: ({})
     property var theme
-    /// 多列网格里用一层 surfaceRaised 底把每行分开；时间线保持透明。
-    property bool elevated: false
 
     signal openRequested()
 
-    implicitHeight: 56
+    implicitHeight: 72
     radius: theme.radiusSurface
-    color: hover.hovered
-        ? theme.hover
-        : (row.elevated ? theme.surfaceRaised : "transparent")
+    color: hover.hovered ? theme.hover : "transparent"
 
     Accessible.name: (row.item.title || "") + " " + (row.item.status_line || "")
         + " " + (row.item.wait_line || "")
@@ -41,8 +37,8 @@ Rectangle {
         spacing: theme.gapMd
 
         RoundedImage {
-            Layout.preferredWidth: 38
-            Layout.preferredHeight: 38
+            Layout.preferredWidth: 44
+            Layout.preferredHeight: 62
             radius: theme.radiusControl
             backgroundColor: theme.base
             fillMode: Image.PreserveAspectCrop
@@ -59,7 +55,7 @@ Rectangle {
                 Layout.fillWidth: true
                 text: row.item.title || ""
                 color: row.theme.textPrimary
-                font.pixelSize: theme.fontBody
+                font.pixelSize: theme.fontSection
                 elide: Text.ElideRight
             }
 
@@ -72,10 +68,19 @@ Rectangle {
             }
         }
 
+        Rectangle {
+            visible: (row.item.wait_line || "").length > 0
+            Layout.preferredWidth: 1
+            Layout.preferredHeight: 18
+            color: row.theme.hairline
+        }
+
         Label {
+            Layout.preferredWidth: 72
             text: row.item.wait_line || ""
             color: row.theme.textMuted
             font.pixelSize: theme.fontMeta
+            horizontalAlignment: Text.AlignRight
         }
 
     }

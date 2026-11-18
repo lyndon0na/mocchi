@@ -156,6 +156,8 @@ Item {
     readonly property int fontDisplay: 24
     readonly property int fontHeading: 20
     readonly property int fontSection: 14
+    /// 首页分区标题：比卡片里的正文高一档。
+    readonly property int fontSectionLarge: 16
     readonly property int fontBody: 13
     readonly property int fontMeta: 12
     readonly property int fontCaption: 11
