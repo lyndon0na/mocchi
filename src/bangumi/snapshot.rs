@@ -15,6 +15,7 @@ use crate::bangumi::model::{Episode, EpisodeItem, Page, SubjectDetail, SubjectVi
 const SNAPSHOT_KEY: &str = "session-snapshot";
 const ON_DECK_KEY: &str = "on-deck";
 const PENDING_WATCHES_KEY: &str = "pending-episode-watches";
+const LOCAL_WATCHES_KEY: &str = "local-episode-watches";
 const SNAPSHOT_TTL: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 /// 超过这个时长的已看快照只标记为不新鲜，仍然用于首屏展示；
 /// 进详情一定会重新校验，服务不可用时保留旧快照而不是清空。
@@ -73,10 +74,57 @@ pub struct PendingEpisodeWatch {
     /// 是否是正片；旧队列没有这个字段时按正片处理，避免进度少算。
     #[serde(default = "pending_is_main")]
     pub is_main: bool,
+    /// 剧集类型：0 为正片；旧队列按正片处理。
+    #[serde(default)]
+    pub episode_type: i32,
+    /// 播完时条目还没收藏：重放前先把条目加入收藏。
+    #[serde(default)]
+    pub ensure_collection: bool,
 }
 
 fn pending_is_main() -> bool {
     true
+}
+
+/// 未收藏时先记在本机的已看；等用户收藏后再上传。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalEpisodeWatch {
+    pub username: String,
+    pub subject_id: i32,
+    pub episode_id: i32,
+    #[serde(default = "local_is_main")]
+    pub is_main: bool,
+}
+
+fn local_is_main() -> bool {
+    true
+}
+
+pub fn upsert_local_watch(items: &mut Vec<LocalEpisodeWatch>, entry: LocalEpisodeWatch) {
+    if let Some(existing) = items.iter_mut().find(|item| {
+        item.username == entry.username
+            && item.subject_id == entry.subject_id
+            && item.episode_id == entry.episode_id
+    }) {
+        existing.is_main = entry.is_main;
+    } else {
+        items.push(entry);
+    }
+}
+
+pub fn remove_local_watch(
+    items: &mut Vec<LocalEpisodeWatch>,
+    username: &str,
+    subject_id: i32,
+    episode_id: i32,
+) -> bool {
+    let before = items.len();
+    items.retain(|item| {
+        !(item.username == username
+            && item.subject_id == subject_id
+            && item.episode_id == episode_id)
+    });
+    before != items.len()
 }
 
 /// 一次观看状态改动相对服务端基线的已看增量。
@@ -116,6 +164,8 @@ pub fn upsert_pending_watch(items: &mut Vec<PendingEpisodeWatch>, entry: Pending
         }
         items[index].watched = entry.watched;
         items[index].is_main = entry.is_main;
+        items[index].episode_type = entry.episode_type;
+        items[index].ensure_collection |= entry.ensure_collection;
     } else {
         items.push(entry);
     }
@@ -302,6 +352,21 @@ impl SnapshotStore {
             return self.cache.remove(PENDING_WATCHES_KEY);
         }
         self.cache.store(PENDING_WATCHES_KEY, &items.to_vec())
+    }
+
+    /// 本机已看同样不设过期时间，用户可能很久以后才点收藏。
+    pub fn load_local_watches(&self) -> Vec<LocalEpisodeWatch> {
+        self.cache
+            .load::<Vec<LocalEpisodeWatch>>(LOCAL_WATCHES_KEY, Duration::ZERO)
+            .map(|cached| cached.data)
+            .unwrap_or_default()
+    }
+
+    pub fn save_local_watches(&self, items: &[LocalEpisodeWatch]) -> Result<(), String> {
+        if items.is_empty() {
+            return self.cache.remove(LOCAL_WATCHES_KEY);
+        }
+        self.cache.store(LOCAL_WATCHES_KEY, &items.to_vec())
     }
 
     pub fn clear_collections(&self) {
@@ -503,6 +568,8 @@ mod tests {
                 watched: true,
                 previous: 0,
                 is_main: true,
+                episode_type: 0,
+                ensure_collection: false,
             },
         );
         upsert_pending_watch(
@@ -514,6 +581,8 @@ mod tests {
                 watched: true,
                 previous: 0,
                 is_main: true,
+                episode_type: 0,
+                ensure_collection: false,
             },
         );
         upsert_pending_watch(
@@ -525,6 +594,8 @@ mod tests {
                 watched: false,
                 previous: 0,
                 is_main: false,
+                episode_type: 0,
+                ensure_collection: false,
             },
         );
         assert_eq!(items.len(), 1);
@@ -547,6 +618,8 @@ mod tests {
             watched,
             previous,
             is_main: true,
+            episode_type: 0,
+            ensure_collection: false,
         };
         // 未收藏/想看 → 已看，服务端已看数要 +1。
         assert_eq!(entry(true, 0).progress_delta(), 1);
@@ -558,6 +631,53 @@ mod tests {
         // 想看 → 取消，已看数不变。
         assert_eq!(entry(false, 1).progress_delta(), 0);
         assert_eq!(entry(false, 0).progress_delta(), 0);
+    }
+
+    #[test]
+    fn pending_watch_merge_keeps_ensure_collection() {
+        let mut items = Vec::new();
+        let entry = |ensure_collection| PendingEpisodeWatch {
+            username: "tester".to_owned(),
+            subject_id: 42,
+            episode_id: 7,
+            watched: true,
+            previous: 0,
+            is_main: true,
+            episode_type: 0,
+            ensure_collection,
+        };
+        upsert_pending_watch(&mut items, entry(true));
+        upsert_pending_watch(&mut items, entry(false));
+        assert_eq!(items.len(), 1);
+        assert!(items[0].ensure_collection);
+    }
+
+    #[test]
+    fn local_watches_roundtrip_and_dedupe() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SnapshotStore::at(Cache::at(dir.path()));
+        let entry = |subject_id, episode_id| LocalEpisodeWatch {
+            username: "tester".to_owned(),
+            subject_id,
+            episode_id,
+            is_main: true,
+        };
+        let mut items = Vec::new();
+        upsert_local_watch(&mut items, entry(42, 7));
+        upsert_local_watch(&mut items, entry(42, 7));
+        upsert_local_watch(&mut items, entry(43, 1));
+        assert_eq!(items.len(), 2);
+
+        store.save_local_watches(&items).expect("save local");
+        assert_eq!(store.load_local_watches(), items);
+
+        assert!(remove_local_watch(&mut items, "tester", 42, 7));
+        assert!(!remove_local_watch(&mut items, "tester", 42, 7));
+        store.save_local_watches(&items).expect("save local");
+        assert_eq!(store.load_local_watches().len(), 1);
+
+        store.save_local_watches(&[]).expect("clear local");
+        assert!(store.load_local_watches().is_empty());
     }
 
     #[test]

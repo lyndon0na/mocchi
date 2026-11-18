@@ -110,6 +110,18 @@ pub enum Command {
         watched: bool,
         generation: u64,
     },
+    /// 播放器自动标记：已收藏就直接写；未收藏时单集条目补成看过，
+    /// 多集条目只回本机记录。
+    ResolveEpisodeWatch {
+        id: i32,
+        episode_id: i32,
+        episode_type: i32,
+    },
+    /// 用户刚完成收藏：把之前记在本机的已看批量上传。
+    UploadLocalWatches {
+        id: i32,
+        episode_ids: Vec<i32>,
+    },
     SetCollection {
         id: i32,
         collection_type: Option<i32>,
@@ -133,6 +145,8 @@ pub enum PendingWatchOutcome {
     Synced,
     Retry,
     Rejected,
+    /// 条目未收藏且不是单集：这条进度只保留在本机。
+    LocalOnly,
 }
 
 #[derive(Debug, Clone)]
@@ -140,6 +154,23 @@ pub struct PendingWatchResult {
     pub item: PendingEpisodeWatch,
     pub outcome: PendingWatchOutcome,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WatchTarget {
+    Collected(i32),
+    AutoCollected,
+    LocalOnly,
+}
+
+impl WatchTarget {
+    fn collection_type(self) -> i32 {
+        match self {
+            Self::Collected(collection_type) => collection_type,
+            Self::AutoCollected => 2,
+            Self::LocalOnly => 0,
+        }
+    }
 }
 
 pub enum Event {
@@ -245,6 +276,27 @@ pub enum Event {
         id: i32,
         episode_ids: Vec<i32>,
         generation: u64,
+        error: Option<String>,
+        retryable: bool,
+        final_event: bool,
+    },
+    ResolvedEpisodeWatch {
+        id: i32,
+        episode_id: i32,
+        episode_type: i32,
+        /// 本次是否自动新建了收藏（单集条目）。
+        collected: bool,
+        /// 新建时写入的分类，已收藏时为原分类。
+        collection_type: i32,
+        /// 未收藏且不是单集：只写本机，不碰服务端。
+        local_only: bool,
+        error: Option<String>,
+        retryable: bool,
+        final_event: bool,
+    },
+    LocalWatchesUploaded {
+        id: i32,
+        episode_ids: Vec<i32>,
         error: Option<String>,
         retryable: bool,
         final_event: bool,
@@ -1003,6 +1055,147 @@ impl Worker {
         });
     }
 
+    fn resolve_episode_watch(&mut self, id: i32, episode_id: i32, episode_type: i32) {
+        if id <= 0 || episode_id <= 0 {
+            return;
+        }
+        let target = match self.resolve_subject_collection(id, episode_type, true) {
+            Ok(target) => target,
+            Err(error) => {
+                return self.fail_resolved_watch(id, episode_id, episode_type, false, 0, error)
+            }
+        };
+        if target == WatchTarget::LocalOnly {
+            self.emit(Event::ResolvedEpisodeWatch {
+                id,
+                episode_id,
+                episode_type,
+                collected: false,
+                collection_type: 0,
+                local_only: true,
+                error: None,
+                retryable: false,
+                final_event: true,
+            });
+            return;
+        }
+        let collected = target == WatchTarget::AutoCollected;
+        let collection_type = target.collection_type();
+        match self.with_auth(|api, token| api.set_episode_collections(id, &[episode_id], 2, token))
+        {
+            Ok(()) => self.emit(Event::ResolvedEpisodeWatch {
+                id,
+                episode_id,
+                episode_type,
+                collected,
+                collection_type,
+                local_only: false,
+                error: None,
+                retryable: false,
+                final_event: true,
+            }),
+            Err(error) => self.fail_resolved_watch(
+                id,
+                episode_id,
+                episode_type,
+                collected,
+                collection_type,
+                error,
+            ),
+        }
+    }
+
+    /// 查一次收藏状态，决定这次观看应该写服务端还是只留本机。
+    /// 未收藏的单集条目（电影、单集 OVA）直接补成看过，多集条目交给本机记录。
+    fn resolve_subject_collection(
+        &mut self,
+        subject_id: i32,
+        episode_type: i32,
+        retry: bool,
+    ) -> Result<WatchTarget, AuthError> {
+        let Some(username) = self.sessions.view().map(|view| view.username) else {
+            return Err(AuthError::transient("请先登录 Bangumi"));
+        };
+        let collection = with_auth_on(&mut self.sessions, &self.api, retry, |api, token| {
+            api.user_collection(&username, subject_id, token)
+        })?;
+        if let Some(collection) = collection {
+            return Ok(WatchTarget::Collected(collection.collection_type));
+        }
+        if episode_type != 0 {
+            return Ok(WatchTarget::LocalOnly);
+        }
+        let subject = with_auth_on(&mut self.sessions, &self.api, retry, |api, token| {
+            api.subject(subject_id, token)
+        })?;
+        if !is_single_episode(&subject) {
+            return Ok(WatchTarget::LocalOnly);
+        }
+        with_auth_on(&mut self.sessions, &self.api, retry, |api, token| {
+            api.update_collection(subject_id, Some(2), None, None, token)
+        })?;
+        Ok(WatchTarget::AutoCollected)
+    }
+
+    fn fail_resolved_watch(
+        &mut self,
+        id: i32,
+        episode_id: i32,
+        episode_type: i32,
+        collected: bool,
+        collection_type: i32,
+        error: AuthError,
+    ) {
+        if error.expired {
+            self.emit(Event::Session {
+                view: None,
+                error: Some(error.message.clone()),
+                expired: true,
+                final_event: false,
+            });
+        }
+        self.emit(Event::ResolvedEpisodeWatch {
+            id,
+            episode_id,
+            episode_type,
+            collected,
+            collection_type,
+            local_only: false,
+            error: Some(error.message),
+            retryable: error.retryable || error.expired,
+            final_event: true,
+        });
+    }
+
+    fn upload_local_watches(&mut self, id: i32, episode_ids: Vec<i32>) {
+        if id <= 0 || episode_ids.is_empty() {
+            return;
+        }
+        let result =
+            self.with_auth(|api, token| api.set_episode_collections(id, &episode_ids, 2, token));
+        let (error, retryable) = match result {
+            Ok(()) => (None, false),
+            Err(error) => {
+                if error.expired {
+                    self.emit(Event::Session {
+                        view: None,
+                        error: Some(error.message.clone()),
+                        expired: true,
+                        final_event: false,
+                    });
+                }
+                (Some(error.message), error.retryable || error.expired)
+            }
+        };
+        self.emit(Event::LocalWatchesUploaded {
+            id,
+            episode_ids,
+            error,
+            retryable,
+            final_event: true,
+        });
+    }
+
     fn set_collection(
         &mut self,
         id: i32,
@@ -1150,6 +1343,43 @@ impl Worker {
                 }
                 continue;
             }
+            let needs_collect = indices.iter().any(|index| items[*index].ensure_collection);
+            if needs_collect {
+                let episode_type = items[indices[0]].episode_type;
+                match self.resolve_subject_collection(subject_id, episode_type, false) {
+                    Ok(WatchTarget::LocalOnly) => {
+                        for index in &indices {
+                            outcomes[*index] = Some((PendingWatchOutcome::LocalOnly, None));
+                        }
+                        continue;
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        if error.expired {
+                            self.emit(Event::Session {
+                                view: None,
+                                error: Some(error.message.clone()),
+                                expired: true,
+                                final_event: false,
+                            });
+                        }
+                        let retry = error.retryable || error.expired;
+                        let outcome = if retry {
+                            PendingWatchOutcome::Retry
+                        } else {
+                            PendingWatchOutcome::Rejected
+                        };
+                        last_error = Some(error.message.clone());
+                        for index in indices {
+                            outcomes[index] = Some((outcome, Some(error.message.clone())));
+                        }
+                        if retry {
+                            stopped = true;
+                        }
+                        continue;
+                    }
+                }
+            }
             let episode_ids = indices
                 .iter()
                 .map(|index| items[*index].episode_id)
@@ -1246,6 +1476,16 @@ fn restore_stored_session_on(
     }
 }
 
+/// 单集条目（电影、单集 OVA）播完可以直接记成看过。
+fn is_single_episode(subject: &SubjectDetail) -> bool {
+    let episodes = if subject.total_episodes > 0 {
+        subject.total_episodes
+    } else {
+        subject.eps
+    };
+    episodes == 1
+}
+
 fn with_auth_on<T>(
     sessions: &mut SessionManager,
     api: &BangumiClient,
@@ -1313,6 +1553,14 @@ fn run(receiver: Receiver<Command>, events: Arc<Mutex<Vec<Event>>>) {
                 watched,
                 generation,
             } => worker.set_episode_watched(id, episode_id, watched, generation),
+            Command::ResolveEpisodeWatch {
+                id,
+                episode_id,
+                episode_type,
+            } => worker.resolve_episode_watch(id, episode_id, episode_type),
+            Command::UploadLocalWatches { id, episode_ids } => {
+                worker.upload_local_watches(id, episode_ids)
+            }
             Command::SetCollection {
                 id,
                 collection_type,
@@ -1428,6 +1676,8 @@ mod tests {
             watched,
             previous: 0,
             is_main: true,
+            episode_type: 0,
+            ensure_collection: false,
         }
     }
 
@@ -1584,5 +1834,333 @@ mod tests {
             })
             .expect("replay event");
         assert_eq!(synced[0].outcome, PendingWatchOutcome::Retry);
+    }
+
+    fn resolved_event(events: &Arc<Mutex<Vec<Event>>>) -> (bool, i32, bool, Option<String>) {
+        let events = events.lock().expect("events");
+        events
+            .iter()
+            .find_map(|event| match event {
+                Event::ResolvedEpisodeWatch {
+                    collected,
+                    collection_type,
+                    local_only,
+                    error,
+                    ..
+                } => Some((*collected, *collection_type, *local_only, error.clone())),
+                _ => None,
+            })
+            .expect("resolve event")
+    }
+
+    fn mock_subject(server: &MockServer, total_episodes: i32) -> httpmock::Mock<'_> {
+        server.mock(|when, then| {
+            when.method(GET).path("/v0/subjects/42");
+            then.status(200).json_body(serde_json::json!({
+                "id": 42,
+                "type": 2,
+                "name": "Test",
+                "name_cn": "",
+                "summary": "",
+                "total_episodes": total_episodes
+            }));
+        })
+    }
+
+    #[test]
+    fn resolve_leaves_uncollected_multi_episode_on_device() {
+        let server = MockServer::start();
+        let me = mock_me(&server);
+        let collection = server.mock(|when, then| {
+            when.method(GET).path("/v0/users/tester/collections/42");
+            then.status(404)
+                .json_body(serde_json::json!({"title": "Not Found"}));
+        });
+        let subject = mock_subject(&server, 12);
+        let create = server.mock(|when, then| {
+            when.method(POST).path("/v0/users/-/collections/42");
+            then.status(204);
+        });
+        let patch = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/v0/users/-/collections/42/episodes");
+            then.status(204);
+        });
+        let (mut worker, events) = replay_worker(&server);
+
+        worker.restore_session();
+        worker.resolve_episode_watch(42, 7, 0);
+
+        me.assert();
+        collection.assert();
+        subject.assert();
+        assert_eq!(create.calls(), 0);
+        assert_eq!(patch.calls(), 0);
+        let (collected, collection_type, local_only, error) = resolved_event(&events);
+        assert!(!collected);
+        assert_eq!(collection_type, 0);
+        assert!(local_only);
+        assert!(error.is_none());
+    }
+
+    #[test]
+    fn resolve_marks_uncollected_movie_as_watched() {
+        let server = MockServer::start();
+        let me = mock_me(&server);
+        let collection = server.mock(|when, then| {
+            when.method(GET).path("/v0/users/tester/collections/42");
+            then.status(404)
+                .json_body(serde_json::json!({"title": "Not Found"}));
+        });
+        let subject = mock_subject(&server, 1);
+        let create = server.mock(|when, then| {
+            when.method(POST)
+                .path("/v0/users/-/collections/42")
+                .json_body(serde_json::json!({"type": 2}));
+            then.status(204);
+        });
+        let patch = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/v0/users/-/collections/42/episodes")
+                .json_body(serde_json::json!({"episode_id": [7], "type": 2}));
+            then.status(204);
+        });
+        let (mut worker, events) = replay_worker(&server);
+
+        worker.restore_session();
+        worker.resolve_episode_watch(42, 7, 0);
+
+        me.assert();
+        collection.assert();
+        subject.assert();
+        create.assert();
+        patch.assert();
+        let (collected, collection_type, local_only, error) = resolved_event(&events);
+        assert!(collected);
+        assert_eq!(collection_type, 2);
+        assert!(!local_only);
+        assert!(error.is_none());
+    }
+
+    #[test]
+    fn resolve_keeps_existing_collection_type() {
+        let server = MockServer::start();
+        let me = mock_me(&server);
+        let collection = server.mock(|when, then| {
+            when.method(GET).path("/v0/users/tester/collections/42");
+            then.status(200).json_body(serde_json::json!({
+                "subject_id": 42,
+                "type": 5,
+                "ep_status": 3
+            }));
+        });
+        let create = server.mock(|when, then| {
+            when.method(POST).path("/v0/users/-/collections/42");
+            then.status(204);
+        });
+        let patch = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/v0/users/-/collections/42/episodes");
+            then.status(204);
+        });
+        let (mut worker, events) = replay_worker(&server);
+
+        worker.restore_session();
+        worker.resolve_episode_watch(42, 7, 0);
+
+        me.assert();
+        collection.assert();
+        assert_eq!(create.calls(), 0);
+        patch.assert();
+        let (collected, collection_type, local_only, error) = resolved_event(&events);
+        assert!(!collected);
+        assert_eq!(collection_type, 5);
+        assert!(!local_only);
+        assert!(error.is_none());
+    }
+
+    #[test]
+    fn resolve_keeps_special_episode_local() {
+        let server = MockServer::start();
+        let me = mock_me(&server);
+        let collection = server.mock(|when, then| {
+            when.method(GET).path("/v0/users/tester/collections/42");
+            then.status(404)
+                .json_body(serde_json::json!({"title": "Not Found"}));
+        });
+        let patch = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/v0/users/-/collections/42/episodes");
+            then.status(204);
+        });
+        let (mut worker, events) = replay_worker(&server);
+
+        worker.restore_session();
+        worker.resolve_episode_watch(42, 7, 1);
+
+        me.assert();
+        collection.assert();
+        assert_eq!(patch.calls(), 0);
+        let (_, _, local_only, error) = resolved_event(&events);
+        assert!(local_only);
+        assert!(error.is_none());
+    }
+
+    #[test]
+    fn replay_moves_uncollected_multi_episode_to_local() {
+        let server = MockServer::start();
+        let me = mock_me(&server);
+        let collection = server.mock(|when, then| {
+            when.method(GET).path("/v0/users/tester/collections/42");
+            then.status(404)
+                .json_body(serde_json::json!({"title": "Not Found"}));
+        });
+        let subject = mock_subject(&server, 12);
+        let create = server.mock(|when, then| {
+            when.method(POST).path("/v0/users/-/collections/42");
+            then.status(204);
+        });
+        let patch = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/v0/users/-/collections/42/episodes");
+            then.status(204);
+        });
+        let (mut worker, events) = replay_worker(&server);
+        let mut item = pending(42, 1, true);
+        item.ensure_collection = true;
+
+        worker.replay_episode_watches(vec![item]);
+
+        me.assert();
+        collection.assert();
+        subject.assert();
+        assert_eq!(create.calls(), 0);
+        assert_eq!(patch.calls(), 0);
+        let events = events.lock().expect("events");
+        let results = events
+            .iter()
+            .find_map(|event| match event {
+                Event::PendingWatchesSynced { results, .. } => Some(results),
+                _ => None,
+            })
+            .expect("replay event");
+        assert_eq!(results[0].outcome, PendingWatchOutcome::LocalOnly);
+    }
+
+    #[test]
+    fn replay_marks_uncollected_movie_as_watched() {
+        let server = MockServer::start();
+        let me = mock_me(&server);
+        let collection = server.mock(|when, then| {
+            when.method(GET).path("/v0/users/tester/collections/42");
+            then.status(404)
+                .json_body(serde_json::json!({"title": "Not Found"}));
+        });
+        let subject = mock_subject(&server, 1);
+        let create = server.mock(|when, then| {
+            when.method(POST)
+                .path("/v0/users/-/collections/42")
+                .json_body(serde_json::json!({"type": 2}));
+            then.status(204);
+        });
+        let patch = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/v0/users/-/collections/42/episodes");
+            then.status(204);
+        });
+        let (mut worker, events) = replay_worker(&server);
+        let mut item = pending(42, 1, true);
+        item.ensure_collection = true;
+
+        worker.replay_episode_watches(vec![item]);
+
+        me.assert();
+        collection.assert();
+        subject.assert();
+        create.assert();
+        patch.assert();
+        let events = events.lock().expect("events");
+        let results = events
+            .iter()
+            .find_map(|event| match event {
+                Event::PendingWatchesSynced { results, .. } => Some(results),
+                _ => None,
+            })
+            .expect("replay event");
+        assert_eq!(results[0].outcome, PendingWatchOutcome::Synced);
+    }
+
+    #[test]
+    fn replay_retries_when_collection_cannot_be_checked() {
+        let server = MockServer::start();
+        let me = mock_me(&server);
+        let collection = server.mock(|when, then| {
+            when.method(GET).path("/v0/users/tester/collections/42");
+            then.status(503);
+        });
+        let create = server.mock(|when, then| {
+            when.method(POST).path("/v0/users/-/collections/42");
+            then.status(204);
+        });
+        let patch = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/v0/users/-/collections/42/episodes");
+            then.status(204);
+        });
+        let (mut worker, events) = replay_worker(&server);
+        let mut item = pending(42, 1, true);
+        item.ensure_collection = true;
+
+        worker.replay_episode_watches(vec![item]);
+
+        me.assert();
+        collection.assert();
+        assert_eq!(create.calls(), 0);
+        assert_eq!(patch.calls(), 0);
+        let events = events.lock().expect("events");
+        let synced = events
+            .iter()
+            .find_map(|event| match event {
+                Event::PendingWatchesSynced { results, .. } => Some(results),
+                _ => None,
+            })
+            .expect("replay event");
+        assert_eq!(synced[0].outcome, PendingWatchOutcome::Retry);
+    }
+
+    #[test]
+    fn upload_local_watches_sends_one_batch() {
+        let server = MockServer::start();
+        let me = mock_me(&server);
+        let patch = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/v0/users/-/collections/42/episodes")
+                .header("authorization", "Bearer token")
+                .json_body(serde_json::json!({
+                    "episode_id": [1, 2],
+                    "type": 2
+                }));
+            then.status(204);
+        });
+        let (mut worker, events) = replay_worker(&server);
+
+        worker.restore_session();
+        worker.upload_local_watches(42, vec![1, 2]);
+
+        me.assert();
+        patch.assert();
+        assert_eq!(patch.calls(), 1);
+        let events = events.lock().expect("events");
+        let uploaded = events
+            .iter()
+            .find_map(|event| match event {
+                Event::LocalWatchesUploaded {
+                    episode_ids, error, ..
+                } => Some((episode_ids.clone(), error.clone())),
+                _ => None,
+            })
+            .expect("upload event");
+        assert_eq!(uploaded.0, vec![1, 2]);
+        assert!(uploaded.1.is_none());
     }
 }

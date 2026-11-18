@@ -263,8 +263,8 @@ ApplicationWindow {
 
     Connections {
         target: backend
-        function onWatchedThresholdReached(subjectId, episodeId) {
-            subjectPage.markPlaybackWatched(subjectId, episodeId)
+        function onWatchedThresholdReached(subjectId, episodeId, episodeType) {
+            subjectPage.markPlaybackWatched(subjectId, episodeId, episodeType)
         }
         function onPlaybackEnded(subjectId, episodeId, episode, episodeType) {
             if (!root.playerMode)

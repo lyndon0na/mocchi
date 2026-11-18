@@ -49,6 +49,9 @@ pub struct PlayerPrefs {
     pub anime4k: Anime4kMode,
     #[serde(default = "default_true")]
     pub auto_mark_watched: bool,
+    /// 未收藏的条目播完时先记在本机，等用户收藏后再上传。
+    #[serde(default = "default_true")]
+    pub local_watch_uncollected: bool,
     #[serde(default = "default_true")]
     pub auto_play_next: bool,
     #[serde(default = "default_sub_font_size")]
@@ -77,6 +80,7 @@ impl Default for PlayerPrefs {
             speed: DEFAULT_SPEED,
             anime4k: Anime4kMode::Off,
             auto_mark_watched: true,
+            local_watch_uncollected: true,
             auto_play_next: true,
             sub_font_size: default_sub_font_size(),
             sub_pos: default_sub_pos(),
@@ -229,6 +233,7 @@ mod tests {
                 speed: 9.0,
                 anime4k: Anime4kMode::B,
                 auto_mark_watched: false,
+                local_watch_uncollected: false,
                 auto_play_next: false,
                 sub_font_size: 1,
                 sub_pos: 999,
@@ -245,6 +250,7 @@ mod tests {
         assert_eq!(reloaded.prefs().speed, 3.0);
         assert_eq!(reloaded.prefs().anime4k, Anime4kMode::B);
         assert!(!reloaded.prefs().auto_mark_watched);
+        assert!(!reloaded.prefs().local_watch_uncollected);
         assert!(!reloaded.prefs().auto_play_next);
         assert_eq!(
             reloaded.prefs().sub_font_size,
@@ -312,6 +318,7 @@ mod tests {
         let prefs = PlayerPrefsStore::at(path).prefs().clone();
         assert_eq!(prefs.volume, 50);
         assert!(prefs.auto_mark_watched);
+        assert!(prefs.local_watch_uncollected);
         assert!(prefs.auto_play_next);
         let _ = fs::remove_dir_all(&dir);
     }

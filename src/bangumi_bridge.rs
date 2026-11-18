@@ -1,6 +1,6 @@
 //! Bangumi QML 桥接。网络与 keyring 都在后台线程，GUI 线程只排空事件。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::pin::Pin;
 use std::sync::{mpsc::Sender, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -13,8 +13,9 @@ use crate::bangumi::auth::SessionView;
 use crate::bangumi::model::{CollectionCard, EpisodeItem, SubjectCard, SubjectView};
 use crate::bangumi::on_deck::OnDeckItem;
 use crate::bangumi::snapshot::{
-    upsert_pending_watch, watch_progress_delta, CollectionSnapshot, EpisodeStatesSnapshot,
-    PendingEpisodeWatch, SessionSnapshot, SnapshotStore,
+    remove_local_watch, upsert_local_watch, upsert_pending_watch, watch_progress_delta,
+    CollectionSnapshot, EpisodeStatesSnapshot, LocalEpisodeWatch, PendingEpisodeWatch,
+    SessionSnapshot, SnapshotStore,
 };
 use crate::bangumi::worker::{self, Command, Event, PendingWatchOutcome, PendingWatchResult};
 
@@ -154,6 +155,23 @@ pub mod qobject {
         fn mark_episode_watched(self: Pin<&mut Self>, subject_id: i32, episode_id: i32);
 
         #[qinvokable]
+        #[cxx_name = "resolveEpisodeWatch"]
+        fn resolve_episode_watch(
+            self: Pin<&mut Self>,
+            subject_id: i32,
+            episode_id: i32,
+            episode_type: i32,
+        );
+
+        #[qinvokable]
+        #[cxx_name = "toggleLocalEpisodeWatched"]
+        fn toggle_local_episode_watched(self: Pin<&mut Self>, episode_id: i32, watched: bool);
+
+        #[qinvokable]
+        #[cxx_name = "markEpisodesThroughLocal"]
+        fn mark_episodes_through_local(self: Pin<&mut Self>, episode_id: i32);
+
+        #[qinvokable]
         #[cxx_name = "markEpisodesThrough"]
         fn mark_episodes_through(self: Pin<&mut Self>, episode_id: i32);
 
@@ -282,6 +300,11 @@ pub struct BangumiRust {
     episode_items: Vec<EpisodeItem>,
     episode_states: BTreeMap<i32, i32>,
     pending_watches: Vec<PendingEpisodeWatch>,
+    /// 未收藏时先记在本机的已看，用户收藏后上传。
+    local_watches: Vec<LocalEpisodeWatch>,
+    local_upload_pending: HashSet<i32>,
+    /// 上传被服务端永久拒绝的条目，等用户有新动作再重试。
+    local_upload_blocked: HashSet<i32>,
     pending_syncing: bool,
     pending_sync_at: Option<Instant>,
     pending_backoff: u64,
@@ -303,6 +326,7 @@ impl Default for BangumiRust {
         let disable_auth = std::env::var_os("ANI_BANGUMI_DISABLE_AUTH").is_some();
         let snapshot_store = SnapshotStore::new();
         let pending_watches = snapshot_store.load_pending_watches();
+        let local_watches = snapshot_store.load_local_watches();
         let snapshot = if disable_auth {
             None
         } else {
@@ -435,6 +459,9 @@ impl Default for BangumiRust {
             episode_items: Vec::new(),
             episode_states: BTreeMap::new(),
             pending_watches,
+            local_watches,
+            local_upload_pending: HashSet::new(),
+            local_upload_blocked: HashSet::new(),
             pending_syncing: false,
             pending_sync_at: None,
             pending_backoff: PENDING_SYNC_BACKOFF_START,
@@ -535,6 +562,8 @@ impl BangumiRust {
             self.episode_watched_total =
                 self.overlay_pending_states(self.subject_id, self.episode_watched_total);
         }
+        self.episode_watched_total =
+            self.overlay_local_states(self.subject_id, self.episode_watched_total);
         self.episode_states_json = json_object_qstring(&self.episode_states);
         true
     }
@@ -593,6 +622,141 @@ impl BangumiRust {
             .count()
     }
 
+    fn local_watches_for_subject(&self, subject_id: i32) -> Vec<LocalEpisodeWatch> {
+        let username = self.username.to_string();
+        if username.trim().is_empty() || subject_id <= 0 {
+            return Vec::new();
+        }
+        self.local_watches
+            .iter()
+            .filter(|item| item.username == username && item.subject_id == subject_id)
+            .cloned()
+            .collect()
+    }
+
+    fn has_local_watches_for(&self, subject_id: i32) -> bool {
+        let username = self.username.to_string();
+        if username.trim().is_empty() {
+            return false;
+        }
+        self.local_watches
+            .iter()
+            .any(|item| item.username == username && item.subject_id == subject_id)
+    }
+
+    fn persist_local_watches(&mut self) {
+        let _ = self.snapshot.save_local_watches(&self.local_watches);
+    }
+
+    fn store_local_watch(&mut self, subject_id: i32, episode_id: i32, is_main: bool) -> bool {
+        let username = self.username.to_string();
+        if username.trim().is_empty() || subject_id <= 0 || episode_id <= 0 {
+            return false;
+        }
+        upsert_local_watch(
+            &mut self.local_watches,
+            LocalEpisodeWatch {
+                username,
+                subject_id,
+                episode_id,
+                is_main,
+            },
+        );
+        self.local_upload_blocked.remove(&subject_id);
+        self.persist_local_watches();
+        true
+    }
+
+    fn drop_local_watch(&mut self, subject_id: i32, episode_id: i32) -> bool {
+        let username = self.username.to_string();
+        if username.trim().is_empty() {
+            return false;
+        }
+        let removed =
+            remove_local_watch(&mut self.local_watches, &username, subject_id, episode_id);
+        if removed {
+            self.persist_local_watches();
+        }
+        removed
+    }
+
+    fn cancel_pending_watch(&mut self, subject_id: i32, episode_id: i32) -> bool {
+        let username = self.username.to_string();
+        if username.trim().is_empty() {
+            return false;
+        }
+        let before = self.pending_watches.len();
+        self.pending_watches.retain(|item| {
+            !(item.username == username
+                && item.subject_id == subject_id
+                && item.episode_id == episode_id)
+        });
+        let changed = self.pending_watches.len() != before;
+        if changed {
+            self.persist_pending_watches();
+        }
+        changed
+    }
+
+    /// 把本机已看叠到服务端状态上；服务端已经看过的集不重复计数。
+    fn overlay_local_states(&mut self, subject_id: i32, mut total: i32) -> i32 {
+        for item in self.local_watches_for_subject(subject_id) {
+            if self
+                .episode_states
+                .get(&item.episode_id)
+                .copied()
+                .unwrap_or(0)
+                == 2
+            {
+                continue;
+            }
+            self.episode_states.insert(item.episode_id, 2);
+            if item.is_main {
+                total += 1;
+            }
+        }
+        total.max(0)
+    }
+
+    /// 当前页显示一集本机已看。
+    fn mark_local_ui(&mut self, subject_id: i32, episode_id: i32, is_main: bool) {
+        if subject_id != self.subject_id {
+            return;
+        }
+        if self.episode_states.get(&episode_id).copied().unwrap_or(0) != 2 {
+            self.episode_states.insert(episode_id, 2);
+            if is_main {
+                self.episode_watched_total += 1;
+            }
+        }
+        self.episode_states_json = json_object_qstring(&self.episode_states);
+        self.persist_episode_states();
+    }
+
+    fn start_local_upload(&mut self, subject_id: i32) -> bool {
+        if self.local_upload_blocked.contains(&subject_id) {
+            return false;
+        }
+        if !self.local_upload_pending.insert(subject_id) {
+            return false;
+        }
+        let episode_ids = self
+            .local_watches_for_subject(subject_id)
+            .into_iter()
+            .map(|item| item.episode_id)
+            .collect::<Vec<_>>();
+        if episode_ids.is_empty() {
+            self.local_upload_pending.remove(&subject_id);
+            return false;
+        }
+        self.status = QString::from(format!("正在上传 {} 集本机已看…", episode_ids.len()).as_str());
+        self.enqueue(Command::UploadLocalWatches {
+            id: subject_id,
+            episode_ids,
+        });
+        true
+    }
+
     /// 服务端列表还没包含的集数变化，用来把番剧库进度条对齐到本机乐观状态。
     fn pending_progress_delta(&self, subject_id: i32) -> i32 {
         let username = self.username.to_string();
@@ -629,13 +793,33 @@ impl BangumiRust {
         watched: bool,
         is_main: bool,
         previous: i32,
+        episode_type: i32,
+        ensure_collection: bool,
     ) -> bool {
-        let queued = self.upsert_pending_watch(subject_id, episode_id, watched, is_main, previous);
+        let queued = self.upsert_pending_watch(
+            subject_id,
+            episode_id,
+            watched,
+            is_main,
+            previous,
+            episode_type,
+            ensure_collection,
+        );
         if queued {
             self.persist_pending_watches();
             self.defer_pending_sync();
         }
         queued
+    }
+
+    /// 正片判断：当前页有剧集列表时按 ep_type，其他条目按正片处理。
+    fn episode_is_main(&self, subject_id: i32, episode_id: i32) -> bool {
+        if subject_id != self.subject_id || self.episode_items.is_empty() {
+            return true;
+        }
+        self.episode_items
+            .iter()
+            .any(|item| item.id == episode_id && item.ep_type == 0)
     }
 
     fn queue_pending_watches(
@@ -646,7 +830,8 @@ impl BangumiRust {
     ) -> bool {
         let mut changed = false;
         for (episode_id, state) in previous {
-            changed |= self.upsert_pending_watch(subject_id, *episode_id, watched, true, *state);
+            changed |=
+                self.upsert_pending_watch(subject_id, *episode_id, watched, true, *state, 0, false);
         }
         if changed {
             self.persist_pending_watches();
@@ -668,6 +853,8 @@ impl BangumiRust {
         watched: bool,
         is_main: bool,
         previous: i32,
+        episode_type: i32,
+        ensure_collection: bool,
     ) -> bool {
         let username = self.username.to_string();
         if username.trim().is_empty() || subject_id <= 0 || episode_id <= 0 {
@@ -682,6 +869,8 @@ impl BangumiRust {
                 watched,
                 previous,
                 is_main,
+                episode_type,
+                ensure_collection,
             },
         );
         true
@@ -835,6 +1024,7 @@ impl BangumiRust {
         let mut retry = false;
         let mut synced = 0usize;
         let mut changed = false;
+        let mut ensured_current = false;
         for result in results {
             match result.outcome {
                 PendingWatchOutcome::Synced => {
@@ -842,16 +1032,51 @@ impl BangumiRust {
                         changed = true;
                         synced += 1;
                         self.apply_synced_watch(&result.item);
+                        self.drop_local_watch(result.item.subject_id, result.item.episode_id);
+                        if result.item.ensure_collection
+                            && result.item.subject_id == self.subject_id
+                        {
+                            ensured_current = true;
+                        }
                     }
                 }
                 PendingWatchOutcome::Retry => retry = true,
+                PendingWatchOutcome::LocalOnly => {
+                    if self.take_replayed_watch(&result.item) {
+                        changed = true;
+                        self.store_local_watch(
+                            result.item.subject_id,
+                            result.item.episode_id,
+                            result.item.is_main,
+                        );
+                        self.mark_local_ui(
+                            result.item.subject_id,
+                            result.item.episode_id,
+                            result.item.is_main,
+                        );
+                    }
+                }
                 PendingWatchOutcome::Rejected => {
                     if self.take_replayed_watch(&result.item) {
                         changed = true;
-                        let delta = result.item.progress_delta();
-                        self.rollback_pending_watch(&result.item);
-                        if result.item.is_main && delta != 0 {
-                            self.update_collection_progress(result.item.subject_id, -delta);
+                        if result.item.ensure_collection {
+                            // 服务端拒绝写条目进度：保留本机记录，用户收藏后还能上传。
+                            self.store_local_watch(
+                                result.item.subject_id,
+                                result.item.episode_id,
+                                result.item.is_main,
+                            );
+                            self.mark_local_ui(
+                                result.item.subject_id,
+                                result.item.episode_id,
+                                result.item.is_main,
+                            );
+                        } else {
+                            let delta = result.item.progress_delta();
+                            self.rollback_pending_watch(&result.item);
+                            if result.item.is_main && delta != 0 {
+                                self.update_collection_progress(result.item.subject_id, -delta);
+                            }
                         }
                     }
                     if let Some(message) = result.error {
@@ -884,6 +1109,10 @@ impl BangumiRust {
                 self.pending_sync_at =
                     Some(Instant::now() + Duration::from_secs(PENDING_SYNC_BACKOFF_START));
             }
+        }
+        if ensured_current {
+            // 补收藏后原来「未收藏」的快照已过期，重新拉一次已看状态。
+            self.reload_episode_states();
         }
         synced
     }
@@ -1425,6 +1654,117 @@ impl qobject::Bangumi {
             watched: true,
             generation,
         });
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    /// 播放器自动标记：已收藏直接写；未收藏时单集条目补成看过，
+    /// 多集条目只记在本机，等用户收藏后再上传。
+    pub fn resolve_episode_watch(
+        mut self: Pin<&mut Self>,
+        subject_id: i32,
+        episode_id: i32,
+        episode_type: i32,
+    ) {
+        if subject_id <= 0 || episode_id <= 0 {
+            return;
+        }
+        let mut rust = self.as_mut().rust_mut();
+        if !rust.logged_in {
+            eprintln!("[ani-qt] 跳过本机已看记录：未登录 Bangumi");
+            return;
+        }
+        rust.enqueue(Command::ResolveEpisodeWatch {
+            id: subject_id,
+            episode_id,
+            episode_type,
+        });
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    /// 未收藏时手动勾选只写本机，等用户收藏后统一上传。
+    pub fn toggle_local_episode_watched(mut self: Pin<&mut Self>, episode_id: i32, watched: bool) {
+        let mut rust = self.as_mut().rust_mut();
+        if episode_id <= 0 || rust.subject_id <= 0 {
+            return;
+        }
+        if rust.username.to_string().trim().is_empty() {
+            rust.error = QString::from("请先登录 Bangumi");
+            drop(rust);
+            self.as_mut().notify();
+            return;
+        }
+        let subject_id = rust.subject_id;
+        let is_main = rust.episode_is_main(subject_id, episode_id);
+        let currently = rust.episode_states.get(&episode_id).copied().unwrap_or(0) == 2;
+        if currently == watched {
+            return;
+        }
+        if watched {
+            rust.store_local_watch(subject_id, episode_id, is_main);
+            rust.mark_local_ui(subject_id, episode_id, is_main);
+            rust.status = QString::from("已在本机标记，收藏后同步");
+        } else {
+            rust.drop_local_watch(subject_id, episode_id);
+            rust.cancel_pending_watch(subject_id, episode_id);
+            if rust.episode_states.remove(&episode_id).is_some() && is_main {
+                rust.episode_watched_total = (rust.episode_watched_total - 1).max(0);
+            }
+            rust.episode_states_json = json_object_qstring(&rust.episode_states);
+            rust.persist_episode_states();
+            rust.status = QString::from("已取消本机已看");
+        }
+        rust.error = QString::default();
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    /// 未收藏时的「标记到本集及之前」，只写本机。
+    pub fn mark_episodes_through_local(mut self: Pin<&mut Self>, episode_id: i32) {
+        let mut rust = self.as_mut().rust_mut();
+        if episode_id <= 0 || rust.subject_id <= 0 {
+            return;
+        }
+        if rust.username.to_string().trim().is_empty() {
+            rust.error = QString::from("请先登录 Bangumi");
+            drop(rust);
+            self.as_mut().notify();
+            return;
+        }
+        let Some(position) = rust
+            .episode_items
+            .iter()
+            .find(|item| item.id == episode_id && item.ep_type == 0)
+            .map(|item| if item.ep > 0.0 { item.ep } else { item.sort })
+        else {
+            return;
+        };
+        let subject_id = rust.subject_id;
+        let mut ids = Vec::new();
+        for item in &rust.episode_items {
+            if item.ep_type != 0 || item.id <= 0 {
+                continue;
+            }
+            let item_position = if item.ep > 0.0 { item.ep } else { item.sort };
+            if item_position <= position
+                && rust.episode_states.get(&item.id).copied().unwrap_or(0) != 2
+            {
+                ids.push(item.id);
+            }
+        }
+        if ids.is_empty() {
+            rust.status = QString::from("这些剧集都已看过");
+            drop(rust);
+            self.as_mut().notify();
+            return;
+        }
+        for id in &ids {
+            rust.store_local_watch(subject_id, *id, true);
+            rust.mark_local_ui(subject_id, *id, true);
+        }
+        rust.error = QString::default();
+        rust.status = QString::from(format!("已在本机标记 {} 集，收藏后同步", ids.len()).as_str());
         drop(rust);
         self.as_mut().notify();
     }
@@ -2075,8 +2415,9 @@ impl qobject::Bangumi {
                                         rust.episode_states.insert(episode_id, state);
                                     }
                                 }
-                                rust.episode_watched_total =
-                                    rust.overlay_pending_states(id, watched_total);
+                                let mut total = rust.overlay_pending_states(id, watched_total);
+                                total = rust.overlay_local_states(id, total);
+                                rust.episode_watched_total = total;
                                 rust.episode_states_json =
                                     json_object_qstring(&rust.episode_states);
                                 rust.persist_episode_states();
@@ -2084,12 +2425,16 @@ impl qobject::Bangumi {
                                 // 收藏信息拿到了但剧集状态没拿到：保留本地乐观状态，
                                 // 不要用服务端尚未包含待同步改动的总数覆盖。
                                 rust.episode_states_collected = true;
-                                rust.episode_watched_total =
-                                    rust.overlay_pending_states(id, watched_total);
+                                let mut total = rust.overlay_pending_states(id, watched_total);
+                                total = rust.overlay_local_states(id, total);
+                                rust.episode_watched_total = total;
                                 rust.episode_states_json =
                                     json_object_qstring(&rust.episode_states);
                                 rust.persist_episode_states();
                             }
+                        }
+                        if collected && rust.has_local_watches_for(id) {
+                            rust.start_local_upload(id);
                         }
                         // 服务端连不上时，快照铺上的已看继续留着，只在状态栏说明来源。
                         if states_unavailable
@@ -2114,13 +2459,7 @@ impl qobject::Bangumi {
                 } => {
                     let same_subject =
                         id == rust.subject_id && generation == rust.subject_generation;
-                    let is_main = if id != rust.subject_id || rust.episode_items.is_empty() {
-                        true
-                    } else {
-                        rust.episode_items
-                            .iter()
-                            .any(|item| item.id == episode_id && item.ep_type == 0)
-                    };
+                    let is_main = rust.episode_is_main(id, episode_id);
                     // 只有当前页正在提交的这一集才知道服务端基线，其他条目按未收藏处理。
                     let previous = if same_subject && rust.episode_state_pending_id == episode_id {
                         rust.episode_state_previous
@@ -2132,7 +2471,9 @@ impl qobject::Bangumi {
                         false
                     } else {
                         retryable
-                            && rust.queue_pending_watch(id, episode_id, watched, is_main, previous)
+                            && rust.queue_pending_watch(
+                                id, episode_id, watched, is_main, previous, 0, false,
+                            )
                     };
                     if same_subject {
                         rust.episode_state_pending_id = 0;
@@ -2159,6 +2500,7 @@ impl qobject::Bangumi {
                                 rust.status = QString::from("标记失败");
                             }
                         } else {
+                            rust.drop_local_watch(id, episode_id);
                             rust.status = QString::from(if watched {
                                 "已标记为已看"
                             } else {
@@ -2178,6 +2520,128 @@ impl qobject::Bangumi {
                         let delta = watch_progress_delta(watched, previous);
                         if delta != 0 && is_main {
                             rust.update_collection_progress(id, delta);
+                        }
+                    }
+                    if final_event {
+                        rust.finish_one();
+                    }
+                }
+                Event::ResolvedEpisodeWatch {
+                    id,
+                    episode_id,
+                    episode_type,
+                    collected,
+                    collection_type,
+                    local_only,
+                    error,
+                    retryable,
+                    final_event,
+                } => {
+                    let same_subject = id == rust.subject_id;
+                    let is_main = episode_type == 0;
+                    if collected {
+                        if same_subject && collection_type > 0 {
+                            rust.subject_collection_type = collection_type;
+                        }
+                        rust.refresh_collections();
+                    }
+                    if local_only {
+                        rust.store_local_watch(id, episode_id, is_main);
+                        rust.mark_local_ui(id, episode_id, is_main);
+                        if same_subject {
+                            rust.status = QString::from("已在本机标记，收藏后同步");
+                        }
+                    } else if let Some(message) = error {
+                        // 失败也先保住本机记录；收藏或联网后还能补传。
+                        let previous = if retryable && same_subject && rust.episode_states_ready {
+                            rust.episode_states.get(&episode_id).copied().unwrap_or(0)
+                        } else {
+                            0
+                        };
+                        rust.store_local_watch(id, episode_id, is_main);
+                        rust.mark_local_ui(id, episode_id, is_main);
+                        if retryable {
+                            if rust.queue_pending_watch(
+                                id,
+                                episode_id,
+                                true,
+                                is_main,
+                                previous,
+                                episode_type,
+                                true,
+                            ) {
+                                if same_subject {
+                                    rust.error = QString::default();
+                                    rust.status =
+                                        QString::from("网络不可用，已记录，联网后自动同步");
+                                }
+                            }
+                        } else {
+                            eprintln!("[ani-qt] 自动标记失败，已留在本机：{message}");
+                            if same_subject {
+                                rust.status = QString::from("已在本机标记，联网后可手动同步");
+                            }
+                        }
+                    } else if same_subject {
+                        rust.status = QString::from(if collected {
+                            "已加入看过并标记本集"
+                        } else {
+                            "已标记本集为已看"
+                        });
+                        rust.reload_episode_states();
+                    }
+                    if final_event {
+                        rust.finish_one();
+                    }
+                }
+                Event::LocalWatchesUploaded {
+                    id,
+                    episode_ids,
+                    error,
+                    retryable,
+                    final_event,
+                } => {
+                    rust.local_upload_pending.remove(&id);
+                    let same_subject = id == rust.subject_id;
+                    if let Some(message) = error {
+                        if retryable {
+                            // 转进离线队列：本机记录不再保留，避免两份状态。
+                            let items = rust
+                                .local_watches_for_subject(id)
+                                .into_iter()
+                                .filter(|item| episode_ids.contains(&item.episode_id))
+                                .map(|item| (item.episode_id, item.is_main))
+                                .collect::<Vec<_>>();
+                            for (episode_id, is_main) in items {
+                                rust.queue_pending_watch(
+                                    id, episode_id, true, is_main, 0, 0, false,
+                                );
+                                rust.drop_local_watch(id, episode_id);
+                            }
+                            rust.episode_states_json = json_object_qstring(&rust.episode_states);
+                            if same_subject {
+                                rust.status = QString::from("网络不可用，已看已转入待同步队列");
+                                rust.reload_episode_states();
+                            }
+                        } else {
+                            eprintln!("[ani-qt] 上传本机已看失败：{message}");
+                            rust.local_upload_blocked.insert(id);
+                            if same_subject {
+                                rust.error = QString::from(message.as_str());
+                                rust.status = QString::from("上传本机已看失败");
+                                rust.reload_episode_states();
+                            }
+                        }
+                    } else {
+                        for episode_id in &episode_ids {
+                            rust.drop_local_watch(id, *episode_id);
+                        }
+                        rust.refresh_collections();
+                        if same_subject {
+                            rust.status = QString::from(
+                                format!("已上传 {} 集本机已看", episode_ids.len()).as_str(),
+                            );
+                            rust.reload_episode_states();
                         }
                     }
                     if final_event {
@@ -2245,6 +2709,9 @@ impl qobject::Bangumi {
                                 rust.status = QString::from("批量标记失败");
                             }
                         } else {
+                            for episode_id in &episode_ids {
+                                rust.drop_local_watch(id, *episode_id);
+                            }
                             let count: i32 = batch_previous
                                 .iter()
                                 .map(|(_, state)| watch_progress_delta(true, *state))
@@ -2294,7 +2761,7 @@ impl qobject::Bangumi {
                         } else if let Some(collection_type) = collection_type {
                             rust.subject_collection_type = collection_type;
                             rust.status = QString::from("收藏状态已更新");
-                            if rust.collection_previous_type == 0 {
+                            if rust.collection_previous_type == 0 && !rust.start_local_upload(id) {
                                 rust.reload_episode_states();
                             }
                             rust.refresh_collections();

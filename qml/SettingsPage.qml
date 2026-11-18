@@ -563,6 +563,15 @@ Item {
                         KSwitch {
                             Layout.fillWidth: true
                             theme: page.theme
+                            enabled: page.backend ? page.backend.autoMarkWatched : false
+                            text: "未收藏时也在本机记录已看（电影直接加入看过）"
+                            checked: page.backend ? page.backend.localWatchUncollected : true
+                            onToggled: if (page.backend) page.backend.setLocalWatchUncollected(checked)
+                        }
+
+                        KSwitch {
+                            Layout.fillWidth: true
+                            theme: page.theme
                             text: "播完后自动播放下一集"
                             checked: page.backend ? page.backend.autoPlayNext : false
                             onToggled: if (page.backend) page.backend.setAutoPlayNext(checked)

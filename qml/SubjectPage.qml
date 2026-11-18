@@ -46,6 +46,12 @@ Item {
     property bool episodeSearchBusy: false
     property bool episodeSearchFailed: false
     property string episodeSearchMessage: ""
+    readonly property bool localWatchEnabled: backend
+        ? backend.localWatchUncollected === true : false
+    readonly property bool canMarkEpisodes: bangumi
+        ? (bangumi.episodeStatesReady
+           || (bangumi.loggedIn && localWatchEnabled
+               && !bangumi.episodeStatesCollected)) : false
     signal back()
     signal playRequested()
     signal nextEpisodeReady(var item)
@@ -625,12 +631,37 @@ Item {
         episodeDialog.open()
     }
 
-    function markPlaybackWatched(targetSubjectId, episodeId) {
+    function markPlaybackWatched(targetSubjectId, episodeId, episodeType) {
         if (!backend.autoMarkWatched || targetSubjectId <= 0 || episodeId <= 0)
             return
+        // 未收藏时由 Rust 侧决定：单集条目补成看过，多集条目只记本机。
+        var canOptimisticMark = targetSubjectId === page.subjectId
+            && bangumi.episodeStatesCollected && bangumi.episodeStatesReady
+        if (localWatchEnabled && !canOptimisticMark) {
+            bangumi.resolveEpisodeWatch(targetSubjectId, episodeId, episodeType || 0)
+            return
+        }
         if (targetSubjectId === page.subjectId && page.episodeStates[episodeId] === 2)
             return
         bangumi.markEpisodeWatched(targetSubjectId, episodeId)
+    }
+
+    function toggleWatched(item, watched) {
+        if (bangumi.episodeStatesCollected && bangumi.episodeStatesReady)
+            bangumi.toggleEpisodeWatched(item.id, watched)
+        else if (localWatchEnabled)
+            bangumi.toggleLocalEpisodeWatched(item.id, watched)
+        else
+            bangumi.toggleEpisodeWatched(item.id, watched)
+    }
+
+    function markEpisodesThrough(targetId) {
+        if (bangumi.episodeStatesCollected && bangumi.episodeStatesReady)
+            bangumi.markEpisodesThrough(targetId)
+        else if (localWatchEnabled)
+            bangumi.markEpisodesThroughLocal(targetId)
+        else
+            bangumi.markEpisodesThrough(targetId)
     }
 
     function nextEpisodeFor(targetSubjectId, episode, episodeType) {
@@ -1099,6 +1130,15 @@ Item {
                                 }
                             }
 
+                            Label {
+                                visible: bangumi.loggedIn && !bangumi.episodeStatesCollected
+                                         && Object.keys(page.episodeStates).length > 0
+                                text: "本机已看 " + Object.keys(page.episodeStates).length
+                                    + " 集 · 收藏后同步"
+                                color: theme.videoTextMuted
+                                font.pixelSize: 11
+                            }
+
                             RowLayout {
                                 spacing: theme.gapSm
                                 visible: bangumi.episodeStatesReady
@@ -1266,13 +1306,13 @@ Item {
                                              && page.resumeEpisodeId === modelData.id
                                     progress: page.resumeItem
                                         ? page.resumeItem.progress || 0 : 0
-                                    markable: bangumi.episodeStatesReady
+                                    markable: page.canMarkEpisodes
                                     pending: bangumi.episodeStatePendingId === modelData.id
                                     locked: bangumi.episodeStatePendingId !== 0
                                             || bangumi.episodeBatchPending
                                     onActivated: function (item) { page.openEpisode(item) }
                                     onWatchedToggled: function (item, watched) {
-                                        bangumi.toggleEpisodeWatched(item.id, watched)
+                                        page.toggleWatched(item, watched)
                                     }
                                     onMenuRequested: function (item, anchor) {
                                         page.openTileMenu(item, anchor)
@@ -1432,21 +1472,21 @@ Item {
         }
 
         MenuItem {
-            visible: tileMenu.target !== null && bangumi.episodeStatesReady
+            visible: tileMenu.target !== null && page.canMarkEpisodes
             text: tileMenu.target && page.episodeStates[tileMenu.target.id] === 2
                 ? "取消已看" : "标记为已看"
             enabled: bangumi.episodeStatePendingId === 0 && !bangumi.episodeBatchPending
-            onTriggered: bangumi.toggleEpisodeWatched(
-                tileMenu.target.id, page.episodeStates[tileMenu.target.id] !== 2)
+            onTriggered: page.toggleWatched(
+                tileMenu.target, page.episodeStates[tileMenu.target.id] !== 2)
         }
 
         MenuItem {
             visible: tileMenu.target !== null && tileMenu.target.ep_type === 0
             text: "标记到本集及之前"
-            enabled: bangumi.episodeStatesReady
+            enabled: page.canMarkEpisodes
                      && bangumi.episodeStatePendingId === 0
                      && !bangumi.episodeBatchPending
-            onTriggered: bangumi.markEpisodesThrough(tileMenu.target.id)
+            onTriggered: page.markEpisodesThrough(tileMenu.target.id)
         }
     }
 
@@ -1469,19 +1509,19 @@ Item {
             visible: page.resumeEpisodeId > 0
             text: "标记到第 " + (page.resumeItem
                 ? Math.round(page.resumeItem.episode) : 0) + " 集及之前"
-            enabled: bangumi.episodeStatesReady
+            enabled: page.canMarkEpisodes
                      && bangumi.episodeStatePendingId === 0
                      && !bangumi.episodeBatchPending
-            onTriggered: bangumi.markEpisodesThrough(page.resumeEpisodeId)
+            onTriggered: page.markEpisodesThrough(page.resumeEpisodeId)
         }
 
         MenuItem {
             text: "标记本篇全部为已看"
-            enabled: bangumi.episodeStatesReady
+            enabled: page.canMarkEpisodes
                      && page.lastMainEpisodeId() > 0
                      && bangumi.episodeStatePendingId === 0
                      && !bangumi.episodeBatchPending
-            onTriggered: bangumi.markEpisodesThrough(page.lastMainEpisodeId())
+            onTriggered: page.markEpisodesThrough(page.lastMainEpisodeId())
         }
     }
 

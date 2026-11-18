@@ -70,6 +70,7 @@ pub mod qobject {
         #[qproperty(QString, sub_lang, cxx_name = "subLang", READ, NOTIFY = changed)]
         #[qproperty(i32, anime4k, READ, NOTIFY = changed)]
         #[qproperty(bool, auto_mark_watched, cxx_name = "autoMarkWatched", READ, NOTIFY = changed)]
+        #[qproperty(bool, local_watch_uncollected, cxx_name = "localWatchUncollected", READ, NOTIFY = changed)]
         #[qproperty(bool, auto_play_next, cxx_name = "autoPlayNext", READ, NOTIFY = changed)]
         #[qproperty(bool, ended, READ, NOTIFY = changed)]
         #[qproperty(bool, bt_active, cxx_name = "btActive", READ, NOTIFY = changed)]
@@ -97,7 +98,12 @@ pub mod qobject {
         /// 注意：qsignal 不会自动转 camelCase，必须写 cxx_name，否则 QML 的 onXxx 接不到。
         #[qsignal]
         #[cxx_name = "watchedThresholdReached"]
-        fn watched_threshold_reached(self: Pin<&mut Self>, subject_id: i32, episode_id: i32);
+        fn watched_threshold_reached(
+            self: Pin<&mut Self>,
+            subject_id: i32,
+            episode_id: i32,
+            episode_type: i32,
+        );
 
         /// 自然播放到片尾；QML 用来连播下一集。
         #[qsignal]
@@ -320,6 +326,10 @@ pub mod qobject {
         fn set_auto_mark_watched(self: Pin<&mut Self>, enabled: bool);
 
         #[qinvokable]
+        #[cxx_name = "setLocalWatchUncollected"]
+        fn set_local_watch_uncollected(self: Pin<&mut Self>, enabled: bool);
+
+        #[qinvokable]
         #[cxx_name = "setAutoPlayNext"]
         fn set_auto_play_next(self: Pin<&mut Self>, enabled: bool);
 
@@ -369,6 +379,7 @@ pub struct PlayerRust {
     sub_lang: QString,
     anime4k: i32,
     auto_mark_watched: bool,
+    local_watch_uncollected: bool,
     auto_play_next: bool,
     ended: bool,
     bt_active: bool,
@@ -445,6 +456,7 @@ impl Default for PlayerRust {
             sub_lang: QString::from(saved.sub_lang.as_str()),
             anime4k: saved.anime4k.index(),
             auto_mark_watched: saved.auto_mark_watched,
+            local_watch_uncollected: saved.local_watch_uncollected,
             auto_play_next: saved.auto_play_next,
             ended: false,
             bt_active: false,
@@ -693,6 +705,7 @@ impl PlayerRust {
             speed: self.speed,
             anime4k: embed::Anime4kMode::from_index(self.anime4k),
             auto_mark_watched: self.auto_mark_watched,
+            local_watch_uncollected: self.local_watch_uncollected,
             auto_play_next: self.auto_play_next,
             sub_font_size: self.sub_font_size,
             sub_pos: self.sub_position,
@@ -812,8 +825,11 @@ impl qobject::Player {
             "[ani-qt] 自动标记已看：subject={} episode={}",
             meta.subject_id, meta.episode_id
         );
-        self.as_mut()
-            .watched_threshold_reached(meta.subject_id, meta.episode_id);
+        self.as_mut().watched_threshold_reached(
+            meta.subject_id,
+            meta.episode_id,
+            meta.episode_type,
+        );
     }
 
     fn notify_ended(mut self: Pin<&mut Self>, meta: &PlaybackMeta) {
@@ -2000,6 +2016,18 @@ impl qobject::Player {
                 return;
             }
             rust.auto_mark_watched = enabled;
+            rust.save_prefs();
+        }
+        self.as_mut().notify();
+    }
+
+    pub fn set_local_watch_uncollected(mut self: Pin<&mut Self>, enabled: bool) {
+        {
+            let mut rust = self.as_mut().rust_mut();
+            if rust.local_watch_uncollected == enabled {
+                return;
+            }
+            rust.local_watch_uncollected = enabled;
             rust.save_prefs();
         }
         self.as_mut().notify();
