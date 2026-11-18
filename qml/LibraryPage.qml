@@ -70,6 +70,9 @@ Item {
             if (updateSubjects[update.subject_id] === true)
                 continue
             updateSubjects[update.subject_id] = true
+            // 已追平、等下一集：不占待看位，也压住本机残留的旧进度卡。
+            if (update.kind === "waiting")
+                continue
 
             var best = null
             var latest = null

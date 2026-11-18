@@ -2,6 +2,7 @@
 //!
 //! 输入是在看收藏、当前放送日历和剧集列表，输出两类条目：
 //! - `update`：正在放送，且下一集已经播出但还没看；
+//! - `waiting`：正在放送但已经追平，等下一集播出；
 //! - `continue`：已不在放送表里，但最近更新过收藏进度、还有没看的集。
 //!
 //! 这里只做纯计算，网络与缓存留在 worker，方便用固定日期做测试。
@@ -14,7 +15,8 @@ use crate::bangumi::model::{CollectionCard, Episode};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OnDeckItem {
-    /// `update`：正在放送且有新集；`continue`：已完结但最近更新过进度、还有没看的集。
+    /// `update`：正在放送且有新集；`waiting`：已追平、等下一集；`continue`：
+    /// 已完结但最近更新过进度、还有没看的集。
     pub kind: String,
     pub subject_id: i32,
     pub title: String,
@@ -99,24 +101,29 @@ pub fn build_on_deck(
         let in_calendar = calendar.is_some_and(|ids| ids.contains(&subject.id));
         let airing = in_calendar || has_future_episode(&main, today);
         let watched = collection.ep_status.max(0) as usize;
-        let Some(next) = main.get(watched) else {
-            continue;
-        };
         let aired = main
             .iter()
             .copied()
             .enumerate()
             .filter(|(_, episode)| is_aired(episode, today))
             .collect::<Vec<_>>();
+        let next = main.get(watched);
         let (kind, latest, unwatched) = if airing {
-            if !is_aired(next, today) {
-                continue;
+            if !next.is_some_and(|episode| is_aired(episode, today)) {
+                // 已追平：下一集还没播，或本篇已经全部看完。条目仍然保留，
+                // 但标记为 `waiting`，让首页压住本机残留的旧进度卡。
+                let Some((_, latest)) = aired.last() else {
+                    continue;
+                };
+                ("waiting", *latest, 0)
+            } else {
+                let Some((_, latest)) = aired.iter().rev().find(|(index, _)| *index >= watched)
+                else {
+                    continue;
+                };
+                let unwatched = aired.iter().filter(|(index, _)| *index >= watched).count() as i32;
+                ("update", *latest, unwatched)
             }
-            let Some((_, latest)) = aired.iter().rev().find(|(index, _)| *index >= watched) else {
-                continue;
-            };
-            let unwatched = aired.iter().filter(|(index, _)| *index >= watched).count() as i32;
-            ("update", *latest, unwatched)
         } else {
             // 完结番只保留「最近更新过状态」的条目：用户刚补过进度，
             // 但没看完；很久没动静的完结收藏不再占据首页。
@@ -128,6 +135,18 @@ pub fn build_on_deck(
             let latest = *main.last().expect("main is not empty");
             ("continue", latest, (main.len() - watched) as i32)
         };
+        let (next_episode, next_episode_number, next_episode_id) = match next {
+            Some(episode) => (
+                if episode.ep > 0.0 {
+                    episode.ep
+                } else {
+                    episode.sort
+                },
+                episode.number(),
+                episode.id,
+            ),
+            None => (0.0, String::new(), 0),
+        };
 
         items.push(OnDeckItem {
             kind: kind.to_owned(),
@@ -136,12 +155,12 @@ pub fn build_on_deck(
             name: subject.name.clone(),
             name_cn: subject.name_cn.clone(),
             cover: subject.cover.clone(),
-            next_episode: if next.ep > 0.0 { next.ep } else { next.sort },
-            next_episode_number: next.number(),
-            next_episode_id: next.id,
+            next_episode,
+            next_episode_number,
+            next_episode_id,
             latest_aired_number: latest.number(),
             latest_airdate: latest.airdate.clone().unwrap_or_default(),
-            unwatched: unwatched.max(1),
+            unwatched,
             total_episodes: main.len() as i32,
             ep_status: collection.ep_status,
             updated_at: collection.updated_at.clone(),
@@ -225,7 +244,7 @@ mod tests {
     }
 
     #[test]
-    fn skips_caught_up_show() {
+    fn caught_up_show_waits_for_next_episode() {
         let list = vec![
             episode(1, 1.0, "2026-11-02"),
             episode(2, 2.0, "2026-11-09"),
@@ -238,14 +257,53 @@ mod tests {
             today(),
             None,
         );
-        assert!(items.is_empty());
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, "waiting");
+        assert_eq!(items[0].next_episode, 3.0);
+        assert_eq!(items[0].latest_aired_number, "2");
+        assert_eq!(items[0].unwatched, 0);
     }
 
     #[test]
-    fn skips_show_whose_next_episode_is_not_aired() {
+    fn show_whose_next_episode_is_not_aired_waits() {
         let list = vec![episode(1, 1.0, "2026-11-09"), episode(2, 2.0, "2026-11-23")];
         let items = build_on_deck(
             &[collection(1, 1, "2026-11-15T10:00:00+08:00")],
+            &episodes(list),
+            Some(&calendar(1)),
+            today(),
+            None,
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, "waiting");
+        assert_eq!(items[0].next_episode, 2.0);
+        assert_eq!(items[0].next_episode_number, "2");
+        assert_eq!(items[0].next_episode_id, 2);
+        assert_eq!(items[0].unwatched, 0);
+    }
+
+    #[test]
+    fn fully_watched_airing_show_still_yields_waiting_item() {
+        let list = vec![episode(1, 1.0, "2026-11-02"), episode(2, 2.0, "2026-11-09")];
+        let items = build_on_deck(
+            &[collection(1, 2, "2026-11-15T10:00:00+08:00")],
+            &episodes(list),
+            Some(&calendar(1)),
+            today(),
+            None,
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, "waiting");
+        assert_eq!(items[0].next_episode, 0.0);
+        assert_eq!(items[0].next_episode_number, "");
+        assert_eq!(items[0].latest_aired_number, "2");
+    }
+
+    #[test]
+    fn unaired_show_is_not_listed() {
+        let list = vec![episode(1, 1.0, "2026-11-23"), episode(2, 2.0, "2026-11-30")];
+        let items = build_on_deck(
+            &[collection(1, 0, "2026-11-15T10:00:00+08:00")],
             &episodes(list),
             Some(&calendar(1)),
             today(),

@@ -932,7 +932,10 @@ impl BangumiRust {
         item.ep_status = (item.ep_status + delta).max(0);
         item.unwatched = (item.unwatched - delta).max(0);
         if item.unwatched <= 0 {
-            items.remove(index);
+            // 追平后改成 `waiting` 而不是删掉：首页只靠 `waiting` 压住
+            // 本机的旧进度卡，删掉会让残留的续播记录重新冒出来。
+            item.unwatched = 0;
+            item.kind = "waiting".to_owned();
         }
         self.on_deck_json = json_qstring(&items);
         let _ = self
@@ -2025,8 +2028,9 @@ impl qobject::Bangumi {
                                     item.unwatched = (item.unwatched - delta).max(0);
                                 }
                             }
-                            // 本地进度已经追平的不再占用待看位。
-                            items.retain(|item| item.unwatched > 0);
+                            // 本地进度已经追平的不再占用待看位，但 `waiting`
+                            // 条目要留着，首页靠它隐藏同一部番的本机旧进度。
+                            items.retain(|item| item.unwatched > 0 || item.kind == "waiting");
                             rust.on_deck_json = json_qstring(&items);
                             rust.on_deck_updated_at = updated_at as f64;
                             rust.on_deck_error = QString::default();
