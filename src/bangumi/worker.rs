@@ -4,6 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
+
 use crate::bangumi::api::{ApiError, BangumiClient};
 use crate::bangumi::auth::{AuthError, SessionManager, SessionView};
 use crate::bangumi::cache::Cache;
@@ -31,20 +33,44 @@ const EPISODE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const COMMENT_TTL: Duration = Duration::from_secs(30 * 60);
 const ON_DECK_EPISODE_TTL: Duration = Duration::from_secs(60 * 60);
 const CALENDAR_TTL: Duration = Duration::from_secs(6 * 60 * 60);
+/// 探索页首屏变化很慢，20 分钟内直接复用；更旧的缓存先展示再后台刷新。
+const EXPLORE_TTL: Duration = Duration::from_secs(20 * 60);
+const EXPLORE_MAX_STALE: u64 = 24 * 60 * 60;
 const API_RETRY_ATTEMPTS: u32 = 3;
+const API_RETRY_BASE_DELAY: Duration = Duration::from_millis(800);
 
 /// 网络类错误在后台线程内短暂退避重试，避免一次抖动就落到错误提示。
 fn retry_api<T>(mut call: impl FnMut() -> Result<T, ApiError>) -> Result<T, ApiError> {
     let mut attempt = 1;
     loop {
         match call() {
+            // 429 交给客户端闸门统一冷却，这里立刻重试只会把限流撞得更久。
+            Err(error) if error.status == 429 => return Err(error),
             Err(error) if error.is_transient() && attempt < API_RETRY_ATTEMPTS => {
-                thread::sleep(Duration::from_millis(300 * u64::from(attempt)));
+                let delay = API_RETRY_BASE_DELAY * (1 << (attempt - 1));
+                thread::sleep(delay + jitter(delay));
                 attempt += 1;
             }
             result => return result,
         }
     }
+}
+
+/// 抖动最多半个退避周期，避免多个客户端在同一时刻再次对齐。
+fn jitter(base: Duration) -> Duration {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .subsec_nanos();
+    Duration::from_millis(u64::from(nanos) % (base.as_millis().max(1) as u64 / 2 + 1))
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExploreFeed {
+    today_label: String,
+    today: Vec<SubjectCard>,
+    recent: Vec<SubjectCard>,
 }
 
 /// 本机时区的 ISO 星期号：周一 = 1 … 周日 = 7，和 Bangumi `/calendar` 的
@@ -445,26 +471,43 @@ impl Worker {
         }
     }
 
-    /// 探索页首屏：近期注目 + 今日放送。两个请求在后台线程顺序完成；
-    /// 只有两块都空且出错时才把错误交给界面，部分失败就少显示一块。
+    /// 探索页首屏：近期注目 + 今日放送。20 分钟内复用缓存；过期时先展示
+    /// 旧内容再到后台刷新。部分请求失败就保留对应那一块旧数据，避免首屏
+    /// 因为一个接口抖动整块消失。
     fn explore(&mut self, generation: u64) {
+        let cached = self.cache.load::<ExploreFeed>("explore", EXPLORE_TTL);
+        if let Some(cached) = &cached {
+            if cached.fresh {
+                self.emit_explore(generation, cached.data.clone(), None, true);
+                return;
+            }
+        }
+        let stale = cached
+            .filter(|cached| cached.age_secs <= EXPLORE_MAX_STALE)
+            .map(|cached| cached.data);
+        if let Some(feed) = &stale {
+            self.emit_explore(generation, feed.clone(), None, false);
+        }
+
         let mut errors = Vec::new();
 
-        let mut recent = Vec::new();
+        let mut recent = None;
         match local_date_days_ago(EXPLORE_RECENT_DAYS) {
             None => errors.push("近期注目：无法读取本机日期".to_owned()),
             Some(since) => {
+                let mut items = Vec::new();
+                let mut complete = true;
                 for page_index in 0..EXPLORE_RECENT_PAGES {
                     let offset = page_index * EXPLORE_PAGE;
                     match retry_api(|| self.api.recent_subjects(&since, EXPLORE_PAGE, offset)) {
                         Ok(page) => {
                             let short_page = page.data.len() < EXPLORE_PAGE as usize;
                             for item in page.data.iter().map(SubjectCard::from) {
-                                if !recent
+                                if !items
                                     .iter()
                                     .any(|existing: &SubjectCard| existing.id == item.id)
                                 {
-                                    recent.push(item);
+                                    items.push(item);
                                 }
                             }
                             if short_page {
@@ -473,15 +516,19 @@ impl Worker {
                         }
                         Err(error) => {
                             errors.push(format!("近期注目：{}", error.message));
+                            complete = false;
                             break;
                         }
                     }
                 }
+                if complete {
+                    recent = Some(items);
+                }
             }
         }
 
-        let mut today_label = String::new();
-        let mut today = Vec::new();
+        let mut today_label = None;
+        let mut today = None;
         match retry_api(|| self.api.calendar()) {
             Ok(days) => {
                 let weekday = local_weekday();
@@ -490,31 +537,64 @@ impl Worker {
                     .find(|day| day.weekday.id == weekday)
                     .or_else(|| days.first());
                 if let Some(day) = day {
-                    today_label = day.weekday.cn.clone();
-                    today = day
-                        .items
-                        .iter()
-                        .filter(|item| item.subject_type == 2)
-                        .take(EXPLORE_TODAY_LIMIT)
-                        .map(SubjectCard::from)
-                        .collect();
+                    today_label = Some(day.weekday.cn.clone());
+                    today = Some(
+                        day.items
+                            .iter()
+                            .filter(|item| item.subject_type == 2)
+                            .take(EXPLORE_TODAY_LIMIT)
+                            .map(SubjectCard::from)
+                            .collect::<Vec<_>>(),
+                    );
                 }
             }
             Err(error) => errors.push(format!("今日放送：{}", error.message)),
         }
 
-        let failed = today.is_empty() && recent.is_empty();
-        self.emit(Event::Explore {
-            generation,
+        let recent = recent
+            .or_else(|| stale.as_ref().map(|feed| feed.recent.clone()))
+            .unwrap_or_default();
+        let today = today
+            .or_else(|| stale.as_ref().map(|feed| feed.today.clone()))
+            .unwrap_or_default();
+        let today_label = today_label
+            .or_else(|| stale.as_ref().map(|feed| feed.today_label.clone()))
+            .unwrap_or_default();
+
+        let feed = ExploreFeed {
             today_label,
             today,
             recent,
-            error: if failed && !errors.is_empty() {
-                Some(errors.join("；"))
-            } else {
-                None
-            },
-            final_event: true,
+        };
+        if feed.today.is_empty() && feed.recent.is_empty() && !errors.is_empty() {
+            let error = Some(errors.join("；"));
+            let has_stale = stale.is_some();
+            self.emit_explore(
+                generation,
+                stale.unwrap_or_default(),
+                if has_stale { None } else { error },
+                true,
+            );
+            return;
+        }
+        let _ = self.cache.store("explore", &feed);
+        self.emit_explore(generation, feed, None, true);
+    }
+
+    fn emit_explore(
+        &self,
+        generation: u64,
+        feed: ExploreFeed,
+        error: Option<String>,
+        final_event: bool,
+    ) {
+        self.emit(Event::Explore {
+            generation,
+            today_label: feed.today_label,
+            today: feed.today,
+            recent: feed.recent,
+            error,
+            final_event,
         });
     }
 
@@ -1666,6 +1746,37 @@ mod tests {
         assert_eq!(today.as_bytes()[4], b'-');
         assert_eq!(today.as_bytes()[7], b'-');
         assert!(local_date_days_ago(120).expect("past") < today);
+    }
+
+    #[test]
+    fn explore_reuses_fresh_cache_without_new_requests() {
+        let server = MockServer::start();
+        let search = server.mock(|when, then| {
+            when.method(POST).path("/v0/search/subjects");
+            then.status(200).json_body(serde_json::json!({
+                "total": 0,
+                "limit": 20,
+                "offset": 0,
+                "data": []
+            }));
+        });
+        let calendar = server.mock(|when, then| {
+            when.method(GET).path("/calendar");
+            then.status(200).json_body(serde_json::json!([
+                {"weekday": {"id": 1, "cn": "周一"}, "items": []}
+            ]));
+        });
+        let (mut worker, events) = replay_worker(&server);
+
+        worker.explore(1);
+        assert_eq!(search.hits(), 1);
+        assert_eq!(calendar.hits(), 1);
+        assert_eq!(events.lock().expect("events").len(), 1);
+
+        worker.explore(2);
+        assert_eq!(search.hits(), 1);
+        assert_eq!(calendar.hits(), 1);
+        assert_eq!(events.lock().expect("events").len(), 2);
     }
 
     fn pending(subject_id: i32, episode_id: i32, watched: bool) -> PendingEpisodeWatch {

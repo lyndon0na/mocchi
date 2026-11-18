@@ -111,6 +111,8 @@ cargo test -p ani-source
   章节吐槽走 `/p1/episodes/{id}/comments`）
 - `ANI_BANGUMI_OAUTH`：覆盖 OAuth 地址（测试时指向本地 mock）
 - `ANI_BANGUMI_UA`：覆盖请求 User-Agent
+- `ANI_BANGUMI_DEBUG=1`：把每次 Bangumi 请求的地址、状态码与耗时打印到 stderr，
+  用于区分限流、超时和服务端错误
 - `ANI_BANGUMI_DISABLE_AUTH=1`：跳过 keyring 会话恢复，用于 offscreen / 截图检查
 - `ANI_BANGUMI_KEYRING_USER`：覆盖 Bangumi 会话在钥匙串里的用户名（默认
   `bangumi.oauth`），用于本地 mock 接口联调，避免覆盖真实账号会话

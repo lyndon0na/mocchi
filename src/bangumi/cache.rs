@@ -11,6 +11,8 @@ const CACHE_VERSION: u32 = 1;
 pub struct Cached<T> {
     pub data: T,
     pub fresh: bool,
+    /// 条目写入缓存距今的秒数，供调用方判断旧数据是否还值得先展示。
+    pub age_secs: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -66,6 +68,7 @@ impl Cache {
         Some(Cached {
             data: envelope.data,
             fresh: age_secs < ttl.as_secs(),
+            age_secs,
         })
     }
 

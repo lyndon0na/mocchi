@@ -1,5 +1,7 @@
 use std::fmt;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -12,6 +14,11 @@ use crate::bangumi::model::{
 const DEFAULT_API_BASE: &str = "https://api.bgm.tv";
 const DEFAULT_PRIVATE_API_BASE: &str = "https://next.bgm.tv";
 const DEFAULT_OAUTH_BASE: &str = "https://bgm.tv";
+/// 两次请求之间的最小间隔。Bangumi 没有公开配额，宁可慢一点也不要连发。
+const DEFAULT_MIN_INTERVAL: Duration = Duration::from_millis(250);
+const RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(10);
+const RATE_LIMIT_COOLDOWN_MIN: Duration = Duration::from_secs(5);
+const RATE_LIMIT_COOLDOWN_MAX: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone)]
 pub struct ApiError {
@@ -48,6 +55,83 @@ impl fmt::Display for ApiError {
 
 impl std::error::Error for ApiError {}
 
+/// 进程内所有 Bangumi 请求共用的闸门：限制最小间隔，并在收到 429（或带
+/// `Retry-After` 的 503）后进入冷却。冷却期内请求直接失败，让界面先显示
+/// 缓存，而不是继续排队叠加压力。
+pub struct RequestGate {
+    min_interval: Duration,
+    state: Mutex<GateState>,
+}
+
+#[derive(Default)]
+struct GateState {
+    next_slot: Option<Instant>,
+    cooldown_until: Option<Instant>,
+}
+
+impl RequestGate {
+    pub fn new() -> Self {
+        Self::with_interval(DEFAULT_MIN_INTERVAL)
+    }
+
+    fn with_interval(min_interval: Duration) -> Self {
+        Self {
+            min_interval,
+            state: Mutex::new(GateState::default()),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn disabled() -> Self {
+        Self::with_interval(Duration::ZERO)
+    }
+
+    fn wait(&self) -> Result<(), ApiError> {
+        let now = Instant::now();
+        let start = {
+            let mut state = self.lock();
+            if let Some(until) = state.cooldown_until {
+                if until > now {
+                    let seconds = (until - now).as_secs().max(1);
+                    return Err(ApiError::new(
+                        429,
+                        format!("请求太频繁，请 {seconds} 秒后再试"),
+                    ));
+                }
+                state.cooldown_until = None;
+            }
+            let start = state.next_slot.map_or(now, |slot| slot.max(now));
+            if !self.min_interval.is_zero() {
+                state.next_slot = Some(start + self.min_interval);
+            }
+            start
+        };
+        if start > now {
+            thread::sleep(start - now);
+        }
+        Ok(())
+    }
+
+    fn note(&self, status: u16, retry_after: Option<Duration>) {
+        let cooldown = match status {
+            429 => retry_after.unwrap_or(RATE_LIMIT_COOLDOWN),
+            503 if retry_after.is_some() => retry_after.unwrap_or(RATE_LIMIT_COOLDOWN),
+            _ => return,
+        }
+        .clamp(RATE_LIMIT_COOLDOWN_MIN, RATE_LIMIT_COOLDOWN_MAX);
+
+        let mut state = self.lock();
+        let until = Instant::now() + cooldown;
+        state.cooldown_until = Some(state.cooldown_until.map_or(until, |old| old.max(until)));
+    }
+
+    fn lock(&self) -> MutexGuard<'_, GateState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct TokenResponse {
     #[serde(default)]
@@ -78,6 +162,7 @@ struct SearchFilter {
 
 pub struct BangumiClient {
     agent: ureq::Agent,
+    gate: Arc<RequestGate>,
     api_base: String,
     private_base: String,
     pub oauth_base: String,
@@ -111,10 +196,16 @@ impl BangumiClient {
         let user_agent = std::env::var("ANI_BANGUMI_UA")
             .ok()
             .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| "ani-qt/0.1 (local build)".to_owned());
+            .unwrap_or_else(|| {
+                format!(
+                    "lyndon0na/ani-qt/{} (https://github.com/lyndon0na/ani-qt)",
+                    env!("CARGO_PKG_VERSION")
+                )
+            });
 
         Self {
             agent: ureq::Agent::new_with_config(config),
+            gate: Arc::new(RequestGate::new()),
             api_base,
             private_base,
             oauth_base,
@@ -137,6 +228,7 @@ impl BangumiClient {
             .build();
         Self {
             agent: ureq::Agent::new_with_config(config),
+            gate: Arc::clone(&self.gate),
             api_base: self.api_base.clone(),
             private_base: self.private_base.clone(),
             oauth_base: self.oauth_base.clone(),
@@ -167,14 +259,13 @@ impl BangumiClient {
             "{}/v0/search/subjects?limit={}&offset={}",
             self.api_base, limit, offset
         );
-        let result = self.send_json(self.agent.post(&url), token, &body);
-        decode_api(result)
+        decode_api(self.send_json(&url, self.agent.post(&url), token, &body))
     }
 
     /// 每日放送，返回一周七天；探索页只取本机当天那一组。
     pub fn calendar(&self) -> Result<Vec<CalendarDay>, ApiError> {
         let url = format!("{}/calendar", self.api_base);
-        decode(self.request(self.agent.get(&url), None).call())
+        self.get(&url, None)
     }
 
     /// 近期注目：`since` 之后的动画按收藏热度排序，探索页取前几条。
@@ -197,12 +288,12 @@ impl BangumiClient {
             "{}/v0/search/subjects?limit={limit}&offset={offset}",
             self.api_base,
         );
-        decode_api(self.send_json(self.agent.post(&url), None, &body))
+        decode_api(self.send_json(&url, self.agent.post(&url), None, &body))
     }
 
     pub fn subject(&self, id: i32, token: Option<&str>) -> Result<SubjectDetail, ApiError> {
         let url = format!("{}/v0/subjects/{id}", self.api_base);
-        decode(self.request(self.agent.get(&url), token).call())
+        self.get(&url, token)
     }
 
     pub fn episodes(
@@ -216,13 +307,13 @@ impl BangumiClient {
             "{}/v0/episodes?subject_id={}&limit={}&offset={}",
             self.api_base, subject_id, limit, offset
         );
-        decode(self.request(self.agent.get(&url), token).call())
+        self.get(&url, token)
     }
 
     /// 章节吐槽箱。走新站私有接口，免登录，一次返回全部吐槽和回复。
     pub fn episode_comments(&self, episode_id: i32) -> Result<Vec<EpisodeComment>, ApiError> {
         let url = format!("{}/p1/episodes/{episode_id}/comments", self.private_base);
-        decode(self.request(self.agent.get(&url), None).call())
+        self.get(&url, None)
     }
 
     pub fn collections(
@@ -248,7 +339,7 @@ impl BangumiClient {
             query.append_pair("limit", &limit.to_string());
             query.append_pair("offset", &offset.to_string());
         }
-        decode(self.request(self.agent.get(url.as_str()), token).call())
+        self.get(url.as_str(), token)
     }
 
     pub fn user_collection(
@@ -263,7 +354,7 @@ impl BangumiClient {
             encode_path(username),
             subject_id
         );
-        match decode(self.request(self.agent.get(&url), token).call()) {
+        match self.get(&url, token) {
             Ok(collection) => Ok(Some(collection)),
             Err(error) if error.status == 404 => Ok(None),
             Err(error) => Err(error),
@@ -281,7 +372,7 @@ impl BangumiClient {
             "{}/v0/users/-/collections/{}/episodes?limit={}&offset={}",
             self.api_base, subject_id, limit, offset
         );
-        decode(self.request(self.agent.get(&url), token).call())
+        self.get(&url, token)
     }
 
     pub fn set_episode_collections(
@@ -306,7 +397,7 @@ impl BangumiClient {
             episode_id: episode_ids,
             state,
         };
-        expect_empty_api(self.send_json(self.agent.patch(&url), token, &body))
+        expect_empty_api(self.send_json(&url, self.agent.patch(&url), token, &body))
     }
 
     pub fn update_collection(
@@ -333,12 +424,12 @@ impl BangumiClient {
             rate,
             comment: comment.map(str::to_owned),
         };
-        expect_empty_api(self.send_json(self.agent.post(&url), token, &body))
+        expect_empty_api(self.send_json(&url, self.agent.post(&url), token, &body))
     }
 
     pub fn me(&self, token: &str) -> Result<User, ApiError> {
         let url = format!("{}/v0/me", self.api_base);
-        decode(self.request(self.agent.get(&url), Some(token)).call())
+        self.get(&url, Some(token))
     }
 
     pub fn authorize_url(&self, redirect_uri: &str, state: &str) -> Result<String, ApiError> {
@@ -375,7 +466,10 @@ impl BangumiClient {
             ("code", code),
             ("redirect_uri", redirect_uri),
         ];
-        decode(self.request(self.agent.post(&url), None).send_form(form))
+        let response = self.run(&url, || {
+            self.request(self.agent.post(&url), None).send_form(form)
+        })?;
+        decode(response)
     }
 
     pub fn refresh_token(&self, refresh_token: &str) -> Result<TokenResponse, ApiError> {
@@ -394,7 +488,10 @@ impl BangumiClient {
             ("client_secret", client_secret),
             ("refresh_token", refresh_token),
         ];
-        decode(self.request(self.agent.post(&url), None).send_form(form))
+        let response = self.run(&url, || {
+            self.request(self.agent.post(&url), None).send_form(form)
+        })?;
+        decode(response)
     }
 
     fn request<B>(
@@ -411,25 +508,60 @@ impl BangumiClient {
         request
     }
 
+    fn get<T: DeserializeOwned>(&self, url: &str, token: Option<&str>) -> Result<T, ApiError> {
+        let response = self.run(url, || self.request(self.agent.get(url), token).call())?;
+        decode(response)
+    }
+
+    /// 所有请求的统一入口：先过闸门，再发请求，最后记录状态与耗时。
+    fn run(
+        &self,
+        url: &str,
+        call: impl FnOnce() -> Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+    ) -> Result<ureq::http::Response<ureq::Body>, ApiError> {
+        self.gate.wait()?;
+        let started = Instant::now();
+        match call() {
+            Ok(response) => {
+                let status = response.status().as_u16();
+                self.gate.note(status, retry_after(&response));
+                if debug_enabled() {
+                    eprintln!(
+                        "[bangumi] {url} -> {status} {}ms",
+                        started.elapsed().as_millis()
+                    );
+                }
+                Ok(response)
+            }
+            Err(error) => {
+                let message = network_error_message(&error);
+                if debug_enabled() {
+                    eprintln!(
+                        "[bangumi] {url} -> 失败 {}ms：{message}",
+                        started.elapsed().as_millis()
+                    );
+                }
+                Err(ApiError::new(0, format!("网络请求失败：{message}")))
+            }
+        }
+    }
+
     /// Bangumi 的写接口只认严格等于 `application/json` 的 Content-Type，
     /// 带 charset 的会直接 415，所以这里自己序列化并显式设置请求头。
     fn send_json<T: Serialize>(
         &self,
+        url: &str,
         request: ureq::RequestBuilder<ureq::typestate::WithBody>,
         token: Option<&str>,
         body: &T,
     ) -> Result<ureq::http::Response<ureq::Body>, ApiError> {
         let text = serde_json::to_string(body)
             .map_err(|error| ApiError::new(0, format!("请求体序列化失败：{error}")))?;
-        self.request(request, token)
-            .header("Content-Type", "application/json")
-            .send(text.as_str())
-            .map_err(|error| {
-                ApiError::new(
-                    0,
-                    format!("网络请求失败：{}", network_error_message(&error)),
-                )
-            })
+        self.run(url, || {
+            self.request(request, token)
+                .header("Content-Type", "application/json")
+                .send(text.as_str())
+        })
     }
 }
 
@@ -448,6 +580,7 @@ impl BangumiClient {
             .build();
         Self {
             agent: ureq::Agent::new_with_config(config),
+            gate: Arc::new(RequestGate::disabled()),
             api_base: base.clone(),
             private_base: base.clone(),
             oauth_base: base,
@@ -470,17 +603,8 @@ fn encode_path(value: &str) -> String {
 }
 
 fn decode<T: DeserializeOwned>(
-    result: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+    mut response: ureq::http::Response<ureq::Body>,
 ) -> Result<T, ApiError> {
-    let mut response = match result {
-        Ok(response) => response,
-        Err(error) => {
-            return Err(ApiError::new(
-                0,
-                format!("网络请求失败：{}", network_error_message(&error)),
-            ))
-        }
-    };
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
         let body = response.body_mut().read_to_string().unwrap_or_default();
@@ -495,33 +619,16 @@ fn decode<T: DeserializeOwned>(
 fn decode_api<T: DeserializeOwned>(
     result: Result<ureq::http::Response<ureq::Body>, ApiError>,
 ) -> Result<T, ApiError> {
-    match result {
-        Ok(response) => decode(Ok(response)),
-        Err(error) => Err(error),
-    }
+    result.and_then(decode)
 }
 
 fn expect_empty_api(
     result: Result<ureq::http::Response<ureq::Body>, ApiError>,
 ) -> Result<(), ApiError> {
-    match result {
-        Ok(response) => expect_empty(Ok(response)),
-        Err(error) => Err(error),
-    }
+    result.and_then(expect_empty)
 }
 
-fn expect_empty(
-    result: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
-) -> Result<(), ApiError> {
-    let mut response = match result {
-        Ok(response) => response,
-        Err(error) => {
-            return Err(ApiError::new(
-                0,
-                format!("网络请求失败：{}", network_error_message(&error)),
-            ))
-        }
-    };
+fn expect_empty(mut response: ureq::http::Response<ureq::Body>) -> Result<(), ApiError> {
     let status = response.status().as_u16();
     if (200..300).contains(&status) {
         return Ok(());
@@ -565,6 +672,18 @@ fn api_error_from_body(status: u16, body: &str) -> ApiError {
     ApiError::new(status, message)
 }
 
+fn retry_after(response: &ureq::http::Response<ureq::Body>) -> Option<Duration> {
+    let value = response.headers().get("retry-after")?.to_str().ok()?;
+    value.trim().parse::<u64>().ok().map(Duration::from_secs)
+}
+
+fn debug_enabled() -> bool {
+    matches!(
+        std::env::var("ANI_BANGUMI_DEBUG").as_deref(),
+        Ok("1") | Ok("true") | Ok("yes")
+    )
+}
+
 fn network_error_message(error: &ureq::Error) -> String {
     match error {
         ureq::Error::Timeout(_) => "请求超时".to_owned(),
@@ -589,13 +708,49 @@ mod tests {
         assert!(!ApiError::new(404, "没有找到").is_transient());
     }
 
+    #[test]
+    fn request_gate_spaces_requests() {
+        let gate = RequestGate::with_interval(Duration::from_millis(60));
+        let started = Instant::now();
+        gate.wait().expect("first");
+        gate.wait().expect("second");
+        assert!(started.elapsed() >= Duration::from_millis(50));
+    }
+
+    #[test]
+    fn request_gate_rejects_during_rate_limit_cooldown() {
+        let gate = RequestGate::with_interval(Duration::ZERO);
+        gate.note(429, Some(Duration::from_secs(30)));
+        let error = gate.wait().expect_err("cooldown");
+        assert_eq!(error.status, 429);
+        assert!(error.message.contains("秒后再试"));
+    }
+
+    #[test]
+    fn rate_limit_cooldown_skips_follow_up_requests() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(GET).path("/calendar");
+            then.status(429).header("retry-after", "30").body("{}");
+        });
+        let client = client_with_gate(&server, RequestGate::disabled());
+        assert_eq!(client.calendar().expect_err("limited").status, 429);
+        assert_eq!(client.calendar().expect_err("cooldown").status, 429);
+        assert_eq!(mock.hits(), 1);
+    }
+
     fn client(server: &MockServer) -> BangumiClient {
+        client_with_gate(server, RequestGate::disabled())
+    }
+
+    fn client_with_gate(server: &MockServer, gate: RequestGate) -> BangumiClient {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(5)))
             .http_status_as_error(false)
             .build();
         BangumiClient {
             agent: ureq::Agent::new_with_config(config),
+            gate: Arc::new(gate),
             api_base: server.base_url(),
             private_base: server.base_url(),
             oauth_base: server.base_url(),
