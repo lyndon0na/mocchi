@@ -87,6 +87,7 @@ pub mod qobject {
         #[qproperty(i32, context_episode_id, cxx_name = "contextEpisodeId", READ, NOTIFY = changed)]
         #[qproperty(QString, context_episode_label, cxx_name = "contextEpisodeLabel", READ, NOTIFY = changed)]
         #[qproperty(QString, continue_json, cxx_name = "continueJson", READ, NOTIFY = changed)]
+        #[qproperty(QString, home_hidden_json, cxx_name = "homeHiddenJson", READ, NOTIFY = changed)]
         #[qproperty(bool, can_try_next_source, cxx_name = "canTryNextSource", READ, NOTIFY = changed)]
         #[qproperty(QString, sources_json, cxx_name = "sourcesJson", READ, NOTIFY = changed)]
         type Player = super::PlayerRust;
@@ -250,6 +251,14 @@ pub mod qobject {
         fn remove_history(self: Pin<&mut Self>, key: QString);
 
         #[qinvokable]
+        #[cxx_name = "hideHomeSubject"]
+        fn hide_home_subject(self: Pin<&mut Self>, subject_id: i32);
+
+        #[qinvokable]
+        #[cxx_name = "unhideHomeSubject"]
+        fn unhide_home_subject(self: Pin<&mut Self>, subject_id: i32);
+
+        #[qinvokable]
         #[cxx_name = "togglePause"]
         fn toggle_pause(self: &Self);
 
@@ -408,6 +417,8 @@ pub struct PlayerRust {
     context_episode_id: i32,
     context_episode_label: QString,
     continue_json: QString,
+    home_hidden_json: QString,
+    home_hidden: crate::home_hidden::HomeHiddenStore,
     can_try_next_source: bool,
     sources_json: QString,
     auto_plan: Option<AutoPlan>,
@@ -430,6 +441,7 @@ impl Default for PlayerRust {
     fn default() -> Self {
         let history = HistoryStore::new();
         let continue_json = history_json(&history);
+        let home_hidden = crate::home_hidden::HomeHiddenStore::new();
         let prefs = PlayerPrefsStore::new();
         let saved = prefs.prefs().clone();
         Self {
@@ -484,6 +496,8 @@ impl Default for PlayerRust {
             context_episode_id: 0,
             context_episode_label: QString::default(),
             continue_json,
+            home_hidden_json: QString::from(home_hidden.json().as_str()),
+            home_hidden,
             can_try_next_source: false,
             sources_json: QString::from("[]"),
             auto_plan: None,
@@ -2188,6 +2202,28 @@ impl qobject::Player {
             rust.continue_json = history_json(&rust.history);
         }
         drop(rust);
+        self.as_mut().notify();
+    }
+
+    /// 首页「移除」：只记本机隐藏时间。有新集或重新播放时，
+    /// 首页按时间比较自动把它放回来，不需要后台回调。
+    pub fn hide_home_subject(mut self: Pin<&mut Self>, subject_id: i32) {
+        {
+            let mut rust = self.as_mut().rust_mut();
+            if rust.home_hidden.hide(subject_id) {
+                rust.home_hidden_json = QString::from(rust.home_hidden.json().as_str());
+            }
+        }
+        self.as_mut().notify();
+    }
+
+    pub fn unhide_home_subject(mut self: Pin<&mut Self>, subject_id: i32) {
+        {
+            let mut rust = self.as_mut().rust_mut();
+            if rust.home_hidden.unhide(subject_id) {
+                rust.home_hidden_json = QString::from(rust.home_hidden.json().as_str());
+            }
+        }
         self.as_mut().notify();
     }
 

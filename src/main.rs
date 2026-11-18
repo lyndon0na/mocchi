@@ -2,6 +2,7 @@ mod bangumi;
 mod bangumi_bridge;
 mod cxxqt_object;
 mod history;
+mod home_hidden;
 mod pikpak;
 mod pikpak_bridge;
 mod player;
