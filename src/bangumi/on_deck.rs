@@ -26,6 +26,10 @@ pub struct OnDeckItem {
     pub next_episode: f64,
     pub next_episode_number: String,
     pub next_episode_id: i32,
+    /// 下一集的首播日期；`waiting` 条目据此提示「下周三更新」。
+    /// 旧缓存没有这个字段，缺省为空串。
+    #[serde(default)]
+    pub next_airdate: String,
     pub latest_aired_number: String,
     pub latest_airdate: String,
     pub unwatched: i32,
@@ -147,6 +151,9 @@ pub fn build_on_deck(
             ),
             None => (0.0, String::new(), 0),
         };
+        let next_airdate = next
+            .and_then(|episode| episode.airdate.clone())
+            .unwrap_or_default();
 
         items.push(OnDeckItem {
             kind: kind.to_owned(),
@@ -158,6 +165,7 @@ pub fn build_on_deck(
             next_episode,
             next_episode_number,
             next_episode_id,
+            next_airdate,
             latest_aired_number: latest.number(),
             latest_airdate: latest.airdate.clone().unwrap_or_default(),
             unwatched,
@@ -260,6 +268,7 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].kind, "waiting");
         assert_eq!(items[0].next_episode, 3.0);
+        assert_eq!(items[0].next_airdate, "2026-11-23");
         assert_eq!(items[0].latest_aired_number, "2");
         assert_eq!(items[0].unwatched, 0);
     }
@@ -279,6 +288,7 @@ mod tests {
         assert_eq!(items[0].next_episode, 2.0);
         assert_eq!(items[0].next_episode_number, "2");
         assert_eq!(items[0].next_episode_id, 2);
+        assert_eq!(items[0].next_airdate, "2026-11-23");
         assert_eq!(items[0].unwatched, 0);
     }
 
@@ -296,6 +306,7 @@ mod tests {
         assert_eq!(items[0].kind, "waiting");
         assert_eq!(items[0].next_episode, 0.0);
         assert_eq!(items[0].next_episode_number, "");
+        assert!(items[0].next_airdate.is_empty());
         assert_eq!(items[0].latest_aired_number, "2");
     }
 

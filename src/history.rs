@@ -170,6 +170,7 @@ struct ContinueItem<'a> {
     position: u64,
     duration: u64,
     progress: f64,
+    updated_at: u64,
 }
 
 impl<'a> From<&'a HistoryItem> for ContinueItem<'a> {
@@ -187,6 +188,7 @@ impl<'a> From<&'a HistoryItem> for ContinueItem<'a> {
             position: item.position,
             duration: item.duration,
             progress: item.progress(),
+            updated_at: item.updated_at,
         }
     }
 }
@@ -573,6 +575,8 @@ mod tests {
             serde_json::from_str(&store.active_json()).expect("continue json");
         assert_eq!(json[0]["progress"], 0.25);
         assert_eq!(json[0]["episode_label"], "第 1 集");
+        // 首页要按最近播放排序，排序键必须透给 QML。
+        assert!(json[0]["updated_at"].as_u64().unwrap_or(0) > 0);
         assert!(json[0].get("source").is_none(), "来源不应透给 QML");
     }
 
