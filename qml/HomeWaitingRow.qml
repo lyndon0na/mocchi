@@ -8,12 +8,16 @@ Rectangle {
 
     property var item: ({})
     property var theme
+    /// 多列网格里用一层 surfaceRaised 底把每行分开；时间线保持透明。
+    property bool elevated: false
 
     signal openRequested()
 
     implicitHeight: 56
     radius: theme.radiusSurface
-    color: hover.hovered ? theme.hover : "transparent"
+    color: hover.hovered
+        ? theme.hover
+        : (row.elevated ? theme.surfaceRaised : "transparent")
 
     Accessible.name: (row.item.title || "") + " " + (row.item.status_line || "")
         + " " + (row.item.wait_line || "")

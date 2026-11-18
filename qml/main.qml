@@ -239,6 +239,10 @@ ApplicationWindow {
                         onOpenSubjectRequested: function (id) {
                             root.openSubject(id)
                         }
+                        onBrowseLibraryRequested: {
+                            myAnimePage.showWatching()
+                            root.navigate(5)
+                        }
                         onLoginRequested: loginDialog.open()
                     }
 

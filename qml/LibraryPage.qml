@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// 首页：一条主推卡 + 待看 / 等更新 / 本机播放 三段。
+// 首页：一条主推卡 + 待看 / 等更新 / 继续 / 本机播放 四段。
 // 所有展示文案（徽标、集数、相对时间）都在 rebuild() 里一次算好，
 // 卡片组件只负责画，不再各自解析日期。
 Item {
@@ -13,8 +13,10 @@ Item {
     property var theme
     property bool active: false
     property var items: []
+    property var continueItems: []
     property string lastContinueJson: ""
     property string lastOnDeckJson: ""
+    property string lastBacklogJson: ""
     property string lastHiddenJson: ""
     property bool lastSessionChecked: false
     property bool lastLoggedIn: false
@@ -25,33 +27,33 @@ Item {
     signal playEpisodeRequested(var item)
     signal openSubjectRequested(int id)
     signal loginRequested()
+    signal browseLibraryRequested()
 
-    // 主推卡取最近活动且能直接继续的一条；全是「等更新」时留空，
-    // 避免推一张点开会去搜资源的卡。
-    readonly property var heroItem: {
-        for (var i = 0; i < page.items.length; i++) {
-            if (page.items[i].kind !== "waiting")
-                return page.items[i]
-        }
-        return null
-    }
-
-    readonly property var restItems: {
+    // 待看只留活跃的：未看不超过 2 集，或最近 10 天在本机播放过。
+    readonly property var pendingAll: {
         var list = []
-        var hero = page.heroItem
         for (var i = 0; i < page.items.length; i++) {
-            if (page.items[i] !== hero)
-                list.push(page.items[i])
+            var item = page.items[i]
+            if (item.kind === "waiting" || item.hidden)
+                continue
+            if (item.kind === "history") {
+                if (item.subject_id > 0)
+                    list.push(item)
+                continue
+            }
+            if (item.tight === true)
+                list.push(item)
         }
         return list
     }
 
-    readonly property var pendingItems: page.restItems.filter(function (item) {
-        if (item.kind === "waiting")
-            return false
-        if (item.kind === "history" && !(item.subject_id > 0))
-            return false
-        return true
+    // 主推卡取待看里最近活动的一条；全是「等更新」时留空。
+    readonly property var heroItem: {
+        return page.pendingAll.length > 0 ? page.pendingAll[0] : null
+    }
+
+    readonly property var pendingItems: page.pendingAll.filter(function (item) {
+        return item !== page.heroItem
     })
 
     // subject_id -> 隐藏时间（秒）。条目是否重新出现由 rebuild 比较时间决定。
@@ -65,7 +67,7 @@ Item {
 
     // 时间线按下一集日期升序；日期待定的条目排在最后。
     readonly property var waitingItems: {
-        var list = page.restItems.filter(function (item) {
+        var list = page.items.filter(function (item) {
             return item.kind === "waiting"
         })
         list.sort(function (left, right) {
@@ -89,28 +91,24 @@ Item {
         return groups
     }
 
-    readonly property var localItems: page.restItems.filter(function (item) {
+    readonly property var localItems: page.items.filter(function (item) {
         return item.kind === "history" && !(item.subject_id > 0)
     })
 
+    readonly property var continueVisibleItems: page.continueItems.slice(0, 12)
+
     readonly property string statsLine: {
-        var pending = 0
-        var waiting = 0
-        var local = 0
-        for (var i = 0; i < page.items.length; i++) {
-            var kind = page.items[i].kind
-            if (kind === "waiting")
-                waiting++
-            else if (kind === "history" && !(page.items[i].subject_id > 0))
-                local++
-            else
-                pending++
-        }
+        var pending = page.pendingAll.length
+        var waiting = page.waitingItems.length
+        var local = page.localItems.length
+        var backlog = page.continueItems.length
         var parts = []
         if (pending > 0)
             parts.push("待看 " + pending + " 部")
         if (waiting > 0)
             parts.push("等更新 " + waiting + " 部")
+        if (backlog > 0)
+            parts.push("继续 " + backlog + " 部")
         if (local > 0)
             parts.push("本机 " + local + " 条")
         return parts.join(" · ")
@@ -257,6 +255,16 @@ Item {
         return ""
     }
 
+    /// 继续列表把剩余集数并进副标题，多列时右侧不再单独占一列。
+    function continueStatus(watched, total, remaining) {
+        var text = total > 0
+            ? "看到 " + watched + " / " + total + " 集"
+            : "看到 " + watched + " 集"
+        if (remaining > 0)
+            text += " · 还有 " + remaining + " 集"
+        return text
+    }
+
     function playItem(item) {
         if (!item)
             return
@@ -288,8 +296,10 @@ Item {
     }
 
     function rebuild() {
+        var now = Date.now() / 1000
         var updates = parseItems(lastOnDeckJson)
         var history = parseItems(lastContinueJson)
+        var backlog = parseItems(lastBacklogJson)
         var result = []
         var seenSubjects = {}
         var playbackBySubject = {}
@@ -314,8 +324,7 @@ Item {
             activity = Math.max(activity, page.timestampSeconds(update.updated_at))
             var reactivatedAt = Math.max(activity,
                 playbackBySubject[update.subject_id] || 0)
-            if (page.isHiddenItem(update.subject_id, reactivatedAt))
-                continue
+            var hidden = page.isHiddenItem(update.subject_id, reactivatedAt)
 
             // 已追平、等下一集：不占待看位，但单独列出来，
             // 用户才知道自己是「没更新」而不是「漏了」。
@@ -348,7 +357,8 @@ Item {
                     day_key: day.key,
                     day_label: day.label,
                     day_sort: day.sort,
-                    sort_time: activity
+                    sort_time: activity,
+                    hidden: hidden
                 })
                 continue
             }
@@ -407,6 +417,11 @@ Item {
                 ? "已看 " + watchedNow + " / " + total + " 集"
                 : "已看 " + watchedNow + " 集"
             status += unwatched > 0 ? " · 还有 " + unwatched + " 集" : " · 已追平"
+            // 本机播放过但没标记已看，也算最近在播放，不按积压处理。
+            var playedRecently = (playbackBySubject[update.subject_id] || 0)
+                >= now - 10 * 86400
+            // 落后 3 集以上且 10 天没动静的算积压，移到「继续」。
+            var tight = unwatched <= 2 || playedRecently
 
             result.push({
                 kind: update.kind === "continue" ? "continue" : "update",
@@ -421,6 +436,9 @@ Item {
                 duration: duration,
                 progress: progress,
                 series_progress: seriesProgress,
+                ep_status: watchedNow,
+                total_episodes: total,
+                unwatched: unwatched,
                 badge: updateBadge(update.latest_airdate),
                 status_line: status,
                 footer_line: duration > 0
@@ -431,7 +449,9 @@ Item {
                     ? "▶ 继续第 " + Math.round(targetEpisode) + " 集"
                     : "▶ 继续播放",
                 wait_line: "",
-                sort_time: activity
+                sort_time: activity,
+                tight: tight,
+                hidden: hidden
             })
         }
 
@@ -509,6 +529,74 @@ Item {
             return (right.sort_time || 0) - (left.sort_time || 0)
         })
         items = result
+
+        // 「继续」补上待看没有出现的：落后太多的、冷掉的、以及被隐藏的。
+        // 等更新里的番没有剩余集数，不重复列进来。
+        var waitingIds = {}
+        var pendingSubjects = {}
+        for (var n = 0; n < result.length; n++) {
+            var entry = result[n]
+            if (entry.kind === "waiting") {
+                waitingIds[entry.subject_id] = true
+            } else if (entry.kind === "history" && entry.subject_id > 0) {
+                pendingSubjects[entry.subject_id] = true
+            } else if (entry.kind !== "history" && !entry.hidden
+                    && entry.tight === true) {
+                pendingSubjects[entry.subject_id] = true
+            }
+        }
+
+        var continues = []
+        var continueSeen = {}
+        for (var p = 0; p < result.length; p++) {
+            var moved = result[p]
+            if (moved.kind !== "update" && moved.kind !== "continue")
+                continue
+            if (!moved.hidden && moved.tight === true)
+                continue
+            var movedId = moved.subject_id
+            if (waitingIds[movedId] || pendingSubjects[movedId] || continueSeen[movedId])
+                continue
+            continueSeen[movedId] = true
+            var movedTotal = moved.total_episodes || 0
+            var movedWatched = Math.max(0, Math.round(moved.ep_status || 0))
+            continues.push({
+                subject_id: movedId,
+                title: moved.title,
+                cover: moved.cover || "",
+                status_line: page.continueStatus(movedWatched, movedTotal,
+                    moved.unwatched || 0),
+                wait_line: "",
+                sort_time: moved.sort_time || 0
+            })
+        }
+
+        for (var q = 0; q < backlog.length; q++) {
+            var stale = backlog[q]
+            var staleId = stale.subject_id || 0
+            var staleTotal = stale.eps || 0
+            var staleWatched = Math.max(0, stale.ep_status || 0)
+            if (staleTotal <= 0 || staleWatched >= staleTotal)
+                continue
+            if (waitingIds[staleId] || pendingSubjects[staleId] || continueSeen[staleId])
+                continue
+            continueSeen[staleId] = true
+            continues.push({
+                subject_id: staleId,
+                title: stale.title || stale.name_cn || stale.name || "",
+                cover: stale.cover || "",
+                status_line: page.continueStatus(staleWatched, staleTotal,
+                    staleTotal - staleWatched),
+                wait_line: "",
+                sort_time: page.timestampSeconds(stale.updated_at)
+            })
+        }
+
+        continues.sort(function (left, right) {
+            return (right.sort_time || 0) - (left.sort_time || 0)
+                || (left.subject_id || 0) - (right.subject_id || 0)
+        })
+        continueItems = continues
     }
 
     function airdateSeconds(text) {
@@ -563,8 +651,10 @@ Item {
                 requestRefresh(true)
         }
         var text = bangumi.onDeckJson || "[]"
-        if (text !== lastOnDeckJson) {
+        var backlogText = bangumi.backlogJson || "[]"
+        if (text !== lastOnDeckJson || backlogText !== lastBacklogJson) {
             lastOnDeckJson = text
+            lastBacklogJson = backlogText
             rebuild()
         }
     }
@@ -587,6 +677,7 @@ Item {
         lastContinueJson = backend ? backend.continueJson : "[]"
         lastHiddenJson = backend ? (backend.homeHiddenJson || "[]") : "[]"
         lastOnDeckJson = bangumi ? (bangumi.onDeckJson || "[]") : "[]"
+        lastBacklogJson = bangumi ? (bangumi.backlogJson || "[]") : "[]"
         lastSessionChecked = bangumi ? bangumi.sessionChecked === true : false
         lastLoggedIn = bangumi ? bangumi.loggedIn === true : false
         lastRefreshHistoryJson = backend ? backend.continueJson : "[]"
@@ -680,7 +771,7 @@ Item {
             StatusView {
                 anchors.fill: parent
                 theme: page.theme
-                visible: page.items.length === 0
+                visible: page.items.length === 0 && page.continueItems.length === 0
                 busy: bangumi && bangumi.restoring && !bangumi.loggedIn
                 title: "还没有待看的番剧"
                 detail: bangumi && bangumi.loggedIn
@@ -692,7 +783,7 @@ Item {
 
             Flickable {
                 anchors.fill: parent
-                visible: page.items.length > 0
+                visible: page.items.length > 0 || page.continueItems.length > 0
                 clip: true
                 contentWidth: width
                 contentHeight: homeColumn.height + theme.gapMd
@@ -847,6 +938,66 @@ Item {
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    Column {
+                        width: homeColumn.width
+                        visible: page.continueItems.length > 0
+                        spacing: theme.gapSm
+
+                        Item {
+                            width: parent.width
+                            height: continueTitle.implicitHeight
+
+                            Label {
+                                id: continueTitle
+                                text: "继续"
+                                color: page.theme.textPrimary
+                                font.pixelSize: theme.fontSection
+                                font.bold: true
+                            }
+
+                            Label {
+                                anchors.left: continueTitle.right
+                                anchors.leftMargin: theme.gapSm
+                                anchors.verticalCenter: continueTitle.verticalCenter
+                                text: "在看里还没补完的"
+                                color: page.theme.textMuted
+                                font.pixelSize: theme.fontMeta
+                            }
+                        }
+
+                        FluidFlow {
+                            id: continueGrid
+                            width: parent.width
+                            minItemWidth: 320
+                            spacing: theme.gapMd
+
+                            Repeater {
+                                model: page.continueVisibleItems
+
+                                delegate: HomeWaitingRow {
+                                    width: continueGrid.itemWidth
+                                    item: modelData
+                                    theme: page.theme
+                                    elevated: true
+                                    onOpenRequested: page.openSubjectRequested(modelData.subject_id)
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            width: parent.width
+                            visible: page.continueItems.length > 12
+
+                            Item { Layout.fillWidth: true }
+
+                            KFlatButton {
+                                theme: page.theme
+                                text: "查看全部 " + page.continueItems.length + " 部"
+                                onClicked: page.browseLibraryRequested()
                             }
                         }
                     }

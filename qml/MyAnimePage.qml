@@ -49,6 +49,14 @@ Item {
         reload()
     }
 
+    /// 首页「继续」的查看全部入口：固定落到在看分类再切页。
+    function showWatching() {
+        activeType = 3
+        bangumi.rememberCollectionType(3)
+        if (active)
+            reload()
+    }
+
     function emptyTitle() {
         return activeType === 3 ? "还没有在看的番剧" : "这个分类还没有番剧"
     }
