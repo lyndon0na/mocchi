@@ -1,4 +1,5 @@
 import QtQuick
+import org.kde.kirigami as Kirigami
 
 // 播放器窗口的视觉令牌。
 //
@@ -160,6 +161,12 @@ Item {
     readonly property int fontCaption: 11
 
     // —— 动效 ——
-    readonly property int motionFast: 120
-    readonly property int motionNormal: 220
+    // 时长跟随 KDE 的动画速度设置；系统关闭动效时自动变为瞬时。
+    readonly property int motionFast: Kirigami.Units.shortDuration
+    readonly property int motionNormal: Kirigami.Units.longDuration
+    // 页面转场比普通控件稍慢，仍随 KDE 速度缩放。
+    readonly property int motionPage: Math.round(Kirigami.Units.longDuration * 1.5)
+    readonly property int motionSelection: Math.round(Kirigami.Units.longDuration * 0.85)
+    readonly property int motionPageLift: 4
+    readonly property int motionPageSlide: 40
 }

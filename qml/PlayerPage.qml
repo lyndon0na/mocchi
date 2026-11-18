@@ -66,6 +66,14 @@ Item {
         && episodePage.subjectId === contextSubjectId
     readonly property bool episodePanelShown: episodePanelAvailable
         && episodePanelOpen
+    property real episodePanelInset: episodePanelShown ? episodePanelWidth : 0
+
+    Behavior on episodePanelInset {
+        NumberAnimation {
+            duration: page.theme.motionPage
+            easing.type: Easing.OutCubic
+        }
+    }
 
     onIsFullscreenChanged: {
         if (isFullscreen) {
@@ -711,7 +719,7 @@ Item {
     Item {
         id: videoArea
         anchors.fill: parent
-        anchors.rightMargin: page.episodePanelShown ? page.episodePanelWidth : 0
+        anchors.rightMargin: page.episodePanelInset
 
         MpvVideo {
             id: video
@@ -947,9 +955,10 @@ Item {
         id: episodePanel
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        anchors.right: parent.right
         width: page.episodePanelWidth
-        visible: page.episodePanelShown
+        x: page.width - page.episodePanelInset
+        visible: page.episodePanelInset > 0
+        enabled: page.episodePanelShown
         z: 1
         theme: page.theme
         backend: page.backend
@@ -1078,7 +1087,7 @@ Item {
         id: topBar
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.rightMargin: page.episodePanelShown ? page.episodePanelWidth : 0
+        anchors.rightMargin: page.episodePanelInset
         anchors.top: parent.top
         height: 64
         enabled: page.chromeVisible
@@ -1213,7 +1222,7 @@ Item {
         id: bottomBar
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.rightMargin: page.episodePanelShown ? page.episodePanelWidth : 0
+        anchors.rightMargin: page.episodePanelInset
         anchors.bottom: parent.bottom
         height: 84
         enabled: page.chromeVisible
@@ -1623,7 +1632,7 @@ Item {
         open: page.speedOpen
         current: page.speedPercent
         popupBottom: page.popupBottomY
-        rightInset: page.episodePanelShown ? page.episodePanelWidth : 0
+        rightInset: page.episodePanelInset
         z: 5
 
         onSpeedEdited: function (percent) { page.previewSpeed(percent) }
@@ -1637,7 +1646,7 @@ Item {
         open: page.subStyleOpen
         anchorItem: bottomBar
         popupBottom: page.popupBottomY
-        rightInset: page.episodePanelShown ? page.episodePanelWidth : 0
+        rightInset: page.episodePanelInset
         z: 5
 
         onCloseRequested: {

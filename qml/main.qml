@@ -69,10 +69,15 @@ ApplicationWindow {
     readonly property int sectionIndex: route === 4
         ? 3
         : (route === 5 ? 4 : Math.min(route, 2))
+    property int pageSlide: 0
+    property int pageLift: theme.motionPageLift
+    property real pageFadeFrom: 0
 
     function navigate(index) {
         if (index === 3 && route !== 3)
             previousRoute = route
+        if (index !== 3)
+            setPageTransition(route, index)
         route = index
     }
 
@@ -87,16 +92,36 @@ ApplicationWindow {
         if (route !== 2)
             detailReturnRoute = route
         previousRoute = route
+        setPageTransition(route, 2)
         subjectPage.subjectId = id
         route = 2
     }
 
     function goBack() {
+        setPageTransition(route, previousRoute)
         route = previousRoute
     }
 
     function backFromDetail() {
+        setPageTransition(route, detailReturnRoute)
         route = detailReturnRoute
+    }
+
+    // 详情页只做横向滑入，避免和淡入叠成竖向移动的观感。
+    function setPageTransition(fromRoute, toRoute) {
+        if (toRoute === 2 && fromRoute !== 2) {
+            pageSlide = theme.motionPageSlide
+            pageLift = 0
+            pageFadeFrom = 0.5
+        } else if (fromRoute === 2 && toRoute !== 2) {
+            pageSlide = -theme.motionPageSlide
+            pageLift = 0
+            pageFadeFrom = 0.5
+        } else {
+            pageSlide = 0
+            pageLift = theme.motionPageLift
+            pageFadeFrom = 0
+        }
     }
 
     function toggleFullscreen() {
@@ -129,6 +154,37 @@ ApplicationWindow {
         }
     }
 
+    ParallelAnimation {
+        id: pageTransition
+
+        NumberAnimation {
+            target: contentStack
+            property: "opacity"
+            from: root.pageFadeFrom
+            to: 1
+            duration: theme.motionPage
+            easing.type: Easing.OutCubic
+        }
+
+        NumberAnimation {
+            target: contentMotion
+            property: "x"
+            from: root.pageSlide
+            to: 0
+            duration: theme.motionPage
+            easing.type: Easing.OutCubic
+        }
+
+        NumberAnimation {
+            target: contentMotion
+            property: "y"
+            from: root.pageLift
+            to: 0
+            duration: theme.motionPage
+            easing.type: Easing.OutCubic
+        }
+    }
+
     Rectangle {
         anchors.fill: parent
         visible: !root.playerMode
@@ -147,71 +203,83 @@ ApplicationWindow {
                 onNavigate: function (index) { root.navigate(index) }
             }
 
-            StackLayout {
+            Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                currentIndex: root.sectionIndex
+                clip: true
 
-                LibraryPage {
-                    id: libraryPage
-                    backend: backend
-                    bangumi: bangumi
-                    theme: theme
-                    active: root.route === 0
-                    onResumeRequested: function (key) {
-                        backend.resumeHistory(key)
-                        root.enterPlayer()
+                StackLayout {
+                    id: contentStack
+                    anchors.fill: parent
+                    currentIndex: root.sectionIndex
+                    opacity: 1
+                    transform: Translate {
+                        id: contentMotion
                     }
-                    onRemoveHistoryRequested: function (key) {
-                        backend.removeHistory(key)
+
+                    onCurrentIndexChanged: pageTransition.restart()
+
+                    LibraryPage {
+                        id: libraryPage
+                        backend: backend
+                        bangumi: bangumi
+                        theme: theme
+                        active: root.route === 0
+                        onResumeRequested: function (key) {
+                            backend.resumeHistory(key)
+                            root.enterPlayer()
+                        }
+                        onRemoveHistoryRequested: function (key) {
+                            backend.removeHistory(key)
+                        }
+                        onPlayEpisodeRequested: function (item) {
+                            subjectPage.playOnDeck(item)
+                            root.enterPlayer()
+                        }
+                        onOpenSubjectRequested: function (id) {
+                            root.openSubject(id)
+                        }
+                        onLoginRequested: loginDialog.open()
                     }
-                    onPlayEpisodeRequested: function (item) {
-                        subjectPage.playOnDeck(item)
-                        root.enterPlayer()
+
+                    SearchPage {
+                        id: searchPage
+                        bangumi: bangumi
+                        theme: theme
+                        active: root.route === 1
+                        onOpenSubject: function (id) { root.openSubject(id) }
                     }
-                    onOpenSubjectRequested: function (id) {
-                        root.openSubject(id)
+
+                    SubjectPage {
+                        id: subjectPage
+                        bangumi: bangumi
+                        theme: theme
+                        source: source
+                        backend: backend
+                        onBack: root.backFromDetail()
+                        onPlayRequested: root.enterPlayer()
+                        onNextEpisodeReady: function (item) { playerPage.scheduleNext(item) }
                     }
-                    onLoginRequested: loginDialog.open()
-                }
 
-                SearchPage {
-                    id: searchPage
-                    bangumi: bangumi
-                    theme: theme
-                    active: root.route === 1
-                    onOpenSubject: function (id) { root.openSubject(id) }
-                }
+                    SettingsPage {
+                        id: settingsPage
+                        bangumi: bangumi
+                        pikpak: pikpak
+                        backend: backend
+                        theme: theme
+                        active: root.route === 4
+                        onBangumiLoginRequested: loginDialog.open()
+                        onBangumiLogoutRequested: bangumi.logout()
+                    }
 
-                SubjectPage {
-                    id: subjectPage
-                    bangumi: bangumi
-                    theme: theme
-                    source: source
-                    backend: backend
-                    onBack: root.backFromDetail()
-                    onPlayRequested: root.enterPlayer()
-                    onNextEpisodeReady: function (item) { playerPage.scheduleNext(item) }
-                }
-
-                SettingsPage {
-                    id: settingsPage
-                    bangumi: bangumi
-                    pikpak: pikpak
-                    backend: backend
-                    theme: theme
-                    active: root.route === 4
-                    onBangumiLoginRequested: loginDialog.open()
-                    onBangumiLogoutRequested: bangumi.logout()
-                }
-
-                MyAnimePage {
-                    id: myAnimePage
-                    bangumi: bangumi
-                    theme: theme
-                    active: root.route === 5
-                    onOpenSubject: function (id) { root.openSubject(id) }
-                    onLoginRequested: loginDialog.open()
+                    MyAnimePage {
+                        id: myAnimePage
+                        bangumi: bangumi
+                        theme: theme
+                        active: root.route === 5
+                        onOpenSubject: function (id) { root.openSubject(id) }
+                        onLoginRequested: loginDialog.open()
+                    }
                 }
             }
         }
