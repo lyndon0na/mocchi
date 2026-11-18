@@ -13,7 +13,7 @@ use crate::bangumi::model::{
     CalendarDay, CollectionCard, CommentItem, Episode, EpisodeItem, Page, SubjectCard,
     SubjectDetail, SubjectSummary, SubjectView, UserCollection,
 };
-use crate::bangumi::on_deck::{build_on_deck, OnDeckItem};
+use crate::bangumi::on_deck::{build_backlog, build_on_deck, BacklogItem, OnDeckItem};
 use crate::bangumi::snapshot::{CollectionSnapshot, PendingEpisodeWatch, SnapshotStore};
 
 const SEARCH_LIMIT: i32 = 24;
@@ -265,6 +265,7 @@ pub enum Event {
     OnDeck {
         generation: u64,
         items: Option<Vec<OnDeckItem>>,
+        backlog: Option<Vec<BacklogItem>>,
         updated_at: u64,
         error: Option<String>,
         final_event: bool,
@@ -759,6 +760,7 @@ impl Worker {
         self.emit(Event::OnDeck {
             generation,
             items: None,
+            backlog: None,
             updated_at: 0,
             error: Some(message),
             final_event: true,
@@ -787,9 +789,11 @@ impl Worker {
         };
         if collections.is_empty() {
             let _ = self.snapshot.save_on_deck("[]");
+            let _ = self.snapshot.save_backlog("[]");
             self.emit(Event::OnDeck {
                 generation,
                 items: Some(Vec::new()),
+                backlog: Some(Vec::new()),
                 updated_at: now_secs(),
                 error: None,
                 final_event: true,
@@ -838,11 +842,15 @@ impl Worker {
             &today,
             recent_cutoff.as_deref(),
         );
+        let backlog = build_backlog(&collections, &items);
         let json = serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_owned());
         let _ = self.snapshot.save_on_deck(&json);
+        let backlog_json = serde_json::to_string(&backlog).unwrap_or_else(|_| "[]".to_owned());
+        let _ = self.snapshot.save_backlog(&backlog_json);
         self.emit(Event::OnDeck {
             generation,
             items: Some(items),
+            backlog: Some(backlog),
             updated_at: now_secs(),
             error: None,
             final_event: true,

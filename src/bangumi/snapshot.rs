@@ -14,6 +14,7 @@ use crate::bangumi::model::{Episode, EpisodeItem, Page, SubjectDetail, SubjectVi
 
 const SNAPSHOT_KEY: &str = "session-snapshot";
 const ON_DECK_KEY: &str = "on-deck";
+const BACKLOG_KEY: &str = "on-deck-backlog";
 const PENDING_WATCHES_KEY: &str = "pending-episode-watches";
 const LOCAL_WATCHES_KEY: &str = "local-episode-watches";
 const SNAPSHOT_TTL: Duration = Duration::from_secs(365 * 24 * 60 * 60);
@@ -339,6 +340,23 @@ impl SnapshotStore {
         )
     }
 
+    pub fn load_backlog(&self) -> Option<OnDeckSnapshot> {
+        self.cache
+            .load::<OnDeckSnapshot>(BACKLOG_KEY, ON_DECK_TTL)
+            .map(|cached| cached.data)
+            .filter(|snapshot| !snapshot.items_json.trim().is_empty())
+    }
+
+    pub fn save_backlog(&self, items_json: &str) -> Result<(), String> {
+        self.cache.store(
+            BACKLOG_KEY,
+            &OnDeckSnapshot {
+                items_json: items_json.to_owned(),
+                updated_at: now_secs(),
+            },
+        )
+    }
+
     /// 待同步队列不设过期时间，即使登录过期或长时间离线也要保留。
     pub fn load_pending_watches(&self) -> Vec<PendingEpisodeWatch> {
         self.cache
@@ -374,6 +392,7 @@ impl SnapshotStore {
             let _ = self.cache.remove(&collection_key(collection_type));
         }
         let _ = self.cache.remove(ON_DECK_KEY);
+        let _ = self.cache.remove(BACKLOG_KEY);
     }
 
     pub fn clear(&self) {
@@ -503,6 +522,19 @@ mod tests {
 
         store.clear_collections();
         assert!(store.load_on_deck().is_none());
+        assert!(store.load_backlog().is_none());
+    }
+
+    #[test]
+    fn backlog_snapshot_roundtrips() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SnapshotStore::at(Cache::at(dir.path()));
+        store
+            .save_backlog(r#"[{"subject_id":2}]"#)
+            .expect("save backlog");
+        let snapshot = store.load_backlog().expect("backlog");
+        assert_eq!(snapshot.items_json, r#"[{"subject_id":2}]"#);
+        assert!(snapshot.updated_at > 0);
     }
 
     #[test]

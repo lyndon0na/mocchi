@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use crate::bangumi::auth::SessionView;
 use crate::bangumi::model::{CollectionCard, EpisodeItem, SubjectCard, SubjectView};
-use crate::bangumi::on_deck::OnDeckItem;
+use crate::bangumi::on_deck::{BacklogItem, OnDeckItem};
 use crate::bangumi::snapshot::{
     remove_local_watch, upsert_local_watch, upsert_pending_watch, watch_progress_delta,
     CollectionSnapshot, EpisodeStatesSnapshot, LocalEpisodeWatch, PendingEpisodeWatch,
@@ -73,6 +73,7 @@ pub mod qobject {
         #[qproperty(bool, episode_comments_loading, cxx_name = "episodeCommentsLoading", READ, NOTIFY = changed)]
         #[qproperty(QString, episode_comments_error, cxx_name = "episodeCommentsError", READ, NOTIFY = changed)]
         #[qproperty(QString, on_deck_json, cxx_name = "onDeckJson", READ, NOTIFY = changed)]
+        #[qproperty(QString, backlog_json, cxx_name = "backlogJson", READ, NOTIFY = changed)]
         #[qproperty(bool, on_deck_loading, cxx_name = "onDeckLoading", READ, NOTIFY = changed)]
         #[qproperty(f64, on_deck_updated_at, cxx_name = "onDeckUpdatedAt", READ, NOTIFY = changed)]
         #[qproperty(QString, on_deck_error, cxx_name = "onDeckError", READ, NOTIFY = changed)]
@@ -263,6 +264,7 @@ pub struct BangumiRust {
     episode_comments_loading: bool,
     episode_comments_error: QString,
     on_deck_json: QString,
+    backlog_json: QString,
     on_deck_loading: bool,
     on_deck_updated_at: f64,
     on_deck_error: QString,
@@ -350,9 +352,17 @@ impl Default for BangumiRust {
         } else {
             None
         };
+        let cached_backlog = if has_snapshot {
+            snapshot_store.load_backlog()
+        } else {
+            None
+        };
         let (on_deck_json, on_deck_updated_at) = cached_on_deck
             .map(|snapshot| (snapshot.items_json, snapshot.updated_at as f64))
             .unwrap_or_else(|| ("[]".to_owned(), 0.0));
+        let backlog_json = cached_backlog
+            .map(|snapshot| snapshot.items_json)
+            .unwrap_or_else(|| "[]".to_owned());
         let SessionSnapshot {
             username,
             nickname,
@@ -423,6 +433,7 @@ impl Default for BangumiRust {
             episode_comments_loading: false,
             episode_comments_error: QString::default(),
             on_deck_json: QString::from(on_deck_json.as_str()),
+            backlog_json: QString::from(backlog_json.as_str()),
             on_deck_loading: false,
             on_deck_updated_at,
             on_deck_error: QString::default(),
@@ -1151,25 +1162,41 @@ impl BangumiRust {
             return;
         }
         let text = self.on_deck_json.to_string();
-        let Ok(mut items) = serde_json::from_str::<Vec<OnDeckItem>>(&text) else {
-            return;
-        };
-        let Some(index) = items.iter().position(|item| item.subject_id == subject_id) else {
-            return;
-        };
-        let item = &mut items[index];
-        item.ep_status = (item.ep_status + delta).max(0);
-        item.unwatched = (item.unwatched - delta).max(0);
-        if item.unwatched <= 0 {
-            // 追平后改成 `waiting` 而不是删掉：首页只靠 `waiting` 压住
-            // 本机的旧进度卡，删掉会让残留的续播记录重新冒出来。
-            item.unwatched = 0;
-            item.kind = "waiting".to_owned();
+        if let Ok(mut items) = serde_json::from_str::<Vec<OnDeckItem>>(&text) {
+            if let Some(index) = items.iter().position(|item| item.subject_id == subject_id) {
+                let item = &mut items[index];
+                item.ep_status = (item.ep_status + delta).max(0);
+                item.unwatched = (item.unwatched - delta).max(0);
+                if item.unwatched <= 0 {
+                    // 追平后改成 `waiting` 而不是删掉：首页只靠 `waiting` 压住
+                    // 本机的旧进度卡，删掉会让残留的续播记录重新冒出来。
+                    item.unwatched = 0;
+                    item.kind = "waiting".to_owned();
+                }
+                self.on_deck_json = json_qstring(&items);
+                let _ = self
+                    .snapshot
+                    .save_on_deck(self.on_deck_json.to_string().as_str());
+            }
         }
-        self.on_deck_json = json_qstring(&items);
+        self.update_backlog_progress(subject_id, delta);
+    }
+
+    /// 「继续」列表的进度同样先叠本机增量；看完的留给 QML 过滤，
+    /// 避免用户取消已看时条目被直接删掉。
+    fn update_backlog_progress(&mut self, subject_id: i32, delta: i32) {
+        let text = self.backlog_json.to_string();
+        let Ok(mut items) = serde_json::from_str::<Vec<BacklogItem>>(&text) else {
+            return;
+        };
+        let Some(item) = items.iter_mut().find(|item| item.subject_id == subject_id) else {
+            return;
+        };
+        item.ep_status = (item.ep_status + delta).max(0);
+        self.backlog_json = json_qstring(&items);
         let _ = self
             .snapshot
-            .save_on_deck(self.on_deck_json.to_string().as_str());
+            .save_backlog(self.backlog_json.to_string().as_str());
     }
 
     fn set_session(&mut self, view: Option<SessionView>, error: Option<String>, expired: bool) {
@@ -1188,6 +1215,7 @@ impl BangumiRust {
                     self.snapshot.clear_episode_states(&previous_user);
                 }
                 self.on_deck_json = QString::from("[]");
+                self.backlog_json = QString::from("[]");
                 self.on_deck_updated_at = 0.0;
             }
             self.logged_in = true;
@@ -1236,6 +1264,7 @@ impl BangumiRust {
             self.clear_episode_states();
             self.clear_subject_collection();
             self.on_deck_json = QString::from("[]");
+            self.backlog_json = QString::from("[]");
             self.on_deck_loading = false;
             self.on_deck_updated_at = 0.0;
             self.on_deck_error = QString::default();
@@ -2354,6 +2383,7 @@ impl qobject::Bangumi {
                 Event::OnDeck {
                     generation,
                     items,
+                    backlog,
                     updated_at,
                     error,
                     final_event,
@@ -2377,6 +2407,18 @@ impl qobject::Bangumi {
                             let _ = rust
                                 .snapshot
                                 .save_on_deck(rust.on_deck_json.to_string().as_str());
+                        }
+                        if let Some(mut backlog) = backlog {
+                            for item in &mut backlog {
+                                let delta = rust.pending_progress_delta(item.subject_id);
+                                if delta != 0 {
+                                    item.ep_status = (item.ep_status + delta).max(0);
+                                }
+                            }
+                            rust.backlog_json = json_qstring(&backlog);
+                            let _ = rust
+                                .snapshot
+                                .save_backlog(rust.backlog_json.to_string().as_str());
                         }
                         if let Some(error) = error {
                             rust.on_deck_error = QString::from(error.as_str());

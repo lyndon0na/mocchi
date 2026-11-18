@@ -38,6 +38,21 @@ pub struct OnDeckItem {
     pub updated_at: String,
 }
 
+/// 首页「继续」用的积压条目：还在看、还没看完，但没有进首页待看。
+///
+/// 只依赖收藏卡片本身，不再拉剧集，避免为了补番列表额外请求网络。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BacklogItem {
+    pub subject_id: i32,
+    pub title: String,
+    pub name: String,
+    pub name_cn: String,
+    pub cover: String,
+    pub ep_status: i32,
+    pub eps: i32,
+    pub updated_at: String,
+}
+
 /// 只保留本篇；`ep` 和 `sort` 都缺失的占位集不参与计算。
 fn main_episodes(episodes: &[Episode]) -> Vec<&Episode> {
     let mut main = episodes
@@ -180,6 +195,43 @@ pub fn build_on_deck(
             .latest_airdate
             .cmp(&left.latest_airdate)
             .then_with(|| right.updated_at.cmp(&left.updated_at))
+            .then_with(|| left.subject_id.cmp(&right.subject_id))
+    });
+    items
+}
+
+/// 在看里尚未补完、但已经不在首页待看/等更新中的条目。
+///
+/// 集数未知的条目无法判断剩余进度，直接跳过；已看完全的也不再列出。
+pub fn build_backlog(collections: &[CollectionCard], on_deck: &[OnDeckItem]) -> Vec<BacklogItem> {
+    let shown = on_deck
+        .iter()
+        .map(|item| item.subject_id)
+        .collect::<HashSet<_>>();
+    let mut seen = HashSet::new();
+    let mut items = collections
+        .iter()
+        .filter(|collection| {
+            collection.subject.eps > 0
+                && collection.ep_status < collection.subject.eps
+                && !shown.contains(&collection.subject.id)
+                && seen.insert(collection.subject.id)
+        })
+        .map(|collection| BacklogItem {
+            subject_id: collection.subject.id,
+            title: collection.subject.title.clone(),
+            name: collection.subject.name.clone(),
+            name_cn: collection.subject.name_cn.clone(),
+            cover: collection.subject.cover.clone(),
+            ep_status: collection.ep_status.max(0),
+            eps: collection.subject.eps,
+            updated_at: collection.updated_at.clone(),
+        })
+        .collect::<Vec<_>>();
+    items.sort_by(|left, right| {
+        right
+            .updated_at
+            .cmp(&left.updated_at)
             .then_with(|| left.subject_id.cmp(&right.subject_id))
     });
     items
@@ -425,5 +477,47 @@ mod tests {
         );
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].subject_id, 2);
+    }
+
+    #[test]
+    fn backlog_keeps_unfinished_shows_outside_on_deck() {
+        let first = collection(1, 3, "2026-11-01T00:00:00+08:00");
+        let second = collection(2, 1, "2026-11-15T00:00:00+08:00");
+        let items = build_backlog(&[first, second], &[]);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].subject_id, 2);
+        assert_eq!(items[0].eps, 12);
+        assert_eq!(items[0].ep_status, 1);
+        assert_eq!(items[1].subject_id, 1);
+    }
+
+    #[test]
+    fn backlog_skips_fully_watched_unknown_and_on_deck_shows() {
+        let finished = collection(1, 12, "2026-11-01T00:00:00+08:00");
+        let mut unknown = collection(2, 1, "2026-11-02T00:00:00+08:00");
+        unknown.subject.eps = 0;
+        let shown = collection(3, 1, "2026-11-03T00:00:00+08:00");
+        let mut shown_episodes = HashMap::new();
+        shown_episodes.insert(3, vec![episode(1, 1.0, "2026-11-10")]);
+        let on_deck = build_on_deck(
+            &[collection(3, 1, "2026-11-03T00:00:00+08:00")],
+            &shown_episodes,
+            Some(&calendar(3)),
+            today(),
+            None,
+        );
+        assert_eq!(on_deck.len(), 1);
+        assert_eq!(on_deck[0].subject_id, 3);
+        let items = build_backlog(&[finished, unknown, shown], &on_deck);
+        assert!(items.is_empty());
+    }
+
+    #[test]
+    fn backlog_deduplicates_subjects() {
+        let first = collection(1, 1, "2026-11-01T00:00:00+08:00");
+        let duplicate = collection(1, 2, "2026-11-02T00:00:00+08:00");
+        let items = build_backlog(&[first, duplicate], &[]);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].ep_status, 1);
     }
 }
