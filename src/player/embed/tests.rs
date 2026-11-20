@@ -10,11 +10,37 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{
-    available, frame_pending, is_active, set_anime4k, set_viewport, start, stop, take_frame,
-    Anime4kMode, SessionSettings, SubtitleStyle,
+    available, cache_ranges_to_json, frame_pending, is_active, set_anime4k, set_viewport, start,
+    stop, take_frame, Anime4kMode, SessionSettings, SubtitleStyle,
 };
 use crate::player::{PlaybackExtras, StartEvent};
 use crate::session::download::Cancel;
+
+#[test]
+fn cache_ranges_are_normalized_by_duration() {
+    let ranges = vec![(0.0, 30.0), (90.0, 100.0)];
+    assert_eq!(cache_ranges_to_json(&ranges, 100.0), "[[0.000000,0.300000],[0.900000,1.000000]]");
+}
+
+#[test]
+fn cache_ranges_skip_invalid_without_dangling_commas() {
+    // 中间区间无效被跳过时，不能留下多余的逗号导致 QML 端 JSON.parse 失败。
+    let ranges = vec![(0.0, 10.0), (10.0, 10.0), (20.0, 20.0), (40.0, 50.0)];
+    assert_eq!(
+        cache_ranges_to_json(&ranges, 100.0),
+        "[[0.000000,0.100000],[0.400000,0.500000]]"
+    );
+}
+
+#[test]
+fn cache_ranges_clamp_to_track_and_handle_empty() {
+    let ranges = vec![(-10.0, 5.0), (95.0, 200.0)];
+    assert_eq!(
+        cache_ranges_to_json(&ranges, 100.0),
+        "[[0.000000,0.050000],[0.950000,1.000000]]"
+    );
+    assert_eq!(cache_ranges_to_json(&[], 100.0), "[]");
+}
 
 #[test]
 fn buffering_covers_cache_seek_and_startup_but_not_user_pause() {

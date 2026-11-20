@@ -2948,14 +2948,22 @@ impl qobject::Player {
             changed = true;
         }
 
-        if let Some(proxy) = rust.pikpak_proxy.as_ref() {
-            let cache_ranges = proxy.cached_ranges_json();
-            if rust.cache_ranges_json.to_string() != cache_ranges {
-                rust.cache_ranges_json = QString::from(cache_ranges.as_str());
-                changed = true;
-            }
-        } else if rust.cache_ranges_json.to_string() != "[]" {
-            rust.cache_ranges_json = QString::from("[]");
+        // 缓冲条优先用 mpv demuxer 的时间区间：天然适配可变码率，BT/PikPak 通用。
+        // 老版本 mpv 读不到 demuxer-cache-state 时，退回 PikPak 代理的字节区间。
+        let mpv_ranges = if rust.has_video {
+            embed::cache_ranges_json()
+        } else {
+            String::new()
+        };
+        let cache_ranges = if mpv_ranges != "[]" && !mpv_ranges.is_empty() {
+            mpv_ranges
+        } else if let Some(proxy) = rust.pikpak_proxy.as_ref() {
+            proxy.cached_ranges_json()
+        } else {
+            "[]".to_owned()
+        };
+        if rust.cache_ranges_json.to_string() != cache_ranges {
+            rust.cache_ranges_json = QString::from(cache_ranges.as_str());
             changed = true;
         }
 
