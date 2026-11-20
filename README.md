@@ -87,10 +87,31 @@ Mikan 和 Nyaa 的公开 RSS，合并去重后按集数 / 字幕 / 分辨率排�
 Fedora：
 
 ```sh
-sudo dnf install rust cargo mpv-devel wayland-devel pkgconf-pkg-config \
-    qt6-qtbase-devel qt6-qtdeclarative-devel qqc2-desktop-style
+sudo dnf install rust cargo gcc gcc-c++ cmake mpv-devel wayland-devel \
+    pkgconf-pkg-config qt6-qtbase-devel qt6-qtdeclarative-devel \
+    kf6-qqc2-desktop-style
 cargo build
 ```
+
+Fedora 45 起 QQC2 Desktop Style 的包名是 `kf6-qqc2-desktop-style`（旧名
+`qqc2-desktop-style` 是 Qt5 版，装了会在运行时报 `module "org.kde.desktop" is not installed`）。
+
+在 Toolbx 容器里构建时，依赖只需装一次；如果容器内 `sudo` 要求密码，可以从主机以
+容器 root 安装：`podman exec -u root fedora-toolbox-45 dnf install ...`，然后用
+`toolbox run -c fedora-toolbox-45 -- cargo build` 构建/运行。
+
+播放器还需要完整编解码器。Fedora 官方的 `ffmpeg-free` 在构建时禁用了
+`h264,hevc,vc1,vvc` 解码器，直接播放这些格式会黑屏并报
+`Failed to initialize a decoder for codec 'hevc'`。启用 RPM Fusion 并安装完整
+`ffmpeg-libs`（会替换掉 `ffmpeg-free*`，`mpv-libs` 不受影响）：
+
+```sh
+sudo dnf install https://download1.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm \
+                 https://download1.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-$(rpm -E %fedora).noarch.rpm
+sudo dnf install --allowerasing ffmpeg-libs
+```
+
+Toolbx 里同样可用 `podman exec -u root <容器名> dnf install ...` 完成，不需要密码。
 
 运行：
 
