@@ -94,6 +94,10 @@ Item {
     property bool volumeOpen: false
     property bool speedOpen: false
     property bool subStyleOpen: false
+    // 悬停目标与“由悬停展开”的菜单：后者在鼠标移出后自动收起；
+    // 点击展开的菜单仍保持原来的常驻行为。
+    property string hoverMenuTarget: ""
+    property string hoverMenuOpened: ""
     property int speedPercent: 100
     property string osdText: ""
     property var chapters: []
@@ -109,7 +113,7 @@ Item {
     readonly property bool chromePinned: backend === null || !backend.hasVideo
         || backend.paused || backend.ended
         || seekSlider.pressed || volumeOpen || speedOpen || subStyleOpen
-        || sourceMenu.opened || moreMenu.opened
+        || menuOpen || sourceMenu.opened || moreMenu.opened
         || topHover.hovered || bottomHover.hovered
     /// 底栏弹出层统一底边：贴着控制按钮上沿再留 8px。
     readonly property real popupBottomY: bottomBar.y + 20
@@ -357,16 +361,26 @@ Item {
     }
 
     function toggleVolumePanel() {
+        page.cancelHoverMenu()
         if (backend === null || !backend.hasVideo)
             return
-        volumeOpen = !volumeOpen
-        if (volumeOpen) {
-            speedOpen = false
-            subStyleOpen = false
-            trackMenu.close()
-        }
         if (volumeOpen)
-            Qt.callLater(page.updateVolumePanelPosition)
+            volumeOpen = false
+        else
+            page.showVolumePanel()
+        page.showChrome()
+    }
+
+    function showVolumePanel() {
+        if (backend === null || !backend.hasVideo)
+            return
+        speedOpen = false
+        subStyleOpen = false
+        trackMenu.close()
+        sourceMenu.close()
+        moreMenu.close()
+        volumeOpen = true
+        Qt.callLater(page.updateVolumePanelPosition)
         page.showChrome()
     }
 
@@ -378,16 +392,24 @@ Item {
     }
 
     function toggleSpeedPanel() {
+        page.cancelHoverMenu()
         if (backend === null || !backend.hasVideo)
             return
-        if (speedOpen) {
+        if (speedOpen)
             speedOpen = false
-            page.showChrome()
+        else
+            page.showSpeedPanel()
+        page.showChrome()
+    }
+
+    function showSpeedPanel() {
+        if (backend === null || !backend.hasVideo)
             return
-        }
         volumeOpen = false
         subStyleOpen = false
         trackMenu.close()
+        sourceMenu.close()
+        moreMenu.close()
         speedPercent = Math.round(backend.speed * 100)
         speedOpen = true
         page.showChrome()
@@ -410,11 +432,18 @@ Item {
     }
 
     function openTrackMenu(kind, anchor) {
+        page.cancelHoverMenu()
+        page.showTrackMenu(kind, anchor)
+    }
+
+    function showTrackMenu(kind, anchor) {
         if (backend === null || !backend.hasVideo)
             return
         volumeOpen = false
         subStyleOpen = false
         speedOpen = false
+        sourceMenu.close()
+        moreMenu.close()
         trackMenu.kind = kind
         trackMenu.openAt(anchor)
         page.showChrome()
@@ -431,8 +460,147 @@ Item {
         volumeOpen = false
         speedOpen = false
         trackMenu.close()
+        sourceMenu.close()
+        moreMenu.close()
         subStyleOpen = true
         page.showChrome()
+    }
+
+    function showSourceMenu() {
+        if (backend === null)
+            return
+        volumeOpen = false
+        speedOpen = false
+        subStyleOpen = false
+        trackMenu.close()
+        moreMenu.close()
+        sourceMenuAnchor = sourceButton
+        sourceMenu.open()
+        page.showChrome()
+    }
+
+    function showMoreMenu() {
+        if (backend === null)
+            return
+        volumeOpen = false
+        speedOpen = false
+        subStyleOpen = false
+        trackMenu.close()
+        sourceMenu.close()
+        moreMenu.open()
+        page.showChrome()
+    }
+
+    function menuIsOpen(id) {
+        switch (id) {
+        case "volume":
+            return volumeOpen
+        case "speed":
+            return speedOpen
+        case "audio":
+        case "sub":
+            return trackMenu.opened && trackMenu.kind === id
+        case "source":
+            return sourceMenu.opened
+        case "more":
+            return moreMenu.opened
+        }
+        return false
+    }
+
+    function canHoverOpenMenu(id) {
+        if (backend === null)
+            return false
+        // 「更多」在没有视频时也要能打开本地文件和磁力入口。
+        if (id === "more")
+            return true
+        // 有剧集面板时，换源点击后会切到面板内的资源列表，不做悬停弹层。
+        if (id === "source")
+            return !episodePanelAvailable
+        return backend.hasVideo
+    }
+
+    function cancelHoverMenu() {
+        hoverOpenTimer.stop()
+        hoverCloseTimer.stop()
+        hoverMenuTarget = ""
+        hoverMenuOpened = ""
+    }
+
+    function updateMenuHover(id, hovered) {
+        if (!page.active)
+            return
+        if (hovered) {
+            hoverCloseTimer.stop()
+            if (hoverMenuOpened !== "" && hoverMenuOpened !== id)
+                page.closeHoverOpenedMenu()
+            hoverMenuTarget = id
+            if (page.canHoverOpenMenu(id) && !page.menuIsOpen(id))
+                hoverOpenTimer.restart()
+            else
+                hoverOpenTimer.stop()
+            return
+        }
+        if (hoverMenuTarget === id) {
+            hoverMenuTarget = ""
+            hoverOpenTimer.stop()
+        }
+        if (hoverMenuOpened === id)
+            hoverCloseTimer.restart()
+        else if (hoverMenuTarget === "" && hoverMenuOpened !== "")
+            hoverCloseTimer.restart()
+    }
+
+    function openHoverMenu() {
+        var id = hoverMenuTarget
+        if (id === "" || !page.active || !page.canHoverOpenMenu(id)
+                || page.menuIsOpen(id))
+            return
+        hoverCloseTimer.stop()
+        if (id === "volume")
+            page.showVolumePanel()
+        else if (id === "speed")
+            page.showSpeedPanel()
+        else if (id === "audio")
+            page.showTrackMenu("audio", audioButton)
+        else if (id === "sub")
+            page.showTrackMenu("sub", subtitleButton)
+        else if (id === "source")
+            page.showSourceMenu()
+        else if (id === "more")
+            page.showMoreMenu()
+        hoverMenuOpened = id
+    }
+
+    function closeHoverOpenedMenu() {
+        var id = hoverMenuOpened
+        // 拖动滑杆时指针可能暂时移出面板，先等交互结束再收起。
+        if (id === "volume" && volumeSlider.pressed) {
+            hoverCloseTimer.restart()
+            return
+        }
+        if (id === "speed" && speedPanel.adjusting) {
+            hoverCloseTimer.restart()
+            return
+        }
+        hoverMenuOpened = ""
+        if (id === "volume" && volumeOpen)
+            volumeOpen = false
+        else if (id === "speed" && speedOpen)
+            speedOpen = false
+        else if ((id === "audio" || id === "sub") && trackMenu.opened)
+            trackMenu.close()
+        else if (id === "source" && sourceMenu.opened)
+            sourceMenu.close()
+        else if (id === "more" && moreMenu.opened)
+            moreMenu.close()
+    }
+
+    function noteMenuClosed() {
+        if (hoverMenuOpened !== "" && !page.menuIsOpen(hoverMenuOpened)) {
+            hoverMenuOpened = ""
+            hoverCloseTimer.stop()
+        }
     }
 
     function handleEscape() {
@@ -459,6 +627,7 @@ Item {
 
     /// 点击浮层外部：先收起音量 / 倍速 / 字幕样式，不顺手暂停或切全屏。
     function closeFloatingPanels() {
+        page.cancelHoverMenu()
         if (!volumeOpen && !speedOpen && !subStyleOpen)
             return false
         volumeOpen = false
@@ -558,6 +727,10 @@ Item {
     }
 
     component PlayerMenu: Menu {
+        id: menu
+
+        signal hoverChanged(bool hovered)
+
         topPadding: page.theme.gapXs
         bottomPadding: page.theme.gapXs
         leftPadding: page.theme.gapXs
@@ -570,6 +743,10 @@ Item {
             radius: page.theme.mediaRadius
             border.width: 1
             border.color: page.theme.mediaBorder
+
+            HoverHandler {
+                onHoveredChanged: menu.hoverChanged(hovered)
+            }
         }
     }
 
@@ -1011,6 +1188,18 @@ Item {
     }
 
     Timer {
+        id: hoverOpenTimer
+        interval: 360
+        onTriggered: page.openHoverMenu()
+    }
+
+    Timer {
+        id: hoverCloseTimer
+        interval: 260
+        onTriggered: page.closeHoverOpenedMenu()
+    }
+
+    Timer {
         id: osdTimer
         interval: 900
         onTriggered: page.osdText = ""
@@ -1054,6 +1243,7 @@ Item {
             page.syncEpisodeContext()
         } else {
             page.cancelNext()
+            page.cancelHoverMenu()
             page.chromeVisible = true
             page.volumeOpen = false
             page.speedOpen = false
@@ -1062,6 +1252,9 @@ Item {
             trackMenu.close()
         }
     }
+
+    onVolumeOpenChanged: if (!volumeOpen) page.noteMenuClosed()
+    onSpeedOpenChanged: if (!speedOpen) page.noteMenuClosed()
 
     onEpisodePageChanged: {
         if (page.active)
@@ -1197,6 +1390,7 @@ Item {
                 theme: page.theme
                 iconName: "refresh"
                 Accessible.name: qsTr("切换资源")
+                onHoveredChanged: page.updateMenuHover("source", hovered)
                 onClicked: {
                     page.closeFloatingPanels()
                     if (page.episodePanelAvailable) {
@@ -1205,8 +1399,7 @@ Item {
                         if (page.sources.length <= 1)
                             page.sourceSearchRequested()
                     } else {
-                        page.sourceMenuAnchor = sourceButton
-                        sourceMenu.open()
+                        page.showSourceMenu()
                     }
                 }
             }
@@ -1217,12 +1410,13 @@ Item {
                 iconName: "dots"
                 iconOpacity: 1
                 Accessible.name: qsTr("更多")
+                onHoveredChanged: page.updateMenuHover("more", hovered)
                 onClicked: {
                     page.closeFloatingPanels()
                     if (moreMenu.opened)
                         moreMenu.close()
                     else
-                        moreMenu.open()
+                        page.showMoreMenu()
                 }
             }
         }
@@ -1447,6 +1641,7 @@ Item {
                     hoverEnabled: true
                     acceptedButtons: Qt.LeftButton
                     cursorShape: Qt.PointingHandCursor
+                    onContainsMouseChanged: page.updateMenuHover("speed", containsMouse)
                     onClicked: page.toggleSpeedPanel()
                 }
 
@@ -1467,6 +1662,7 @@ Item {
                 iconOpacity: 0.9
                 enabled: page.backend.hasVideo
                 Accessible.name: qsTr("音轨")
+                onHoveredChanged: page.updateMenuHover("audio", hovered)
                 onClicked: page.openTrackMenu("audio", audioButton)
             }
 
@@ -1477,6 +1673,7 @@ Item {
                 iconOpacity: 0.9
                 enabled: page.backend.hasVideo
                 Accessible.name: qsTr("字幕")
+                onHoveredChanged: page.updateMenuHover("sub", hovered)
                 onClicked: page.openTrackMenu("sub", subtitleButton)
             }
 
@@ -1487,6 +1684,7 @@ Item {
                 iconOpacity: 1
                 enabled: page.backend.hasVideo
                 Accessible.name: qsTr("音量控制")
+                onHoveredChanged: page.updateMenuHover("volume", hovered)
                 onClicked: page.toggleVolumePanel()
             }
 
@@ -1521,6 +1719,10 @@ Item {
         MouseArea {
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton
+        }
+
+        HoverHandler {
+            onHoveredChanged: page.updateMenuHover("volume", hovered)
         }
 
         ColumnLayout {
@@ -1611,6 +1813,11 @@ Item {
         backend: page.backend
         maxPopupHeight: Math.max(140, page.height - 180)
 
+        onOpenedChanged: page.noteMenuClosed()
+        onHoverChanged: function (hovered) {
+            page.updateMenuHover(trackMenu.kind, hovered)
+        }
+
         onTrackSelected: function (kind, id, label) {
             if (page.backend !== null)
                 page.backend.selectTrack(kind, id)
@@ -1645,6 +1852,7 @@ Item {
         rightInset: page.episodePanelInset
         z: 5
 
+        onHoverChanged: function (hovered) { page.updateMenuHover("speed", hovered) }
         onSpeedEdited: function (percent) { page.previewSpeed(percent) }
         onSpeedCommitted: function (percent) { page.commitSpeed(percent) }
     }
@@ -1800,6 +2008,9 @@ Item {
         parent: page
         width: page.sourceMenuPreferredWidth
 
+        onOpenedChanged: page.noteMenuClosed()
+        onHoverChanged: function (hovered) { page.updateMenuHover("source", hovered) }
+
         onAboutToShow: {
             var item = page.sourceMenuAnchor || sourceButton
             var anchor = item.mapToItem(page, 0, 0)
@@ -1832,6 +2043,9 @@ Item {
     PlayerMenu {
         id: moreMenu
         parent: page
+
+        onOpenedChanged: page.noteMenuClosed()
+        onHoverChanged: function (hovered) { page.updateMenuHover("more", hovered) }
 
         onAboutToShow: {
             var anchor = moreButton.mapToItem(page, 0, 0)

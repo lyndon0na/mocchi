@@ -15,8 +15,10 @@ Rectangle {
 
     signal speedEdited(int percent)
     signal speedCommitted(int percent)
+    signal hoverChanged(bool hovered)
 
     readonly property int speedStep: 5
+    readonly property bool adjusting: speedSlider.pressed
 
     anchors.right: parent.right
     anchors.rightMargin: (theme ? theme.gapLg : 16) + rightInset
@@ -58,6 +60,10 @@ Rectangle {
     MouseArea {
         anchors.fill: parent
         acceptedButtons: Qt.LeftButton
+    }
+
+    HoverHandler {
+        onHoveredChanged: panel.hoverChanged(hovered)
     }
 
     ColumnLayout {
