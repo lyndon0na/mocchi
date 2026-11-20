@@ -12,9 +12,12 @@ use cxx_qt::CxxQtType;
 use cxx_qt_lib::QString;
 use serde::Serialize;
 
+use crate::bangumi::airtime;
+
 const CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 const CACHE_LIMIT: usize = 64;
 const RESULT_LIMIT: usize = 60;
+const TITLE_LIMIT: usize = 6;
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -235,10 +238,12 @@ fn spawn(events: Arc<Mutex<Vec<Event>>>) -> Sender<Command> {
                         let result = match cached {
                             Some(value) => Ok(value),
                             None => {
+                                let mut titles = titles;
+                                titles.extend(airtime::cached_titles(subject_id));
                                 let query = SourceQuery {
                                     bgm_id: subject_id,
                                     episode: (episode > 0).then_some(episode as u32),
-                                    titles,
+                                    titles: normalize_titles(titles),
                                 };
                                 let outcome = provider.search(&query).map(|outcome| {
                                     let mut releases = outcome.releases;
@@ -288,5 +293,54 @@ fn spawn(events: Arc<Mutex<Vec<Event>>>) -> Sender<Command> {
 fn push(events: &Arc<Mutex<Vec<Event>>>, event: Event) {
     if let Ok(mut queue) = events.lock() {
         queue.push(event);
+    }
+}
+
+fn normalize_titles(titles: Vec<String>) -> Vec<String> {
+    let mut normalized = Vec::new();
+    for title in titles {
+        let title = title.trim();
+        if title.is_empty()
+            || normalized
+                .iter()
+                .any(|existing: &String| existing.as_str() == title)
+        {
+            continue;
+        }
+        normalized.push(title.to_owned());
+        if normalized.len() >= TITLE_LIMIT {
+            break;
+        }
+    }
+    normalized
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_titles_without_duplicates_and_caps_attempts() {
+        let titles = vec![
+            " 葬送的芙莉莲 ".to_owned(),
+            "".to_owned(),
+            "葬送的芙莉莲".to_owned(),
+            "葬送のフリーレン".to_owned(),
+            "Frieren".to_owned(),
+            "Sousou no Frieren".to_owned(),
+            "Frieren: Beyond Journey's End".to_owned(),
+            "另一个别名".to_owned(),
+        ];
+        assert_eq!(
+            normalize_titles(titles),
+            vec![
+                "葬送的芙莉莲",
+                "葬送のフリーレン",
+                "Frieren",
+                "Sousou no Frieren",
+                "Frieren: Beyond Journey's End",
+                "另一个别名",
+            ]
+        );
     }
 }

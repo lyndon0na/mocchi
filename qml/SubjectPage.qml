@@ -357,6 +357,13 @@ Item {
                 titles.push(subject.name)
             if (subject.name_cn && titles.indexOf(subject.name_cn) < 0)
                 titles.push(subject.name_cn)
+            if (Array.isArray(subject.aliases)) {
+                for (var i = 0; i < subject.aliases.length; i++) {
+                    var alias = subject.aliases[i]
+                    if (alias && titles.indexOf(alias) < 0)
+                        titles.push(alias)
+                }
+            }
         }
         // 从播放器右侧面板切集时，剧集可能比条目详情先到；用播放上下文里的标题兜底。
         if (titles.length === 0 && backend && backend.contextSubjectId === subjectId

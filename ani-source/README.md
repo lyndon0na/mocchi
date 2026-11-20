@@ -18,6 +18,7 @@ Bangumi subject id + 集数 + 备用标题
 - 只读公开 RSS，不需要账号、API Key 或 token。
 - 只返回候选，不下载、不解析视频；播放由 `ani-bt` 或 PikPak 负责。
 - AniBT 有 Bangumi ID 映射；其余三站只能按标题搜索，集数从标题解析。
+- 标题按调用方给出的顺序逐个尝试；Nyaa 会把拉丁字母标题排到前面。
 - 列表阶段不发额外请求；种子下载 / 磁力构建只在需要时进行。
 - 动漫花园的 RSS 自带完整磁力（含 tracker）；Mikan / Nyaa 只给种子地址，
   但 Mikan 的剧集页地址和 Nyaa 的 `infoHash` 都含信息哈希，仍可拼磁力。

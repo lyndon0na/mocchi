@@ -139,6 +139,8 @@ pub struct SubjectDetail {
     pub tags: Vec<Tag>,
     #[serde(default)]
     pub meta_tags: Vec<String>,
+    #[serde(default)]
+    pub infobox: Vec<InfoboxItem>,
 }
 
 impl SubjectDetail {
@@ -149,6 +151,59 @@ impl SubjectDetail {
             &self.name_cn
         }
     }
+
+    /// Bangumi infobox 里的「别名」。只做本地提取，不额外请求网络。
+    pub fn aliases(&self) -> Vec<String> {
+        let mut aliases = Vec::new();
+        for item in &self.infobox {
+            if !matches!(item.key.trim(), "别名" | "別名") {
+                continue;
+            }
+            match &item.value {
+                InfoboxValue::Text(text) => push_alias(&mut aliases, text),
+                InfoboxValue::Entries(entries) => {
+                    for entry in entries {
+                        push_alias(&mut aliases, &entry.v);
+                    }
+                }
+                InfoboxValue::Missing | InfoboxValue::Other(_) => {}
+            }
+        }
+        aliases.retain(|alias| alias != self.name.trim() && alias != self.name_cn.trim());
+        aliases
+    }
+}
+
+fn push_alias(aliases: &mut Vec<String>, value: &str) {
+    let value = value.trim();
+    if !value.is_empty() && !aliases.iter().any(|alias| alias == value) {
+        aliases.push(value.to_owned());
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InfoboxItem {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub value: InfoboxValue,
+}
+
+/// Bangumi infobox 的 `value` 可能是字符串，也可能是 `[{"v": "..."}]`。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum InfoboxValue {
+    #[default]
+    Missing,
+    Text(String),
+    Entries(Vec<InfoboxEntry>),
+    Other(serde_json::Value),
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InfoboxEntry {
+    #[serde(default)]
+    pub v: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -589,6 +644,7 @@ pub struct SubjectView {
     pub total_episodes: i32,
     pub tags: Vec<String>,
     pub meta_tags: Vec<String>,
+    pub aliases: Vec<String>,
     pub collection: CollectionCounts,
 }
 
@@ -610,6 +666,7 @@ impl From<&SubjectDetail> for SubjectView {
             total_episodes: subject.total_episodes,
             tags: subject.tags.iter().map(|tag| tag.name.clone()).collect(),
             meta_tags: subject.meta_tags.clone(),
+            aliases: subject.aliases(),
             collection: subject.collection.clone(),
         }
     }
@@ -753,5 +810,39 @@ mod tests {
         let card = SubjectCard::from(&page.data[0]);
         assert_eq!(card.score, 8.4);
         assert_eq!(card.rank, 73);
+    }
+
+    #[test]
+    fn parses_infobox_aliases_and_skips_primary_titles() {
+        let detail: SubjectDetail = serde_json::from_str(
+            r#"{
+                "id": 400602,
+                "name": "葬送のフリーレン",
+                "name_cn": "葬送的芙莉莲",
+                "infobox": [
+                    {"key": "中文名", "value": "葬送的芙莉莲"},
+                    {"key": "别名", "value": [
+                        {"v": "葬送的芙莉莲"},
+                        {"v": "Frieren: Beyond Journey's End"},
+                        {"v": "Sousou no Frieren"},
+                        {"v": "Sousou no Frieren"}
+                    ]},
+                    {"key": "别名", "value": "Frieren"},
+                    {"key": "话数", "value": 28}
+                ]
+            }"#,
+        )
+        .expect("subject detail");
+
+        assert_eq!(
+            detail.aliases(),
+            vec![
+                "Frieren: Beyond Journey's End",
+                "Sousou no Frieren",
+                "Frieren"
+            ]
+        );
+        let view = SubjectView::from(&detail);
+        assert_eq!(view.aliases, detail.aliases());
     }
 }

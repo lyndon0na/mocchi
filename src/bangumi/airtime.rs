@@ -553,10 +553,38 @@ impl Default for AirtimeResolver {
     }
 }
 
+/// 读取已缓存的 AniList 标题（原文 / 罗马音 / 英文），不发起网络请求。
+///
+/// 只有之前为放送时刻建立过映射的条目才有结果；旧缓存没有标题列表时
+/// 只返回主标题。
+pub fn cached_titles(subject_id: i32) -> Vec<String> {
+    cached_titles_in(&Cache::new(), subject_id)
+}
+
+fn cached_titles_in(cache: &Cache, subject_id: i32) -> Vec<String> {
+    let Some(mapping) = cache.load::<Mapping>(&mapping_key(subject_id), Duration::ZERO) else {
+        return Vec::new();
+    };
+    let mut titles = Vec::new();
+    for title in std::iter::once(&mapping.data.title).chain(mapping.data.titles.iter()) {
+        let title = title.trim();
+        if !title.is_empty()
+            && !titles
+                .iter()
+                .any(|existing: &String| existing.as_str() == title)
+        {
+            titles.push(title.to_owned());
+        }
+    }
+    titles
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Mapping {
     media_id: i64,
     title: String,
+    #[serde(default)]
+    titles: Vec<String>,
     year: Option<i32>,
     episodes: i32,
     score: i32,
@@ -604,14 +632,20 @@ fn mapping_from_candidate(
     candidate: &MediaCandidate,
     season: &str,
 ) -> Mapping {
-    let title = candidate
+    let titles = candidate
         .titles()
-        .next()
-        .unwrap_or(request.title.as_str())
-        .to_owned();
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let title = titles
+        .first()
+        .cloned()
+        .unwrap_or_else(|| request.title.clone());
     Mapping {
         media_id: candidate.id,
         title,
+        titles,
         year: candidate.start_date.year,
         episodes: candidate.episodes.unwrap_or(request.episodes),
         score: score_candidate(request, candidate),
@@ -1274,5 +1308,40 @@ mod tests {
         info_mock.assert();
         schedule_page_1.assert();
         schedule_page_2.assert();
+    }
+
+    #[test]
+    fn cached_titles_reuse_mapping_without_network() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cache = Cache::at(dir.path());
+        cache
+            .store(
+                &mapping_key(42),
+                &Mapping {
+                    media_id: 7,
+                    title: "葬送のフリーレン".to_owned(),
+                    titles: vec![
+                        "葬送のフリーレン".to_owned(),
+                        "Sousou no Frieren".to_owned(),
+                        "Sousou no Frieren".to_owned(),
+                        "Frieren: Beyond Journey's End".to_owned(),
+                    ],
+                    year: Some(2023),
+                    episodes: 28,
+                    score: 100,
+                    checked_season: "2023-10".to_owned(),
+                },
+            )
+            .expect("store");
+
+        assert_eq!(
+            cached_titles_in(&cache, 42),
+            vec![
+                "葬送のフリーレン",
+                "Sousou no Frieren",
+                "Frieren: Beyond Journey's End",
+            ]
+        );
+        assert!(cached_titles_in(&cache, 43).is_empty());
     }
 }

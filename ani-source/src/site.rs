@@ -146,7 +146,7 @@ impl Provider for RssSite {
 
         let mut first_error = None;
         let mut any_success = false;
-        for title in titles {
+        for title in ordered_titles(self.site, titles) {
             let releases = match self.fetch(title) {
                 Ok(releases) => {
                     any_success = true;
@@ -204,6 +204,16 @@ impl Provider for RssSite {
 
 fn is_exact(release: &Release, episode: u32) -> bool {
     release.episode == Some(episode) && !release.is_batch()
+}
+
+/// Nyaa 的索引以罗马音 / 英文为主，先试拉丁字母标题，避免中文标题白跑一次。
+fn ordered_titles<'a>(site: Site, titles: Vec<&'a str>) -> Vec<&'a str> {
+    if site != Site::Nyaa {
+        return titles;
+    }
+    let mut titles = titles;
+    titles.sort_by_key(|title| !title.chars().any(|ch| ch.is_ascii_alphabetic()));
+    titles
 }
 
 fn finish(mut releases: Vec<Release>, episode: Option<u32>, note: Option<String>) -> SearchOutcome {
@@ -409,5 +419,18 @@ mod tests {
         assert!(magnet.contains("xt=urn:btih:8e4e8471b226e311eb7b3b77476eec7834052dbd"));
         assert!(magnet.contains("dn=test"));
         assert!(magnet.contains("tr=udp"));
+    }
+
+    #[test]
+    fn nyaa_tries_latin_titles_first_without_reordering_other_sites() {
+        let titles = vec!["葬送的芙莉莲", "Sousou no Frieren", "葬送のフリーレン"];
+        assert_eq!(
+            ordered_titles(Site::Nyaa, titles.clone()),
+            vec!["Sousou no Frieren", "葬送的芙莉莲", "葬送のフリーレン"]
+        );
+        assert_eq!(
+            ordered_titles(Site::Dmhy, titles),
+            vec!["葬送的芙莉莲", "Sousou no Frieren", "葬送のフリーレン"]
+        );
     }
 }
