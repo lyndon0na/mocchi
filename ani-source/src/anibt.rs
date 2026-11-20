@@ -130,12 +130,20 @@ impl Provider for AniBt {
             }
         }
 
+        let season = query
+            .titles
+            .iter()
+            .find_map(|title| crate::title::parse_season(title));
         for title in query.titles.iter().filter(|title| !title.trim().is_empty()) {
-            let mut found = self.fetch_magnets(title, query.episode)?;
+            let mut found = retain_season(
+                self.fetch_magnets(title, query.episode)?,
+                season,
+                query.bgm_id,
+            );
             if found.is_empty() {
                 if let Some(episode) = query.episode {
                     let all = self.fetch_magnets(title, None)?;
-                    found = filter_episode(&all, episode);
+                    found = retain_season(filter_episode(&all, episode), season, query.bgm_id);
                 }
             }
             if !found.is_empty() {
@@ -200,6 +208,19 @@ fn filter_episode(releases: &[Release], episode: u32) -> Vec<Release> {
             release.episode == Some(episode) || episode_covers(&release.episode_key, episode)
         })
         .cloned()
+        .collect()
+}
+
+fn retain_season(releases: Vec<Release>, season: Option<u32>, bgm_id: i32) -> Vec<Release> {
+    let Some(season) = season else {
+        return releases;
+    };
+    releases
+        .into_iter()
+        .filter(|release| {
+            (bgm_id > 0 && release.bgm_id == Some(bgm_id))
+                || crate::title::season_matches(&release.title, season)
+        })
         .collect()
 }
 

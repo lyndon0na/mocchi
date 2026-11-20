@@ -83,6 +83,10 @@ impl Provider for Sources {
         rank(&mut releases, query.episode);
         releases.truncate(MERGED_LIMIT);
 
+        if !releases.is_empty() {
+            notes.retain(|note| !note.contains("没有找到本集资源"));
+        }
+
         let has_exact = query.episode.is_some_and(|episode| {
             releases
                 .iter()
@@ -400,5 +404,36 @@ mod tests {
             .note
             .as_deref()
             .is_none_or(|note| !note.contains("没有单集发布")));
+    }
+
+    #[test]
+    fn drops_no_result_note_when_another_site_has_results() {
+        let outcome = sources(vec![
+            (
+                "A",
+                Box::new(Fake(Ok(SearchOutcome {
+                    releases: Vec::new(),
+                    note: Some("没有找到本集资源（已过滤其它季数）".to_owned()),
+                }))),
+            ),
+            (
+                "B",
+                Box::new(Fake(Ok(SearchOutcome {
+                    releases: vec![release(
+                        "0123456789abcdef0123456789abcdef01234567",
+                        "Single",
+                    )],
+                    note: None,
+                }))),
+            ),
+        ])
+        .search(&query())
+        .expect("search");
+
+        assert_eq!(outcome.releases.len(), 1);
+        assert!(outcome
+            .note
+            .as_deref()
+            .is_none_or(|note| !note.contains("没有找到本集资源")));
     }
 }

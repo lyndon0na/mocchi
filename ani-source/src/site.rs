@@ -144,8 +144,11 @@ impl Provider for RssSite {
             return Ok(empty("没有找到本集资源"));
         }
 
+        // 标题里明确写了季数时，用它过滤其它季的候选；没有写季数时不猜。
+        let season = titles.iter().find_map(|title| title::parse_season(title));
         let mut first_error = None;
         let mut any_success = false;
+        let mut season_filtered = false;
         for title in ordered_titles(self.site, titles) {
             let releases = match self.fetch(title) {
                 Ok(releases) => {
@@ -158,6 +161,14 @@ impl Provider for RssSite {
                     }
                     continue;
                 }
+            };
+            let releases = match season {
+                Some(season) => {
+                    let (releases, skipped) = filter_season(releases, season, query.episode);
+                    season_filtered |= skipped;
+                    releases
+                }
+                None => releases,
             };
 
             let Some(episode) = query.episode else {
@@ -191,7 +202,11 @@ impl Provider for RssSite {
         }
 
         if any_success {
-            Ok(empty("没有找到本集资源"))
+            Ok(empty(if season_filtered {
+                "没有找到本集资源（已过滤其它季数）"
+            } else {
+                "没有找到本集资源"
+            }))
         } else {
             Err(first_error.unwrap_or_else(|| SourceError::Network("资源搜索失败".to_owned())))
         }
@@ -204,6 +219,30 @@ impl Provider for RssSite {
 
 fn is_exact(release: &Release, episode: u32) -> bool {
     release.episode == Some(episode) && !release.is_batch()
+}
+
+fn filter_season(
+    releases: Vec<Release>,
+    season: u32,
+    episode: Option<u32>,
+) -> (Vec<Release>, bool) {
+    let mut skipped = false;
+    let releases = releases
+        .into_iter()
+        .filter(|release| {
+            if title::season_matches(&release.title, season) {
+                return true;
+            }
+            // 只有本来可能被选中的候选才值得提示，避免把无关集数也算进来。
+            if episode.is_none_or(|episode| {
+                is_exact(release, episode) || episode_covers(&release.episode_key, episode)
+            }) {
+                skipped = true;
+            }
+            false
+        })
+        .collect();
+    (releases, skipped)
 }
 
 /// Nyaa 的索引以罗马音 / 英文为主，先试拉丁字母标题，避免中文标题白跑一次。

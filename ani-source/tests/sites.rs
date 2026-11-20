@@ -82,6 +82,47 @@ fn nyaa_feed() -> String {
         .to_owned()
 }
 
+fn season_feed(include_other_season: bool, include_target_season: bool) -> String {
+    let mut items = Vec::new();
+    if include_other_season {
+        items.push(
+            r#"<item>
+<guid isPermaLink="false">1111111111111111111111111111111111111111</guid>
+<link>https://mikanani.me/Home/Episode/1111111111111111111111111111111111111111</link>
+<title>[DBD-Raws][Kusuriya no Hitorigoto S2][08][1080P][BDRip][HEVC-10bit][FLAC]</title>
+<description>test</description>
+<torrent xmlns="https://mikanani.me/0.1/">
+<contentLength>600000000</contentLength>
+<pubDate>2025-02-20T23:42:00</pubDate>
+</torrent>
+<enclosure type="application/x-bittorrent" length="600000000" url="https://mikanani.me/Download/20250220/1111111111111111111111111111111111111111.torrent" />
+</item>"#,
+        );
+    }
+    if include_target_season {
+        items.push(
+            r#"<item>
+<guid isPermaLink="false">2222222222222222222222222222222222222222</guid>
+<link>https://mikanani.me/Home/Episode/2222222222222222222222222222222222222222</link>
+<title>[DBD-Raws][Kusuriya no Hitorigoto S3][08][1080P][BDRip][HEVC-10bit][FLAC]</title>
+<description>test</description>
+<torrent xmlns="https://mikanani.me/0.1/">
+<contentLength>600000000</contentLength>
+<pubDate>2026-11-20T23:42:00</pubDate>
+</torrent>
+<enclosure type="application/x-bittorrent" length="600000000" url="https://mikanani.me/Download/20261120/2222222222222222222222222222222222222222.torrent" />
+</item>"#,
+        );
+    }
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+<channel><title>Mikan Project</title>{}</channel>
+</rss>"#,
+        items.join("")
+    )
+}
+
 #[test]
 fn dmhy_search_parses_magnet_and_falls_back_to_batch() {
     let server = MockServer::start();
@@ -137,6 +178,64 @@ fn mikan_search_parses_episode_link_and_size() {
     assert_eq!(release.languages, vec!["CHS", "CHT"]);
     assert!(release.torrent_url.ends_with(".torrent"));
     assert!(outcome.note.is_none());
+}
+
+#[test]
+fn filters_candidates_from_other_explicit_seasons() {
+    let server = MockServer::start();
+    let feed = server.mock(|when, then| {
+        when.method(GET)
+            .path("/RSS/Search")
+            .query_param("searchstr", "药屋少女的呢喃 第三季");
+        then.status(200).body(season_feed(true, true));
+    });
+
+    let outcome = site(&server, Site::Mikan)
+        .search(&query("药屋少女的呢喃 第三季", 8))
+        .expect("搜索应成功");
+    feed.assert();
+
+    assert_eq!(outcome.releases.len(), 1);
+    assert_eq!(
+        outcome.releases[0].infohash,
+        "2222222222222222222222222222222222222222"
+    );
+}
+
+#[test]
+fn reports_when_only_other_seasons_are_available() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/RSS/Search")
+            .query_param("searchstr", "药屋少女的呢喃 第三季");
+        then.status(200).body(season_feed(true, false));
+    });
+
+    let outcome = site(&server, Site::Mikan)
+        .search(&query("药屋少女的呢喃 第三季", 8))
+        .expect("搜索应成功");
+
+    assert!(outcome.releases.is_empty());
+    assert!(outcome.note.expect("note").contains("已过滤其它季数"));
+}
+
+#[test]
+fn keeps_all_seasons_when_the_query_has_no_season_marker() {
+    let server = MockServer::start();
+    let feed = server.mock(|when, then| {
+        when.method(GET)
+            .path("/RSS/Search")
+            .query_param("searchstr", "Kusuriya no Hitorigoto");
+        then.status(200).body(season_feed(true, true));
+    });
+
+    let outcome = site(&server, Site::Mikan)
+        .search(&query("Kusuriya no Hitorigoto", 8))
+        .expect("搜索应成功");
+    feed.assert();
+
+    assert_eq!(outcome.releases.len(), 2);
 }
 
 #[test]

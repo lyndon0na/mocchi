@@ -7,6 +7,45 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
+/// 从标题里解析明确的季数，例如 `第三季`、`第3期`、`Season 3`、`S3`。
+///
+/// 没有写第几季时返回 `None`；`最终季`、`Part 2` 这类不带数字的说法也返回
+/// `None`，避免把不确定的标题当成季数证据。
+pub(crate) fn parse_season(title: &str) -> Option<u32> {
+    if let Some(season) = regex_season_sxx()
+        .captures(title)
+        .and_then(|captures| capture_number(&captures, 1))
+    {
+        return Some(season);
+    }
+
+    if let Some(season) = regex_season_ordinal()
+        .captures(title)
+        .and_then(|captures| capture_number(&captures, 1))
+    {
+        return Some(season);
+    }
+
+    if let Some(season) = regex_season_word()
+        .captures(title)
+        .and_then(|captures| capture_number(&captures, 1))
+    {
+        return Some(season);
+    }
+
+    if let Some(captures) = regex_season_chinese().captures(title) {
+        let number = captures.get(1)?;
+        return parse_chinese_number(number.as_str());
+    }
+
+    None
+}
+
+/// 候选标题是否明确指向指定季数；没有季数标记的标题保持兼容。
+pub(crate) fn season_matches(title: &str, expected: u32) -> bool {
+    parse_season(title).is_none_or(|season| season == expected)
+}
+
 /// 返回 `(集数, episode_key)`；`episode_key` 可能是 `3`、`1-12` 或 `1-12+SPx2`。
 pub(crate) fn parse_episode(title: &str) -> (Option<u32>, String) {
     if let Some(captures) = regex_sxxexx().captures(title) {
@@ -84,6 +123,41 @@ fn parse_bracket_episode(content: &str) -> Option<(u32, String)> {
     }
 
     None
+}
+
+fn parse_chinese_number(text: &str) -> Option<u32> {
+    if text.chars().all(|character| character.is_ascii_digit()) {
+        return text.parse().ok();
+    }
+
+    let mut total = 0_u32;
+    let mut current = 0_u32;
+    for character in text.chars() {
+        match character {
+            '零' | '〇' => {}
+            '一' => current = 1,
+            '二' | '两' => current = 2,
+            '三' => current = 3,
+            '四' => current = 4,
+            '五' => current = 5,
+            '六' => current = 6,
+            '七' => current = 7,
+            '八' => current = 8,
+            '九' => current = 9,
+            '十' => {
+                total += current.max(1) * 10;
+                current = 0;
+            }
+            '百' => {
+                total += current.max(1) * 100;
+                current = 0;
+            }
+            _ => return None,
+        }
+    }
+
+    let value = total + current;
+    (value > 0).then_some(value)
 }
 
 fn range_key(start: u32, end: u32, special: Option<u32>) -> Option<(u32, String)> {
@@ -252,6 +326,32 @@ fn regex_sxxexx() -> &'static Regex {
     VALUE.get_or_init(|| Regex::new(r"(?i)S\d{1,2}E(\d{1,4})").expect("SxxExx"))
 }
 
+fn regex_season_sxx() -> &'static Regex {
+    static VALUE: OnceLock<Regex> = OnceLock::new();
+    VALUE.get_or_init(|| {
+        Regex::new(r"(?i)(?:^|[^a-z0-9])S(\d{1,2})(?:E\d{1,4})?(?:[^a-z0-9]|$)").expect("Sxx")
+    })
+}
+
+fn regex_season_ordinal() -> &'static Regex {
+    static VALUE: OnceLock<Regex> = OnceLock::new();
+    VALUE.get_or_init(|| {
+        Regex::new(r"(?i)(?:^|[^a-z0-9])(\d{1,2})(?:st|nd|rd|th)\s*season").expect("2nd Season")
+    })
+}
+
+fn regex_season_word() -> &'static Regex {
+    static VALUE: OnceLock<Regex> = OnceLock::new();
+    VALUE.get_or_init(|| Regex::new(r"(?i)season\s*(\d{1,2})(?:[^0-9]|$)").expect("Season N"))
+}
+
+fn regex_season_chinese() -> &'static Regex {
+    static VALUE: OnceLock<Regex> = OnceLock::new();
+    VALUE.get_or_init(|| {
+        Regex::new(r"第\s*([0-9一二三四五六七八九十百零〇两]+)\s*[季期]").expect("第N季")
+    })
+}
+
 fn regex_chinese_episode() -> &'static Regex {
     static VALUE: OnceLock<Regex> = OnceLock::new();
     VALUE.get_or_init(|| Regex::new(r"第\s*(\d{1,4})\s*[话話集]").expect("第N话"))
@@ -314,6 +414,31 @@ mod tests {
             assert_eq!(found_episode, Some(episode), "{title}");
             assert_eq!(found_key, key, "{title}");
         }
+    }
+
+    #[test]
+    fn parses_explicit_seasons_without_guessing() {
+        for (title, season) in [
+            ("药屋少女的呢喃 第三季", Some(3)),
+            ("薬屋のひとりごと 第3期", Some(3)),
+            ("[DBD-Raws][Kusuriya no Hitorigoto S2][08][1080P]", Some(2)),
+            ("[Group] Anime S01E03 [1080p]", Some(1)),
+            ("The Apothecary Diaries Season 3", Some(3)),
+            ("Mob Psycho 100 2nd Season", Some(2)),
+            ("葬送的芙莉莲", None),
+            ("进击的巨人 最终季", None),
+            ("[Group] Anime [1080p][10bit][2023]", None),
+        ] {
+            assert_eq!(parse_season(title), season, "{title}");
+        }
+    }
+
+    #[test]
+    fn season_matches_keeps_titles_without_a_marker() {
+        assert!(season_matches("Kusuriya no Hitorigoto S3 - 08", 3));
+        assert!(season_matches("Kusuriya no Hitorigoto - 08", 3));
+        assert!(!season_matches("Kusuriya no Hitorigoto S2 - 08", 3));
+        assert!(!season_matches("药屋少女的呢喃 第二季", 3));
     }
 
     #[test]
