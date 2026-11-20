@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtCore
 import io.ani 1.0
 
 ApplicationWindow {
@@ -45,6 +46,15 @@ ApplicationWindow {
         id: theme
     }
 
+    // 侧边栏等界面偏好单独存，避免混进播放器的 player.json。
+    Settings {
+        id: uiSettings
+        location: StandardPaths.writableLocation(
+            StandardPaths.GenericConfigLocation) + "/ani-qt/ui.ini"
+        category: "window"
+        property real sidebarWidth: 188
+    }
+
     Player {
         id: backend
     }
@@ -82,6 +92,12 @@ ApplicationWindow {
     property int pageSlide: 0
     property int pageLift: theme.motionPageLift
     property real pageFadeFrom: 0
+    property real sidebarWidth: {
+        var value = Number(uiSettings.sidebarWidth)
+        return isFinite(value)
+            ? Math.max(sidebar.minimumWidth, Math.min(sidebar.maximumWidth, value))
+            : sidebar.defaultWidth
+    }
 
     function navigate(index) {
         if (index === 3 && route !== 3)
@@ -205,13 +221,20 @@ ApplicationWindow {
             spacing: 0
 
             Sidebar {
+                id: sidebar
                 Layout.fillHeight: true
+                Layout.preferredWidth: root.sidebarWidth
                 // 详情页铺满整窗，不显示侧栏。
                 visible: root.route !== 2
                 theme: theme
                 currentRoute: root.route
                 activeDownloads: downloads.activeCount
                 onNavigate: function (index) { root.navigate(index) }
+                onResizeRequested: function (width) {
+                    var value = Math.round(width)
+                    root.sidebarWidth = value
+                    uiSettings.sidebarWidth = value
+                }
             }
 
             Item {

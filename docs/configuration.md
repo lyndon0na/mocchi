@@ -121,6 +121,8 @@ cargo test -p ani-bt
   `$XDG_STATE_HOME/ani-qt/player.json`）
 - `ANI_SEARCH_HISTORY_FILE`：覆盖搜索历史文件（默认
   `$XDG_STATE_HOME/ani-qt/search-history.json`）
+- 侧边栏宽度保存在 `$XDG_CONFIG_HOME/ani-qt/ui.ini`（未设置
+  `XDG_CONFIG_HOME` 时为 `~/.config/ani-qt/ui.ini`）
 
 ## 安装桌面文件
 

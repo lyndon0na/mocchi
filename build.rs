@@ -98,7 +98,9 @@ fn main() {
         println!("cargo:rerun-if-changed={file}");
     }
 
-    let mut module = QmlModule::new("io.ani").depend("QtQuick");
+    let mut module = QmlModule::new("io.ani")
+        .depend("QtQuick")
+        .depend("QtCore");
     for file in QML_FILES {
         module = module.qml_file(*file);
     }
