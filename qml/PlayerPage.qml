@@ -114,6 +114,16 @@ Item {
     /// 底栏弹出层统一底边：贴着控制按钮上沿再留 8px。
     readonly property real popupBottomY: bottomBar.y + 20
 
+    // 搜索新番剧期间 backend.title 仍是上一部的标题；此时播放请求携带的
+    // playContext 已经是新的，先用它的标题，等真正开播后再切回 backend。
+    readonly property string displayTitle: {
+        if (playContext && playContext.subjectId > 0
+                && (episodeSearchBusy || episodeSearchFailed)
+                && playContext.playTitle && playContext.playTitle.length > 0)
+            return playContext.playTitle
+        return backend && backend.title ? backend.title : ""
+    }
+
     readonly property string statusLine: {
         if (backend === null)
             return ""
@@ -1148,7 +1158,7 @@ Item {
 
                 Label {
                     width: parent.width
-                    text: page.backend.title
+                    text: page.displayTitle
                     visible: text.length > 0
                     color: page.theme.mediaText
                     font.pixelSize: page.theme.fontSection

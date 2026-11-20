@@ -21,8 +21,8 @@ ApplicationWindow {
         default: return "播放器"
         }
     }
-    title: root.playerMode && backend.title.length > 0
-        ? backend.title + " · ani-qt"
+    title: root.playerMode && playerPage && playerPage.displayTitle.length > 0
+        ? playerPage.displayTitle + " · ani-qt"
         : "ani-qt · " + root.sectionTitle
     // 视频是 Qt 窗口下面的原生 wl_subsurface；窗口始终保持透明，
     // 非播放页由下面这层 QML 背景负责不透明，避免退出播放时切换
