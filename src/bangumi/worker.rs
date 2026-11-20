@@ -876,7 +876,6 @@ impl Worker {
                 .date
                 .get(0..4)
                 .and_then(|value| value.parse::<i32>().ok());
-            let next_episode = if next.ep > 0.0 { next.ep } else { next.sort };
             let title = if collection.subject.name.trim().is_empty() {
                 collection.subject.title.clone()
             } else {
@@ -887,7 +886,6 @@ impl Worker {
                 title,
                 year,
                 episodes: main.len() as i32,
-                next_episode: next_episode.round() as i32,
             });
         }
         let airtimes = self.airtime.resolve_many(&airtime_requests);

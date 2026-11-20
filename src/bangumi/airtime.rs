@@ -87,7 +87,6 @@ pub struct AirtimeRequest {
     pub title: String,
     pub year: Option<i32>,
     pub episodes: i32,
-    pub next_episode: i32,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -426,10 +425,10 @@ impl AirtimeResolver {
         let mut mapped_now = false;
         let direct_id = links.get(request.subject_id);
         // 已经校验过的缓存（即使来自搜索、与 ExtLinker 的直接 ID 不同）在
-        // 换季或新增集数前继续复用，避免每次刷新都重新校验错误的直接映射。
+        // 换季前继续复用；集数变化只需要重拉排期，不必重做标题映射。
         let needs_mapping = mapping
             .as_ref()
-            .is_none_or(|cached| mapping_stale(&cached.data, request, season));
+            .is_none_or(|cached| mapping_stale(&cached.data, season));
         if needs_mapping {
             // 直接映射可能指向同一系列的另一季（例如第一季），所以也要用
             // 标题、年份和集数校验；不匹配就退回标题搜索。
@@ -590,14 +589,11 @@ fn schedule_key(media_id: i64) -> String {
     format!("anilist-schedule-v3-{media_id}")
 }
 
-fn mapping_stale(mapping: &Mapping, request: &AirtimeRequest, season: &str) -> bool {
+fn mapping_stale(mapping: &Mapping, season: &str) -> bool {
     if mapping.media_id <= 0 || mapping.score < SCORE_THRESHOLD {
         return true;
     }
     if mapping.checked_season != season {
-        return true;
-    }
-    if request.episodes > 0 && mapping.episodes > 0 && request.episodes > mapping.episodes {
         return true;
     }
     false
@@ -940,7 +936,6 @@ mod tests {
             title: title.to_owned(),
             year: Some(year),
             episodes,
-            next_episode: 2,
         }
     }
 
@@ -1171,7 +1166,6 @@ mod tests {
         let mut wanted = request("测试番", 2025, 12);
         resolver.resolve_many(&[wanted.clone()]);
 
-        wanted.next_episode = 3;
         wanted.episodes = 13;
         *source.nodes.lock().expect("nodes") = vec![
             AiringNode {
@@ -1184,7 +1178,7 @@ mod tests {
             },
         ];
         let resolved = resolver.resolve_many(&[wanted]);
-        assert_eq!(source.search_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(source.search_hits.load(Ordering::SeqCst), 1);
         assert_eq!(source.schedule_hits.load(Ordering::SeqCst), 2);
         assert_eq!(resolved[&1].airing_at(3.0), Some(1_800_600_000));
     }
