@@ -90,6 +90,18 @@ Item {
             episodePage.ensureSubject(playContext.subjectId)
     }
 
+    HoverHandler {
+        id: pageHover
+        onHoveredChanged: {
+            if (!page.active)
+                return
+            if (hovered)
+                page.closeHoverMenuOnMainEnter()
+            else
+                page.holdHoverMenu()
+        }
+    }
+
     property bool seeking: false
     property bool volumeOpen: false
     property bool speedOpen: false
@@ -98,6 +110,7 @@ Item {
     // 点击展开的菜单仍保持原来的常驻行为。
     property string hoverMenuTarget: ""
     property string hoverMenuOpened: ""
+    property string hoverMenuInside: ""
     property int speedPercent: 100
     property string osdText: ""
     property var chapters: []
@@ -525,13 +538,20 @@ Item {
         hoverCloseTimer.stop()
         hoverMenuTarget = ""
         hoverMenuOpened = ""
+        hoverMenuInside = ""
     }
 
-    function updateMenuHover(id, hovered) {
+    function updateMenuHover(id, hovered, inside) {
+        inside = inside === true
         if (!page.active)
             return
         if (hovered) {
             hoverCloseTimer.stop()
+            if (inside) {
+                hoverMenuInside = id
+                hoverOpenTimer.stop()
+                return
+            }
             if (hoverMenuOpened !== "" && hoverMenuOpened !== id)
                 page.closeHoverOpenedMenu()
             hoverMenuTarget = id
@@ -541,13 +561,21 @@ Item {
                 hoverOpenTimer.stop()
             return
         }
+        if (inside) {
+            if (hoverMenuInside === id)
+                hoverMenuInside = ""
+            if (hoverMenuOpened === id && hoverMenuTarget !== id && pageHover.hovered)
+                hoverCloseTimer.restart()
+            return
+        }
         if (hoverMenuTarget === id) {
             hoverMenuTarget = ""
             hoverOpenTimer.stop()
         }
-        if (hoverMenuOpened === id)
+        if (hoverMenuOpened === id && hoverMenuInside !== id && pageHover.hovered)
             hoverCloseTimer.restart()
-        else if (hoverMenuTarget === "" && hoverMenuOpened !== "")
+        else if (hoverMenuTarget === "" && hoverMenuOpened !== ""
+                 && hoverMenuInside !== hoverMenuOpened && pageHover.hovered)
             hoverCloseTimer.restart()
     }
 
@@ -557,6 +585,8 @@ Item {
                 || page.menuIsOpen(id))
             return
         hoverCloseTimer.stop()
+        if (hoverMenuInside !== "" && hoverMenuInside !== id)
+            hoverMenuInside = ""
         if (id === "volume")
             page.showVolumePanel()
         else if (id === "speed")
@@ -583,6 +613,7 @@ Item {
             hoverCloseTimer.restart()
             return
         }
+        hoverMenuInside = ""
         hoverMenuOpened = ""
         if (id === "volume" && volumeOpen)
             volumeOpen = false
@@ -596,9 +627,23 @@ Item {
             moreMenu.close()
     }
 
+    // 指针离开主窗口通常是移向了弹出菜单；此时不要再用计时器收起，
+    // 等它真正回到播放器界面时再处理，兼容 Wayland 弹层悬停事件延迟。
+    function holdHoverMenu() {
+        if (hoverMenuOpened !== "")
+            hoverCloseTimer.stop()
+    }
+
+    function closeHoverMenuOnMainEnter() {
+        if (hoverMenuOpened === "audio" || hoverMenuOpened === "sub"
+                || hoverMenuOpened === "source" || hoverMenuOpened === "more")
+            page.closeHoverOpenedMenu()
+    }
+
     function noteMenuClosed() {
         if (hoverMenuOpened !== "" && !page.menuIsOpen(hoverMenuOpened)) {
             hoverMenuOpened = ""
+            hoverMenuInside = ""
             hoverCloseTimer.stop()
         }
     }
@@ -1195,7 +1240,7 @@ Item {
 
     Timer {
         id: hoverCloseTimer
-        interval: 260
+        interval: 450
         onTriggered: page.closeHoverOpenedMenu()
     }
 
@@ -1722,7 +1767,7 @@ Item {
         }
 
         HoverHandler {
-            onHoveredChanged: page.updateMenuHover("volume", hovered)
+            onHoveredChanged: page.updateMenuHover("volume", hovered, true)
         }
 
         ColumnLayout {
@@ -1815,7 +1860,7 @@ Item {
 
         onOpenedChanged: page.noteMenuClosed()
         onHoverChanged: function (hovered) {
-            page.updateMenuHover(trackMenu.kind, hovered)
+            page.updateMenuHover(trackMenu.kind, hovered, true)
         }
 
         onTrackSelected: function (kind, id, label) {
@@ -1852,7 +1897,7 @@ Item {
         rightInset: page.episodePanelInset
         z: 5
 
-        onHoverChanged: function (hovered) { page.updateMenuHover("speed", hovered) }
+        onHoverChanged: function (hovered) { page.updateMenuHover("speed", hovered, true) }
         onSpeedEdited: function (percent) { page.previewSpeed(percent) }
         onSpeedCommitted: function (percent) { page.commitSpeed(percent) }
     }
@@ -2009,7 +2054,7 @@ Item {
         width: page.sourceMenuPreferredWidth
 
         onOpenedChanged: page.noteMenuClosed()
-        onHoverChanged: function (hovered) { page.updateMenuHover("source", hovered) }
+        onHoverChanged: function (hovered) { page.updateMenuHover("source", hovered, true) }
 
         onAboutToShow: {
             var item = page.sourceMenuAnchor || sourceButton
@@ -2045,7 +2090,7 @@ Item {
         parent: page
 
         onOpenedChanged: page.noteMenuClosed()
-        onHoverChanged: function (hovered) { page.updateMenuHover("more", hovered) }
+        onHoverChanged: function (hovered) { page.updateMenuHover("more", hovered, true) }
 
         onAboutToShow: {
             var anchor = moreButton.mapToItem(page, 0, 0)
