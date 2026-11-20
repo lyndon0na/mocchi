@@ -46,6 +46,11 @@ Item {
                                               theme.darkMode ? 0.18 : 0.16)
     readonly property color accent: system.highlight
     readonly property color accentForeground: system.highlightedText
+    /// 用于浅色 accent 底上的文字 / 链接：从系统高亮色向正文方向压一档，
+    /// 避免 Breeze 浅紫高亮直接当正文色时对比不足。
+    readonly property color accentText: theme.darkMode
+        ? Qt.lighter(theme.accent, 1.35)
+        : Qt.darker(theme.accent, 1.55)
     readonly property color hover: Qt.rgba(theme.textPrimary.r,
                                            theme.textPrimary.g,
                                            theme.textPrimary.b, 0.06)
@@ -78,6 +83,20 @@ Item {
     /// 成功 / 可用状态：与 danger 对称，用正文色叠一层绿色 tint。
     readonly property color success: Qt.tint(theme.textPrimary,
                                              Qt.rgba(0.06, 0.52, 0.30, 0.55))
+    /// 今日更新徽章底色：与 success 同一色相，只降低不透明度。
+    readonly property color successSurface: Qt.rgba(theme.success.r,
+                                                    theme.success.g,
+                                                    theme.success.b, 0.13)
+    /// 中性徽章 / 计数胶囊，层级来自正文色的低透明度叠层。
+    readonly property color chipSurface: Qt.rgba(theme.textPrimary.r,
+                                                 theme.textPrimary.g,
+                                                 theme.textPrimary.b,
+                                                 theme.darkMode ? 0.14 : 0.07)
+    readonly property color chipText: theme.textSecondary
+    /// 封面上的播放角标：半透明正文色，悬停时换成 accent。
+    readonly property color coverOverlay: Qt.rgba(theme.textPrimary.r,
+                                                  theme.textPrimary.g,
+                                                  theme.textPrimary.b, 0.48)
     /// 视频底幕取正文色压到最暗，保持中性黑，避免界面色相把画面染色。
     readonly property color videoBackdrop: Qt.darker(theme.textPrimary, 20)
     /// 视频底幕始终接近黑色，这里的文字取系统 palette 里与底幕反差最大的一侧。
@@ -143,6 +162,8 @@ Item {
     readonly property int radiusSmall: 4
     readonly property int radiusControl: 5
     readonly property int radiusSurface: 8
+    readonly property int radiusCard: 12
+    readonly property int radiusButton: 8
     readonly property int mediaRadius: 10
     readonly property int scrollBarThickness: 10
     readonly property int gapXs: 4
@@ -150,6 +171,8 @@ Item {
     readonly property int gapMd: 12
     readonly property int gapLg: 16
     readonly property int gapXl: 24
+    readonly property int gapSection: 34
+    readonly property int gapCard: 16
 
     // —— 字号 ——
     readonly property int fontTitle: 18
@@ -161,6 +184,11 @@ Item {
     readonly property int fontBody: 13
     readonly property int fontMeta: 12
     readonly property int fontCaption: 11
+    /// 首页字号阶梯：日期 / 分区标题 / 卡片标题 / meta。
+    readonly property int fontHomeTitle: 26
+    readonly property real fontHomeHeading: 16
+    readonly property int fontHomeBody: 14
+    readonly property int fontHomeMeta: 12
 
     // —— 动效 ——
     // 时长跟随 KDE 的动画速度设置；系统关闭动效时自动变为瞬时。

@@ -225,6 +225,7 @@ ApplicationWindow {
                         bangumi: bangumi
                         theme: theme
                         active: root.route === 0
+                        windowActive: root.active
                         onResumeRequested: function (key) {
                             backend.resumeHistory(key)
                             root.enterPlayer()

@@ -12,7 +12,9 @@ Item {
     property var bangumi
     property var theme
     property bool active: false
+    property bool windowActive: true
     property var items: []
+    property var timelineItems: []
     property var continueItems: []
     property string lastContinueJson: ""
     property string lastOnDeckJson: ""
@@ -28,6 +30,12 @@ Item {
     signal openSubjectRequested(int id)
     signal loginRequested()
     signal browseLibraryRequested()
+
+    // 首页铺满主区域；宽屏优先增加列数和可见条数，不放大字号 / 封面。
+    readonly property int homeMargin: page.width >= 1500 ? 32
+        : (page.width >= 900 ? 24 : 16)
+    readonly property real homeContentWidth: Math.max(0,
+        page.width - page.homeMargin * 2)
 
     // 待看只留活跃的：未看不超过 2 集，或最近 10 天在本机播放过。
     readonly property var pendingAll: {
@@ -52,9 +60,13 @@ Item {
         return page.pendingAll.length > 0 ? page.pendingAll[0] : null
     }
 
+    // 与待看网格同一套列宽公式，避免宽屏边缘多出一列却只有半行卡片。
+    readonly property real homeCardGap: theme ? theme.gapCard : 16
+    readonly property int pendingColumns: Math.max(1, Math.min(5, Math.floor(
+        (page.homeContentWidth + page.homeCardGap) / (280 + page.homeCardGap))))
     readonly property var pendingItems: page.pendingAll.filter(function (item) {
         return item !== page.heroItem
-    })
+    }).slice(0, page.pendingColumns)
 
     // subject_id -> 隐藏时间（秒）。条目是否重新出现由 rebuild 比较时间决定。
     readonly property var hiddenMap: {
@@ -65,25 +77,20 @@ Item {
         return map
     }
 
-    // 时间线按下一集日期升序；日期待定的条目排在最后。
-    readonly property var waitingItems: {
-        var list = page.items.filter(function (item) {
-            return item.kind === "waiting"
-        })
-        list.sort(function (left, right) {
-            return (left.day_sort || 0) - (right.day_sort || 0)
-        })
-        return list
-    }
-
+    // 时间轴由 rebuild 生成：已追平番显示下一集，待看番显示再下一集。
     readonly property var waitingGroups: {
         var groups = []
         var current = null
-        for (var i = 0; i < page.waitingItems.length; i++) {
-            var item = page.waitingItems[i]
+        for (var i = 0; i < page.timelineItems.length; i++) {
+            var item = page.timelineItems[i]
             var key = item.day_key || ""
             if (current === null || current.key !== key) {
-                current = { key: key, label: item.day_label || "", items: [] }
+                current = {
+                    key: key,
+                    label: item.day_label || "",
+                    isToday: item.day_today === true,
+                    items: []
+                }
                 groups.push(current)
             }
             current.items.push(item)
@@ -95,11 +102,24 @@ Item {
         return item.kind === "history" && !(item.subject_id > 0)
     })
 
-    readonly property var continueVisibleItems: page.continueItems.slice(0, 12)
+    readonly property int continueLimit: page.homeContentWidth >= 2100 ? 24
+        : page.homeContentWidth >= 1800 ? 20
+        : page.homeContentWidth >= 1500 ? 15
+        : page.homeContentWidth >= 1200 ? 12 : 8
+
+    readonly property var continueVisibleItems: page.continueItems.slice(
+        0, page.continueLimit)
+
+    readonly property int waitingRows: {
+        var rows = 0
+        for (var i = 0; i < page.waitingGroups.length; i++)
+            rows = Math.max(rows, page.waitingGroups[i].items.length)
+        return Math.max(1, rows)
+    }
 
     readonly property string statsLine: {
         var pending = page.pendingAll.length
-        var waiting = page.waitingItems.length
+        var waiting = page.timelineItems.length
         var local = page.localItems.length
         var backlog = page.continueItems.length
         var parts = []
@@ -170,6 +190,43 @@ Item {
         return Math.round((date.getTime() - today.getTime()) / 86400000)
     }
 
+    function epochDate(epoch) {
+        if (!(epoch > 0))
+            return null
+        return new Date(epoch * 1000)
+    }
+
+    function epochDiff(epoch) {
+        var date = epochDate(epoch)
+        if (date === null)
+            return NaN
+        var now = new Date()
+        var today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+        var day = new Date(date.getFullYear(), date.getMonth(), date.getDate())
+        return Math.round((day.getTime() - today.getTime()) / 86400000)
+    }
+
+    function clockAt(epoch) {
+        var date = epochDate(epoch)
+        if (date === null)
+            return ""
+        var hours = date.getHours()
+        var minutes = date.getMinutes()
+        return (hours < 10 ? "0" : "") + hours + ":"
+            + (minutes < 10 ? "0" : "") + minutes
+    }
+
+    function isoDayAt(epoch) {
+        var date = epochDate(epoch)
+        if (date === null)
+            return ""
+        var month = date.getMonth() + 1
+        var day = date.getDate()
+        return date.getFullYear() + "-"
+            + (month < 10 ? "0" : "") + month + "-"
+            + (day < 10 ? "0" : "") + day
+    }
+
     function weekdayName(text) {
         var date = parseDay(text)
         if (isNaN(date))
@@ -192,19 +249,116 @@ Item {
         return ""
     }
 
+    function isToday(airdate) {
+        return dayDiff(airdate) === 0
+    }
+
     // 时间线的日期节点：今天 / 明天 / 周X，后面始终跟月/日，
     // 避免「下集周日」被读成「下周日」。
     function describeDay(airdate) {
         var diff = dayDiff(airdate)
         if (isNaN(diff))
-            return { key: "none", label: "已播完", sort: 1e12 }
+            return { key: "none", label: "已播完", sort: 1e12, today: false }
         var date = parseDay(airdate)
         var prefix = diff === 0 ? "今天" : (diff === 1 ? "明天" : weekdayName(airdate))
         return {
             key: airdate.slice(0, 10),
-            label: prefix + " " + (date.getMonth() + 1) + "/" + date.getDate(),
-            sort: date.getTime()
+            label: prefix + " · " + (date.getMonth() + 1) + "/" + date.getDate(),
+            sort: date.getTime() / 1000,
+            today: diff === 0
         }
+    }
+
+    function describeAiring(epoch) {
+        var date = epochDate(epoch)
+        if (date === null)
+            return { key: "none", label: "已播完", sort: 1e12, today: false }
+        var diff = epochDiff(epoch)
+        var prefix = diff === 0 ? "今天" : (diff === 1 ? "明天"
+            : ["周日", "周一", "周二", "周三", "周四", "周五", "周六"][date.getDay()])
+        return {
+            key: isoDayAt(epoch),
+            label: prefix + " · " + (date.getMonth() + 1) + "/" + date.getDate(),
+            sort: epoch,
+            today: diff === 0
+        }
+    }
+
+    function timelineMeta(episode, epoch, watched, total, caughtUp) {
+        var parts = []
+        if (episode && episode.length > 0)
+            parts.push("第 " + episode + " 集")
+        // 日期由时间轴节点提供，行内只保留具体时刻。
+        if (epoch > 0) {
+            parts.push(page.clockAt(epoch))
+        }
+        if (total > 0)
+            parts.push((caughtUp ? "已追平 " : "已看 ") + watched + " / " + total)
+        else
+            parts.push(caughtUp ? "已追平" : "已看 " + watched)
+        return parts.join(" · ")
+    }
+
+    function cloneObject(source) {
+        var copy = {}
+        for (var key in source)
+            copy[key] = source[key]
+        return copy
+    }
+
+    // 时间轴的一条只表示「这部番下一次会播哪集」；当前待看的已播集仍留在
+    // 待看里，不会在这里重复。没有精确时刻时按 Bangumi 日期，且只收未来日期。
+    function addTimelineEntry(list, update, episode, episodeNumber, epoch, airdate,
+                              watched, total, caughtUp, hidden, now) {
+        if (hidden || !(episode > 0))
+            return
+        if (epoch > 0) {
+            if (epoch <= now)
+                return
+        } else {
+            var diff = page.dayDiff(airdate)
+            if (isNaN(diff) || diff <= 0)
+                return
+        }
+        var day = epoch > 0 ? page.describeAiring(epoch) : page.describeDay(airdate)
+        var number = episodeNumber && episodeNumber.length > 0
+            ? episodeNumber : String(Math.round(episode))
+        list.push({
+            kind: "timeline",
+            subject_id: update.subject_id,
+            title: page.updateTitle(update),
+            cover: update.cover || "",
+            episode: episode,
+            timeline_airing_at: epoch || 0,
+            timeline_airdate: airdate || "",
+            timeline_meta: page.timelineMeta(number, epoch, watched, total, caughtUp),
+            day_key: day.key,
+            day_label: day.label,
+            day_today: day.today === true,
+            timeline_sort: day.sort
+        })
+    }
+
+    function scheduleAiringTimer() {
+        if (!page.active || !page.windowActive) {
+            airingTimer.stop()
+            return
+        }
+        var now = Date.now() / 1000
+        var next = 0
+        for (var i = 0; i < page.timelineItems.length; i++) {
+            var item = page.timelineItems[i]
+            var at = item.timeline_airing_at || 0
+            if (at > now && (next === 0 || at < next))
+                next = at
+        }
+        if (next === 0) {
+            airingTimer.stop()
+            return
+        }
+        var delay = Math.round((next - now) * 1000) + 1200
+        airingTimer.interval = Math.max(1000, Math.min(2147480000, delay))
+        airingTimer.restart()
     }
 
     function agoPhrase(seconds) {
@@ -301,6 +455,7 @@ Item {
         var history = parseItems(lastContinueJson)
         var backlog = parseItems(lastBacklogJson)
         var result = []
+        var timeline = []
         var seenSubjects = {}
         var playbackBySubject = {}
 
@@ -328,8 +483,30 @@ Item {
 
             // 已追平、等下一集：不占待看位，但单独列出来，
             // 用户才知道自己是「没更新」而不是「漏了」。
+            // 首页一直开着时，定时器到点后把已播的 waiting 本地挪回待看。
+            var dueWaiting = update.kind === "waiting"
+                && (update.next_airing_at || 0) > 0
+                && (update.next_airing_at || 0) <= now
+                && (update.next_episode || 0) > 0
+            if (dueWaiting) {
+                update = page.cloneObject(update)
+                update.kind = "update"
+                update.unwatched = 1
+            }
             if (update.kind === "waiting") {
-                var day = describeDay(update.next_airdate)
+                var upcomingEpisode = update.upcoming_episode || update.next_episode || 0
+                var upcomingNumber = update.upcoming_episode_number
+                    || update.next_episode_number || ""
+                var airingAt = update.upcoming_airing_at
+                    || update.next_airing_at || 0
+                var upcomingDate = update.upcoming_airdate
+                    || update.next_airdate || ""
+                page.addTimelineEntry(timeline, update, upcomingEpisode, upcomingNumber,
+                                      airingAt, upcomingDate, watched, total, true,
+                                      hidden, now)
+                var day = airingAt > 0
+                    ? page.describeAiring(airingAt)
+                    : page.describeDay(upcomingDate)
                 result.push({
                     kind: "waiting",
                     key: "",
@@ -357,6 +534,9 @@ Item {
                     day_key: day.key,
                     day_label: day.label,
                     day_sort: day.sort,
+                    day_today: day.today === true,
+                    timeline_sort: day.sort,
+                    timeline_meta: "",
                     sort_time: activity,
                     hidden: hidden
                 })
@@ -423,6 +603,16 @@ Item {
             // 落后 3 集以上且 10 天没动静的算积压，移到「继续」。
             var tight = unwatched <= 2 || playedRecently
 
+            page.addTimelineEntry(timeline, update,
+                                  update.upcoming_episode || 0,
+                                  update.upcoming_episode_number || "",
+                                  update.upcoming_airing_at || 0,
+                                  update.upcoming_airdate || "",
+                                  watchedNow, total, false, hidden, now)
+
+            var badgeDate = dueWaiting
+                ? page.isoDayAt(update.next_airing_at)
+                : update.latest_airdate
             result.push({
                 kind: update.kind === "continue" ? "continue" : "update",
                 key: key,
@@ -439,7 +629,8 @@ Item {
                 ep_status: watchedNow,
                 total_episodes: total,
                 unwatched: unwatched,
-                badge: updateBadge(update.latest_airdate),
+                badge: page.updateBadge(badgeDate),
+                badge_today: page.isToday(badgeDate),
                 status_line: status,
                 footer_line: duration > 0
                     ? progressFooter(position, duration) : "",
@@ -529,6 +720,11 @@ Item {
             return (right.sort_time || 0) - (left.sort_time || 0)
         })
         items = result
+        timeline.sort(function (left, right) {
+            return (left.timeline_sort || 0) - (right.timeline_sort || 0)
+                || (left.subject_id || 0) - (right.subject_id || 0)
+        })
+        timelineItems = timeline
 
         // 「继续」补上待看没有出现的：落后太多的、冷掉的、以及被隐藏的。
         // 等更新里的番没有剩余集数，不重复列进来。
@@ -615,6 +811,7 @@ Item {
                 || (left.subject_id || 0) - (right.subject_id || 0)
         })
         continueItems = continues
+        page.scheduleAiringTimer()
     }
 
     function airdateSeconds(text) {
@@ -710,58 +907,137 @@ Item {
             return
         if (bangumi && bangumi.loggedIn)
             bangumi.ensureSession()
+        rebuild()
+        scheduleAiringTimer()
         var historyChanged = backend
             && backend.continueJson !== lastRefreshHistoryJson
         requestRefresh(historyChanged)
     }
 
+    onWindowActiveChanged: {
+        if (!active || !windowActive)
+            return
+        rebuild()
+        scheduleAiringTimer()
+        requestRefresh(false)
+    }
+
+    // 一直开着首页时，只按最近的 airingAt 触发一次本地重算；重算后再排下一次。
+    Timer {
+        id: airingTimer
+        repeat: false
+        onTriggered: {
+            if (!page.active || !page.windowActive)
+                return
+            page.rebuild()
+            // 待看番的已播集还没补时，下一集信息只有重新取数才会前进。
+            page.requestRefresh(true)
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
-        anchors.leftMargin: theme.gapLg
-        anchors.topMargin: theme.gapLg
-        anchors.bottomMargin: theme.gapLg
+        anchors.leftMargin: page.homeMargin
+        anchors.rightMargin: page.homeMargin
+        anchors.topMargin: page.homeMargin
+        anchors.bottomMargin: page.homeMargin
         spacing: theme.gapMd
 
         RowLayout {
             Layout.fillWidth: true
-            Layout.rightMargin: theme.gapLg
             spacing: theme.gapSm
 
             ColumnLayout {
-                spacing: 2
+                spacing: 5
 
                 Label {
                     text: page.dateTitle
                     color: theme.textPrimary
-                    font.pixelSize: theme.fontDisplay
+                    font.pixelSize: theme.fontHomeTitle
                     font.bold: true
                 }
 
-                Label {
-                    text: page.items.length > 0
-                        ? page.statsLine
-                        : "正在追的更新与本机播放进度会汇总在这里"
-                    color: theme.textMuted
-                    font.pixelSize: theme.fontMeta
+                RowLayout {
+                    spacing: 7
+
+                    Label {
+                        text: "待看"
+                        color: theme.textMuted
+                        font.pixelSize: theme.fontHomeMeta
+                    }
+                    Label {
+                        text: page.pendingAll.length + " 部"
+                        color: theme.textSecondary
+                        font.pixelSize: theme.fontHomeMeta
+                        font.bold: true
+                    }
+                    Label {
+                        text: "·"
+                        color: theme.textMuted
+                        font.pixelSize: theme.fontHomeMeta
+                    }
+                    Label {
+                        text: "等更新"
+                        color: theme.textMuted
+                        font.pixelSize: theme.fontHomeMeta
+                    }
+                    Label {
+                        text: page.timelineItems.length + " 部"
+                        color: theme.textSecondary
+                        font.pixelSize: theme.fontHomeMeta
+                        font.bold: true
+                    }
+                    Label {
+                        text: "·"
+                        color: theme.textMuted
+                        font.pixelSize: theme.fontHomeMeta
+                    }
+                    Label {
+                        text: "继续"
+                        color: theme.textMuted
+                        font.pixelSize: theme.fontHomeMeta
+                    }
+                    Label {
+                        text: page.continueItems.length + " 部"
+                        color: theme.textSecondary
+                        font.pixelSize: theme.fontHomeMeta
+                        font.bold: true
+                    }
+                    Label {
+                        visible: page.localItems.length > 0
+                        text: "· 本机 " + page.localItems.length
+                        color: theme.textMuted
+                        font.pixelSize: theme.fontHomeMeta
+                    }
                 }
             }
 
             Item { Layout.fillWidth: true }
 
+            Label {
+                visible: text.length > 0
+                text: {
+                    var ago = page.agoPhrase(bangumi ? bangumi.onDeckUpdatedAt : 0)
+                    return ago.length > 0 ? ago + "更新" : ""
+                }
+                color: theme.textMuted
+                font.pixelSize: theme.fontHomeMeta
+            }
+
             Rectangle {
                 id: pendingChip
                 readonly property int count: bangumi ? bangumi.pendingWatchCount : 0
                 visible: count > 0
-                Layout.preferredHeight: 22
+                Layout.preferredHeight: 24
                 Layout.preferredWidth: pendingLabel.implicitWidth + theme.gapMd
-                radius: 11
+                radius: 12
                 color: theme.selected
 
                 Label {
                     id: pendingLabel
                     anchors.centerIn: parent
                     text: pendingChip.count + " 条待同步"
-                    color: page.theme.accent
+                    color: page.theme.accentText
                     font.pixelSize: theme.fontCaption
                 }
             }
@@ -770,7 +1046,7 @@ Item {
                 visible: bangumi && bangumi.onDeckError.length > 0
                 text: "更新失败，显示上次内容"
                 color: theme.textMuted
-                font.pixelSize: theme.fontMeta
+                font.pixelSize: theme.fontHomeMeta
             }
 
             RefreshButton {
@@ -809,8 +1085,8 @@ Item {
 
                 Column {
                     id: homeColumn
-                    width: parent.width - theme.gapLg
-                    spacing: theme.gapXl
+                    width: parent.width
+                    spacing: theme.gapSection
 
                     HomeHero {
                         width: homeColumn.width
@@ -825,7 +1101,7 @@ Item {
                     Column {
                         width: homeColumn.width
                         visible: page.pendingItems.length > 0
-                        spacing: theme.gapMd
+                        spacing: theme.gapCard
 
                         Item {
                             width: parent.width
@@ -835,25 +1111,45 @@ Item {
                                 id: pendingTitle
                                 text: "待看"
                                 color: page.theme.textPrimary
-                                font.pixelSize: theme.fontSectionLarge
+                                font.pixelSize: theme.fontHomeHeading
                                 font.bold: true
                             }
 
-                            Label {
+                            Rectangle {
+                                id: pendingCount
                                 anchors.left: pendingTitle.right
+                                anchors.leftMargin: 8
+                                anchors.verticalCenter: pendingTitle.verticalCenter
+                                implicitWidth: pendingCountText.implicitWidth + 14
+                                implicitHeight: 18
+                                radius: 9
+                                color: theme.chipSurface
+
+                                Text {
+                                    id: pendingCountText
+                                    anchors.centerIn: parent
+                                    text: page.pendingAll.length
+                                    color: theme.chipText
+                                    font.pixelSize: 11
+                                }
+                            }
+
+                            Label {
+                                anchors.left: pendingCount.right
                                 anchors.leftMargin: theme.gapSm
                                 anchors.verticalCenter: pendingTitle.verticalCenter
                                 text: "有更新或补看中的番"
                                 color: page.theme.textMuted
-                                font.pixelSize: theme.fontMeta
+                                font.pixelSize: theme.fontHomeMeta
                             }
                         }
 
                         FluidFlow {
                             id: pendingGrid
                             width: parent.width
-                            minItemWidth: 320
-                            spacing: theme.gapMd
+                            minItemWidth: 280
+                            maxColumns: 5
+                            spacing: theme.gapCard
 
                             Repeater {
                                 model: page.pendingItems
@@ -872,7 +1168,7 @@ Item {
 
                     Column {
                         width: homeColumn.width
-                        visible: page.waitingItems.length > 0
+                        visible: page.timelineItems.length > 0
                         spacing: theme.gapSm
 
                         Item {
@@ -883,75 +1179,140 @@ Item {
                                 id: waitingTitle
                                 text: "等更新"
                                 color: page.theme.textPrimary
-                                font.pixelSize: theme.fontSectionLarge
+                                font.pixelSize: theme.fontHomeHeading
                                 font.bold: true
                             }
 
-                            Label {
+                            Rectangle {
+                                id: waitingCount
                                 anchors.left: waitingTitle.right
+                                anchors.leftMargin: 8
+                                anchors.verticalCenter: waitingTitle.verticalCenter
+                                implicitWidth: waitingCountText.implicitWidth + 14
+                                implicitHeight: 18
+                                radius: 9
+                                color: theme.chipSurface
+
+                                Text {
+                                    id: waitingCountText
+                                    anchors.centerIn: parent
+                                    text: page.timelineItems.length
+                                    color: theme.chipText
+                                    font.pixelSize: 11
+                                }
+                            }
+
+                            Label {
+                                anchors.left: waitingCount.right
                                 anchors.leftMargin: theme.gapSm
                                 anchors.verticalCenter: waitingTitle.verticalCenter
-                                text: "已追平，等下一集"
+                                text: "含待看番的下一集"
                                 color: page.theme.textMuted
-                                font.pixelSize: theme.fontMeta
+                                font.pixelSize: theme.fontHomeMeta
                             }
                         }
 
-                        Column {
+                        // 横向日期轴：列宽 300，同一天的番在节点下纵向叠加。
+                        // Flickable 负责拖拽，Shift+滚轮映射成横向滚动。
+                        Flickable {
+                            id: waitingTimeline
                             width: parent.width
-                            spacing: 0
+                            height: 24 + 14 + page.waitingRows * 56
+                                + Math.max(0, page.waitingRows - 1) * 2 + 6
+                            contentWidth: Math.max(width,
+                                page.waitingGroups.length * 340)
+                            contentHeight: height
+                            clip: true
+                            flickableDirection: Flickable.HorizontalFlick
+                            boundsBehavior: Flickable.StopAtBounds
 
-                            Repeater {
-                                model: page.waitingGroups
+                            WheelHandler {
+                                acceptedModifiers: Qt.ShiftModifier
+                                onWheel: function (event) {
+                                    var limit = Math.max(0,
+                                        waitingTimeline.contentWidth
+                                            - waitingTimeline.width)
+                                    waitingTimeline.contentX = Math.max(0,
+                                        Math.min(limit,
+                                            waitingTimeline.contentX
+                                                - event.angleDelta.y))
+                                    event.accepted = true
+                                }
+                            }
 
-                                delegate: Item {
-                                    id: dayGroup
-                                    width: homeColumn.width
-                                    height: groupColumn.height + theme.gapSm
+                            Item {
+                                width: waitingTimeline.contentWidth
+                                height: waitingTimeline.height
 
-                                    // 竖轴：只在还有下一组时向下延伸，
-                                    // 最后一组收尾，不画悬空的线。
-                                    Rectangle {
-                                        x: 4
-                                        y: 14
-                                        width: 2
-                                        height: Math.max(0, dayGroup.height - 14)
-                                        radius: 1
-                                        color: page.theme.hairline
-                                        visible: index < page.waitingGroups.length - 1
-                                    }
+                                Rectangle {
+                                    x: 0
+                                    y: 24
+                                    width: parent.width
+                                    height: 1
+                                    color: page.theme.hairline
+                                }
 
-                                    Rectangle {
-                                        x: 0
-                                        y: 4
-                                        width: 10
-                                        height: 10
-                                        radius: 5
-                                        color: modelData.label.indexOf("今天") === 0
-                                            ? page.theme.accent : page.theme.textMuted
-                                    }
+                                Row {
+                                    width: parent.width
+                                    height: parent.height
+                                    spacing: 0
 
-                                    Column {
-                                        id: groupColumn
-                                        x: theme.gapXl
-                                        width: parent.width - x
-                                        spacing: theme.gapXs
+                                    Repeater {
+                                        model: page.waitingGroups
 
-                                        Label {
-                                            text: modelData.label
-                                            color: page.theme.textPrimary
-                                            font.pixelSize: theme.fontBody
-                                            font.bold: true
-                                        }
+                                        delegate: Item {
+                                            id: dayColumn
+                                            width: 340
+                                            height: waitingTimeline.height
 
-                                        Repeater {
-                                            model: modelData.items
+                                            Rectangle {
+                                                id: node
+                                                x: 0
+                                                y: 20
+                                                width: 9
+                                                height: 9
+                                                radius: 4.5
+                                                color: modelData.isToday
+                                                    ? page.theme.accent
+                                                    : page.theme.surfaceRaised
+                                                border.width: 1.5
+                                                border.color: modelData.isToday
+                                                    ? page.theme.accent
+                                                    : Qt.rgba(page.theme.accent.r,
+                                                               page.theme.accent.g,
+                                                               page.theme.accent.b, 0.45)
+                                            }
 
-                                            delegate: HomeWaitingRow {
-                                                width: groupColumn.width
-                                                item: modelData
-                                                theme: page.theme
-                                                onOpenRequested: page.openSubjectRequested(modelData.subject_id)
+                                            Text {
+                                                x: 16
+                                                y: 0
+                                                width: parent.width - 34
+                                                text: modelData.label
+                                                color: modelData.isToday
+                                                    ? page.theme.accentText
+                                                    : page.theme.textMuted
+                                                font.pixelSize: page.theme.fontHomeMeta
+                                                font.bold: modelData.isToday
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Column {
+                                                x: 0
+                                                y: 38
+                                                width: parent.width - 18
+                                                spacing: 2
+
+                                                Repeater {
+                                                    model: modelData.items
+
+                                                    delegate: HomeWaitingRow {
+                                                        width: dayColumn.width - 18
+                                                        item: modelData
+                                                        theme: page.theme
+                                                        onOpenRequested: page.openSubjectRequested(
+                                                            modelData.subject_id)
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -973,25 +1334,60 @@ Item {
                                 id: continueTitle
                                 text: "继续"
                                 color: page.theme.textPrimary
-                                font.pixelSize: theme.fontSectionLarge
+                                font.pixelSize: theme.fontHomeHeading
                                 font.bold: true
                             }
 
-                            Label {
+                            Rectangle {
+                                id: continueCount
                                 anchors.left: continueTitle.right
+                                anchors.leftMargin: 8
+                                anchors.verticalCenter: continueTitle.verticalCenter
+                                implicitWidth: continueCountText.implicitWidth + 14
+                                implicitHeight: 18
+                                radius: 9
+                                color: theme.chipSurface
+
+                                Text {
+                                    id: continueCountText
+                                    anchors.centerIn: parent
+                                    text: page.continueItems.length
+                                    color: theme.chipText
+                                    font.pixelSize: 11
+                                }
+                            }
+
+                            Label {
+                                anchors.left: continueCount.right
                                 anchors.leftMargin: theme.gapSm
                                 anchors.verticalCenter: continueTitle.verticalCenter
                                 text: "在看里还没补完的"
                                 color: page.theme.textMuted
-                                font.pixelSize: theme.fontMeta
+                                font.pixelSize: theme.fontHomeMeta
+                            }
+
+                            Text {
+                                id: continueAll
+                                anchors.right: parent.right
+                                anchors.verticalCenter: continueTitle.verticalCenter
+                                text: "查看全部 " + page.continueItems.length + " 部 ›"
+                                color: page.theme.accentText
+                                font.pixelSize: theme.fontHomeMeta
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: page.browseLibraryRequested()
+                                }
                             }
                         }
 
                         FluidFlow {
                             id: continueGrid
                             width: parent.width
-                            minItemWidth: 320
-                            spacing: theme.gapMd
+                            minItemWidth: 280
+                            maxColumns: 12
+                            spacing: theme.gapCard
 
                             Repeater {
                                 model: page.continueVisibleItems
@@ -1006,18 +1402,6 @@ Item {
                             }
                         }
 
-                        RowLayout {
-                            width: parent.width
-                            visible: page.continueItems.length > 12
-
-                            Item { Layout.fillWidth: true }
-
-                            KFlatButton {
-                                theme: page.theme
-                                text: "查看全部 " + page.continueItems.length + " 部"
-                                onClicked: page.browseLibraryRequested()
-                            }
-                        }
                     }
 
                     Column {
@@ -1033,7 +1417,7 @@ Item {
                                 id: localTitle
                                 text: "本机播放"
                                 color: page.theme.textPrimary
-                                font.pixelSize: theme.fontSectionLarge
+                                font.pixelSize: theme.fontHomeHeading
                                 font.bold: true
                             }
 
@@ -1043,7 +1427,7 @@ Item {
                                 anchors.verticalCenter: localTitle.verticalCenter
                                 text: "本地视频、磁力与秒传记录"
                                 color: page.theme.textMuted
-                                font.pixelSize: theme.fontMeta
+                                font.pixelSize: theme.fontHomeMeta
                             }
                         }
 

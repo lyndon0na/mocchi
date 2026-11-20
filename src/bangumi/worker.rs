@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::bangumi::airtime::{AirtimeRequest, AirtimeResolver};
 use crate::bangumi::api::{ApiError, BangumiClient};
 use crate::bangumi::auth::{AuthError, SessionManager, SessionView};
 use crate::bangumi::cache::Cache;
@@ -13,7 +14,9 @@ use crate::bangumi::model::{
     CalendarDay, CollectionCard, CommentItem, Episode, EpisodeItem, Page, SubjectCard,
     SubjectDetail, SubjectSummary, SubjectView, UserCollection,
 };
-use crate::bangumi::on_deck::{build_backlog, build_on_deck, BacklogItem, OnDeckItem};
+use crate::bangumi::on_deck::{
+    build_backlog, build_on_deck_at, main_episodes, BacklogItem, OnDeckItem,
+};
 use crate::bangumi::snapshot::{CollectionSnapshot, PendingEpisodeWatch, SnapshotStore};
 
 const SEARCH_LIMIT: i32 = 24;
@@ -343,6 +346,7 @@ pub fn spawn(events: Arc<Mutex<Vec<Event>>>) -> Sender<Command> {
 
 struct Worker {
     api: BangumiClient,
+    airtime: AirtimeResolver,
     sessions: SessionManager,
     cache: Cache,
     snapshot: SnapshotStore,
@@ -353,6 +357,7 @@ impl Worker {
     fn new(events: Arc<Mutex<Vec<Event>>>) -> Self {
         Self {
             api: BangumiClient::new(),
+            airtime: AirtimeResolver::new(),
             sessions: SessionManager::with_keyring(),
             cache: Cache::new(),
             snapshot: SnapshotStore::new(),
@@ -835,12 +840,66 @@ impl Worker {
             return;
         }
 
-        let items = build_on_deck(
+        let mut airtime_requests = Vec::new();
+        for id in &candidate_ids {
+            let Some(list) = episodes.get(id) else {
+                continue;
+            };
+            let Some(collection) = collections
+                .iter()
+                .find(|collection| collection.subject.id == *id)
+            else {
+                continue;
+            };
+            let main = main_episodes(list);
+            let watched = collection.ep_status.max(0) as usize;
+            let Some(next) = main.get(watched) else {
+                continue;
+            };
+            let next_airdate = next.airdate.as_deref().unwrap_or("");
+            let in_calendar = calendar
+                .as_ref()
+                .is_some_and(|calendar| calendar.contains(id));
+            // 待看番的当前集可能已经播过，但时间轴还要显示再下一集；
+            // 只要还有未来集或仍在放送表里就需要精确时刻。
+            let upcoming_airdate = main
+                .iter()
+                .skip(watched)
+                .filter_map(|episode| episode.airdate.as_deref())
+                .find(|airdate| !airdate.is_empty() && *airdate >= today.as_str())
+                .unwrap_or("");
+            if next_airdate < today.as_str() && upcoming_airdate.is_empty() && !in_calendar {
+                continue;
+            }
+            let year = collection
+                .subject
+                .date
+                .get(0..4)
+                .and_then(|value| value.parse::<i32>().ok());
+            let next_episode = if next.ep > 0.0 { next.ep } else { next.sort };
+            let title = if collection.subject.name.trim().is_empty() {
+                collection.subject.title.clone()
+            } else {
+                collection.subject.name.clone()
+            };
+            airtime_requests.push(AirtimeRequest {
+                subject_id: *id,
+                title,
+                year,
+                episodes: main.len() as i32,
+                next_episode: next_episode.round() as i32,
+            });
+        }
+        let airtimes = self.airtime.resolve_many(&airtime_requests);
+        let now = now_secs() as i64;
+        let items = build_on_deck_at(
             &collections,
             &episodes,
             calendar.as_ref(),
             &today,
             recent_cutoff.as_deref(),
+            &airtimes,
+            now,
         );
         let backlog = build_backlog(&collections, &items);
         let json = serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_owned());
@@ -1844,6 +1903,7 @@ mod tests {
         let events = Arc::new(Mutex::new(Vec::new()));
         let worker = Worker {
             api: BangumiClient::for_test(server.base_url()),
+            airtime: crate::bangumi::airtime::AirtimeResolver::disabled(),
             sessions: SessionManager::with_store(Box::new(MemoryStore::with_secret(
                 &stored_session(),
             ))),

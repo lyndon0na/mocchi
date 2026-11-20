@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// 「等更新」窄行：已追平、下一集还没播的番。
+// 「等更新」时间轴里的一条：行高 56，封面 34×48，meta 由首页一次算好。
 Rectangle {
     id: row
 
@@ -11,12 +11,11 @@ Rectangle {
 
     signal openRequested()
 
-    implicitHeight: 72
+    implicitHeight: 56
     radius: theme.radiusSurface
     color: hover.hovered ? theme.hover : "transparent"
 
-    Accessible.name: (row.item.title || "") + " " + (row.item.status_line || "")
-        + " " + (row.item.wait_line || "")
+    Accessible.name: (row.item.title || "") + " " + (row.item.timeline_meta || "")
     Accessible.role: Accessible.Button
     Accessible.onPressAction: row.openRequested()
 
@@ -32,15 +31,17 @@ Rectangle {
 
     RowLayout {
         anchors.fill: parent
-        anchors.leftMargin: theme.gapSm
-        anchors.rightMargin: theme.gapSm
-        spacing: theme.gapMd
+        anchors.leftMargin: 10
+        anchors.rightMargin: 10
+        anchors.topMargin: 5
+        anchors.bottomMargin: 5
+        spacing: 12
 
         RoundedImage {
-            Layout.preferredWidth: 44
-            Layout.preferredHeight: 62
-            radius: theme.radiusControl
-            backgroundColor: theme.base
+            Layout.preferredWidth: 34
+            Layout.preferredHeight: 48
+            radius: 6
+            backgroundColor: row.theme.base
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
             cache: true
@@ -49,39 +50,26 @@ Rectangle {
 
         ColumnLayout {
             Layout.fillWidth: true
-            spacing: 2
+            spacing: 3
 
-            Label {
+            Text {
                 Layout.fillWidth: true
                 text: row.item.title || ""
                 color: row.theme.textPrimary
-                font.pixelSize: theme.fontSection
+                font.pixelSize: row.theme.fontHomeBody
+                font.bold: true
                 elide: Text.ElideRight
+                maximumLineCount: 1
             }
 
-            Label {
+            Text {
                 Layout.fillWidth: true
-                text: row.item.status_line || ""
+                text: row.item.timeline_meta || ""
                 color: row.theme.textMuted
-                font.pixelSize: theme.fontMeta
+                font.pixelSize: row.theme.fontHomeMeta
                 elide: Text.ElideRight
+                maximumLineCount: 1
             }
         }
-
-        Rectangle {
-            visible: (row.item.wait_line || "").length > 0
-            Layout.preferredWidth: 1
-            Layout.preferredHeight: 18
-            color: row.theme.hairline
-        }
-
-        Label {
-            Layout.preferredWidth: 72
-            text: row.item.wait_line || ""
-            color: row.theme.textMuted
-            font.pixelSize: theme.fontMeta
-            horizontalAlignment: Text.AlignRight
-        }
-
     }
 }

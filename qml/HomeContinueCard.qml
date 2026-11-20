@@ -2,8 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// 首页「继续」卡：积压条目的 320×88 版本。
-// 有集数或本机进度时给直达播放按钮；只有收藏进度的条目退回选集页。
+// 首页「继续」紧凑卡：封面 44×60，右侧只保留可选集提示和 2px 进度条。
 Rectangle {
     id: card
 
@@ -14,19 +13,18 @@ Rectangle {
         || (item.episode_id || 0) > 0
         || (item.episode || 0) > 0
     readonly property real lineProgress: {
-        var total = item.total_episodes || 0
-        var watched = item.ep_status || 0
+        var total = card.item.total_episodes || 0
+        var watched = card.item.ep_status || 0
         if (total > 0)
             return Math.max(0, Math.min(1, watched / total))
-        return Math.max(0, Math.min(1, item.progress || 0))
+        return Math.max(0, Math.min(1, card.item.progress || 0))
     }
 
     signal playRequested()
     signal openDetailRequested()
 
-    implicitWidth: 320
-    implicitHeight: 88
-    radius: theme.radiusSurface
+    implicitHeight: 78
+    radius: theme.radiusCard
     color: theme.surfaceRaised
     border.width: 1
     border.color: hover.hovered ? theme.accent : theme.hairline
@@ -48,13 +46,13 @@ Rectangle {
     RowLayout {
         anchors.fill: parent
         anchors.margins: 10
-        spacing: 10
+        spacing: 12
 
         RoundedImage {
             Layout.preferredWidth: 44
-            Layout.preferredHeight: 62
-            radius: theme.radiusControl
-            backgroundColor: theme.base
+            Layout.preferredHeight: 60
+            radius: card.theme.radiusSurface
+            backgroundColor: card.theme.base
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
             cache: true
@@ -64,87 +62,53 @@ Rectangle {
         ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 2
+            spacing: 4
 
-            Label {
+            Text {
                 Layout.fillWidth: true
                 text: card.item.title || ""
                 color: card.theme.textPrimary
-                font.pixelSize: card.theme.fontSection
+                font.pixelSize: card.theme.fontHomeBody
+                font.bold: true
                 elide: Text.ElideRight
+                maximumLineCount: 1
             }
 
-            Label {
+            RowLayout {
                 Layout.fillWidth: true
-                text: card.item.status_line || ""
-                color: card.theme.textMuted
-                font.pixelSize: card.theme.fontMeta
-                elide: Text.ElideRight
+                spacing: 8
+
+                Text {
+                    Layout.fillWidth: true
+                    text: card.item.status_line || ""
+                    color: card.theme.textMuted
+                    font.pixelSize: card.theme.fontHomeMeta
+                    elide: Text.ElideRight
+                }
+
+                Text {
+                    text: "选集"
+                    color: card.theme.textSecondary
+                    opacity: hover.hovered ? 1 : 0.55
+                    font.pixelSize: card.theme.fontHomeMeta
+                }
             }
 
             Item { Layout.fillHeight: true }
 
-            RowLayout {
+            Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 26
-                spacing: 8
+                Layout.preferredHeight: 2
+                radius: 1
+                color: card.theme.chipSurface
+                visible: card.lineProgress > 0
 
                 Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 3
-                    radius: 1.5
-                    color: card.theme.hover
-
-                    Rectangle {
-                        width: Math.max(0, parent.width * card.lineProgress)
-                        height: parent.height
-                        radius: parent.radius
-                        color: card.theme.accent
-                    }
-                }
-
-                Button {
-                    id: actionButton
-                    readonly property bool direct: card.playable
-                    Layout.preferredHeight: 26
-                    Layout.maximumWidth: 150
-                    leftPadding: 10
-                    rightPadding: 10
-                    topPadding: 0
-                    bottomPadding: 0
-                    text: actionButton.direct
-                        ? (card.item.play_label || "▶ 继续播放")
-                        : "选集"
-                    focusPolicy: Qt.NoFocus
-                    hoverEnabled: true
-                    Accessible.name: text
-                    onClicked: actionButton.direct
-                        ? card.playRequested()
-                        : card.openDetailRequested()
-
-                    contentItem: Text {
-                        text: actionButton.text
-                        color: actionButton.direct
-                            ? card.theme.accentForeground
-                            : card.theme.accent
-                        font.pixelSize: card.theme.fontMeta
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                        elide: Text.ElideRight
-                    }
-
-                    background: Rectangle {
-                        radius: height / 2
-                        color: actionButton.direct
-                            ? (actionButton.hovered || actionButton.down
-                                ? Qt.lighter(card.theme.accent, 1.08)
-                                : card.theme.accent)
-                            : (actionButton.hovered || actionButton.down
-                                ? card.theme.selected
-                                : "transparent")
-                        border.width: actionButton.direct ? 0 : 1
-                        border.color: card.theme.hairline
-                    }
+                    width: Math.max(0, parent.width * card.lineProgress)
+                    height: parent.height
+                    radius: parent.radius
+                    color: Qt.rgba(card.theme.accent.r, card.theme.accent.g,
+                                   card.theme.accent.b, 0.72)
                 }
             }
         }

@@ -1,0 +1,1284 @@
+//! AniList 放送时刻。
+//!
+//! Bangumi 的 `episode.airdate` 只有日期，且 subject infobox 里没有 AniList
+//! ID。优先用 BangumiExtLinker 的 `bgm_id -> anilist_id` 直接映射，但直接
+//! 映射也要按原文标题、开始年份和集数校验；指向另一季时退回 AniList 标题
+//! 搜索。映射成功后缓存 subject -> media，再按 media 缓存整季
+//! `airingSchedule`。网络层通过 `AirtimeSource` 抽象，单元测试只使用内存
+//! 或 httpmock 数据源。
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use crate::bangumi::cache::Cache;
+use crate::bangumi::ext_linker::{BangumiExtLinker, LinkMap};
+
+const DEFAULT_ANILIST_API: &str = "https://graphql.anilist.co";
+const SEARCH_LIMIT: i32 = 10;
+const SCORE_THRESHOLD: i32 = 60;
+const FAILURE_BACKOFF_START: u64 = 6 * 60 * 60;
+const FAILURE_BACKOFF_MAX: u64 = 24 * 60 * 60;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
+
+const SEARCH_QUERY: &str = r#"
+query ($search: String, $perPage: Int) {
+  Page(page: 1, perPage: $perPage) {
+    media(search: $search, type: ANIME, sort: SEARCH_MATCH) {
+      id
+      title { romaji native english }
+      startDate { year }
+      episodes
+    }
+  }
+}
+"#;
+
+const SCHEDULE_QUERY: &str = r#"
+query ($id: Int, $page: Int) {
+  Media(id: $id, type: ANIME) {
+    id
+    airingSchedule(page: $page, perPage: 50) {
+      pageInfo { hasNextPage }
+      nodes { episode airingAt }
+    }
+  }
+}
+"#;
+
+const MEDIA_INFO_QUERY: &str = r#"
+query ($id: Int) {
+  Media(id: $id) {
+    id
+    title { romaji native english }
+    startDate { year }
+    episodes
+  }
+}
+"#;
+
+/// 一部番在 AniList 上的整季放送时刻。`nodes` 的 key 是集号（四舍五入），
+/// value 是 epoch 秒。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiringSchedule {
+    pub media_id: i64,
+    pub nodes: BTreeMap<i32, i64>,
+    /// 抓取时已知的总集数。新增集数后据此重新拉整季。
+    #[serde(default)]
+    pub episode_count: i32,
+    #[serde(default)]
+    pub fetched_at: u64,
+}
+
+impl AiringSchedule {
+    pub fn airing_at(&self, episode: f64) -> Option<i64> {
+        let number = episode.round() as i32;
+        self.nodes.get(&number).copied().filter(|value| *value > 0)
+    }
+}
+
+/// 向 AniList 查询所需的条目信息。`title` 必须是 Bangumi 的原文名。
+#[derive(Debug, Clone, Default)]
+pub struct AirtimeRequest {
+    pub subject_id: i32,
+    pub title: String,
+    pub year: Option<i32>,
+    pub episodes: i32,
+    pub next_episode: i32,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct MediaTitle {
+    #[serde(default)]
+    pub romaji: Option<String>,
+    #[serde(default)]
+    pub native: Option<String>,
+    #[serde(default)]
+    pub english: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct FuzzyDate {
+    #[serde(default)]
+    pub year: Option<i32>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct MediaCandidate {
+    #[serde(default)]
+    pub id: i64,
+    #[serde(default)]
+    pub title: MediaTitle,
+    #[serde(default, rename = "startDate")]
+    pub start_date: FuzzyDate,
+    #[serde(default)]
+    pub episodes: Option<i32>,
+}
+
+impl MediaCandidate {
+    fn titles(&self) -> impl Iterator<Item = &str> {
+        [
+            self.title.native.as_deref(),
+            self.title.romaji.as_deref(),
+            self.title.english.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|title| !title.trim().is_empty())
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AiringNode {
+    #[serde(default)]
+    pub episode: i32,
+    #[serde(default, rename = "airingAt")]
+    pub airing_at: i64,
+}
+
+/// 可替换的网络层。测试实现不访问真实 AniList。
+pub trait AirtimeSource: Send + Sync {
+    fn search(&self, title: &str) -> Result<Vec<MediaCandidate>, String>;
+    fn media(&self, media_id: i64) -> Result<Option<MediaCandidate>, String>;
+    fn airing_schedule(&self, media_id: i64) -> Result<Vec<AiringNode>, String>;
+}
+
+pub struct AniListClient {
+    agent: ureq::Agent,
+    endpoint: String,
+    user_agent: String,
+}
+
+impl AniListClient {
+    pub fn new() -> Self {
+        Self::with_endpoint(
+            std::env::var("ANI_ANILIST_API").unwrap_or_else(|_| DEFAULT_ANILIST_API.to_owned()),
+        )
+    }
+
+    fn with_endpoint(endpoint: String) -> Self {
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(REQUEST_TIMEOUT))
+            .timeout_connect(Some(Duration::from_secs(4)))
+            .http_status_as_error(false)
+            .build();
+        Self {
+            agent: ureq::Agent::new_with_config(config),
+            endpoint: endpoint.trim_end_matches('/').to_owned(),
+            user_agent: format!(
+                "lyndon0na/ani-qt/{} (https://github.com/lyndon0na/ani-qt)",
+                env!("CARGO_PKG_VERSION")
+            ),
+        }
+    }
+
+    fn post<T: DeserializeOwned>(
+        &self,
+        query: &str,
+        variables: serde_json::Value,
+    ) -> Result<T, String> {
+        #[derive(Deserialize)]
+        struct ErrorItem {
+            #[serde(default)]
+            message: String,
+        }
+
+        #[derive(Deserialize)]
+        struct Envelope<T> {
+            data: Option<T>,
+            #[serde(default)]
+            errors: Vec<ErrorItem>,
+        }
+
+        let body = serde_json::json!({
+            "query": query,
+            "variables": variables,
+        });
+        let text = serde_json::to_string(&body)
+            .map_err(|error| format!("AniList 请求序列化失败：{error}"))?;
+        let mut response = self
+            .agent
+            .post(&self.endpoint)
+            .header("User-Agent", &self.user_agent)
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/json")
+            .send(text.as_str())
+            .map_err(|error| format!("AniList 网络失败：{error}"))?;
+        let status = response.status().as_u16();
+        let body = response
+            .body_mut()
+            .read_to_string()
+            .map_err(|error| format!("AniList 响应读取失败：{error}"))?;
+        if !(200..300).contains(&status) {
+            return Err(format!("AniList 返回 HTTP {status}"));
+        }
+        let envelope: Envelope<T> = serde_json::from_str(&body)
+            .map_err(|error| format!("AniList 响应解析失败：{error}"))?;
+        if !envelope.errors.is_empty() {
+            let message = envelope
+                .errors
+                .iter()
+                .map(|error| error.message.as_str())
+                .filter(|message| !message.is_empty())
+                .collect::<Vec<_>>()
+                .join("；");
+            return Err(if message.is_empty() {
+                "AniList 返回 GraphQL 错误".to_owned()
+            } else {
+                format!("AniList：{message}")
+            });
+        }
+        envelope
+            .data
+            .ok_or_else(|| "AniList 响应缺少 data".to_owned())
+    }
+}
+
+impl Default for AniListClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AirtimeSource for AniListClient {
+    fn search(&self, title: &str) -> Result<Vec<MediaCandidate>, String> {
+        #[derive(Deserialize)]
+        struct Data {
+            #[serde(default, rename = "Page")]
+            page: Option<Page>,
+        }
+        #[derive(Deserialize, Default)]
+        struct Page {
+            #[serde(default)]
+            media: Vec<MediaCandidate>,
+        }
+
+        let data: Data = self.post(
+            SEARCH_QUERY,
+            serde_json::json!({
+                "search": title,
+                "perPage": SEARCH_LIMIT,
+            }),
+        )?;
+        Ok(data.page.unwrap_or_default().media)
+    }
+
+    fn media(&self, media_id: i64) -> Result<Option<MediaCandidate>, String> {
+        #[derive(Deserialize)]
+        struct Data {
+            #[serde(default, rename = "Media")]
+            media: Option<MediaCandidate>,
+        }
+
+        let data: Data = self.post(MEDIA_INFO_QUERY, serde_json::json!({ "id": media_id }))?;
+        Ok(data.media)
+    }
+
+    fn airing_schedule(&self, media_id: i64) -> Result<Vec<AiringNode>, String> {
+        #[derive(Deserialize)]
+        struct Data {
+            #[serde(default, rename = "Media")]
+            media: Option<Media>,
+        }
+        #[derive(Deserialize)]
+        struct Media {
+            #[serde(default, rename = "airingSchedule")]
+            airing_schedule: Option<Connection>,
+        }
+        #[derive(Deserialize, Default)]
+        struct Connection {
+            #[serde(default)]
+            nodes: Vec<AiringNode>,
+            #[serde(default, rename = "pageInfo")]
+            page_info: PageInfo,
+        }
+        #[derive(Deserialize, Default)]
+        struct PageInfo {
+            #[serde(default, rename = "hasNextPage")]
+            has_next_page: bool,
+        }
+
+        let mut nodes = Vec::new();
+        for page in 1..=10 {
+            let data: Data = self.post(
+                SCHEDULE_QUERY,
+                serde_json::json!({ "id": media_id, "page": page }),
+            )?;
+            let connection = data
+                .media
+                .and_then(|media| media.airing_schedule)
+                .unwrap_or_default();
+            nodes.extend(connection.nodes);
+            if !connection.page_info.has_next_page {
+                break;
+            }
+        }
+        Ok(nodes)
+    }
+}
+
+#[cfg(test)]
+struct DisabledSource;
+
+#[cfg(test)]
+impl AirtimeSource for DisabledSource {
+    fn search(&self, _title: &str) -> Result<Vec<MediaCandidate>, String> {
+        Err("AniList 放送时刻未启用".to_owned())
+    }
+
+    fn media(&self, _media_id: i64) -> Result<Option<MediaCandidate>, String> {
+        Err("AniList 放送时刻未启用".to_owned())
+    }
+
+    fn airing_schedule(&self, _media_id: i64) -> Result<Vec<AiringNode>, String> {
+        Err("AniList 放送时刻未启用".to_owned())
+    }
+}
+
+/// 映射与整季时刻都落在 `ANI_CACHE_DIR` 下。这里不设时间型轮询；
+/// 只有换季、新增集数或上次失败退避结束才会重新访问 AniList。
+pub struct AirtimeResolver {
+    cache: Cache,
+    source: Arc<dyn AirtimeSource>,
+    linker: BangumiExtLinker,
+    enabled: bool,
+}
+
+impl AirtimeResolver {
+    pub fn new() -> Self {
+        Self {
+            cache: Cache::new(),
+            source: Arc::new(AniListClient::new()),
+            linker: BangumiExtLinker::new(),
+            enabled: true,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn disabled() -> Self {
+        Self {
+            cache: Cache::new(),
+            source: Arc::new(DisabledSource),
+            linker: BangumiExtLinker::disabled(),
+            enabled: false,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_source(cache: Cache, source: Arc<dyn AirtimeSource>) -> Self {
+        Self::with_linker(cache, source, BangumiExtLinker::disabled())
+    }
+
+    #[cfg(test)]
+    fn with_linker(cache: Cache, source: Arc<dyn AirtimeSource>, linker: BangumiExtLinker) -> Self {
+        Self {
+            cache,
+            source,
+            linker,
+            enabled: true,
+        }
+    }
+
+    /// 批量解析；失败的条目直接缺省，调用方回退到 Bangumi 日期。
+    pub fn resolve_many(&self, requests: &[AirtimeRequest]) -> HashMap<i32, AiringSchedule> {
+        let mut resolved = HashMap::new();
+        if !self.enabled {
+            return resolved;
+        }
+        if requests.is_empty() {
+            return resolved;
+        }
+        let now = now_secs();
+        let season = local_season_key(now);
+        let links = self.linker.snapshot();
+        let mut source_failed = false;
+        for request in requests {
+            if let Some(schedule) =
+                self.resolve_one(request, now, &season, &mut source_failed, &links)
+            {
+                resolved.insert(request.subject_id, schedule);
+            }
+            // 离线时不要让 50 部番各等一次超时；本次刷新先停在这里，
+            // 剩下的条目继续按 Bangumi 日期回退。
+            if source_failed {
+                break;
+            }
+        }
+        resolved
+    }
+
+    fn resolve_one(
+        &self,
+        request: &AirtimeRequest,
+        now: u64,
+        season: &str,
+        source_failed: &mut bool,
+        links: &LinkMap,
+    ) -> Option<AiringSchedule> {
+        let map_key = mapping_key(request.subject_id);
+        let map_fail_key = failure_key("map", request.subject_id as i64);
+        let mut mapping = self.cache.load::<Mapping>(&map_key, Duration::ZERO);
+        let map_failed = self.backing_off(&map_fail_key, now);
+
+        let mut mapped_now = false;
+        let direct_id = links.get(request.subject_id);
+        // 已经校验过的缓存（即使来自搜索、与 ExtLinker 的直接 ID 不同）在
+        // 换季或新增集数前继续复用，避免每次刷新都重新校验错误的直接映射。
+        let needs_mapping = mapping
+            .as_ref()
+            .is_none_or(|cached| mapping_stale(&cached.data, request, season));
+        if needs_mapping {
+            // 直接映射可能指向同一系列的另一季（例如第一季），所以也要用
+            // 标题、年份和集数校验；不匹配就退回标题搜索。
+            let direct = direct_id.and_then(|media_id| match self.source.media(media_id) {
+                Ok(Some(candidate))
+                    if candidate.id > 0
+                        && score_candidate(request, &candidate) >= SCORE_THRESHOLD =>
+                {
+                    Some(mapping_from_candidate(request, &candidate, season))
+                }
+                _ => None,
+            });
+            let next = match direct {
+                Some(mapping) => mapping,
+                None => {
+                    if map_failed {
+                        return None;
+                    }
+                    let mut candidates = Vec::new();
+                    let mut last_error = None;
+                    for term in search_terms(&request.title) {
+                        match self.source.search(&term) {
+                            Ok(found) => {
+                                candidates.extend(found);
+                                if pick_candidate(request, &candidates).is_some() {
+                                    break;
+                                }
+                            }
+                            Err(error) => {
+                                last_error = Some(error);
+                                break;
+                            }
+                        }
+                    }
+                    let Some(candidate) = pick_candidate(request, &candidates) else {
+                        if let Some(error) = last_error {
+                            *source_failed = true;
+                            self.record_failure(&map_fail_key, now, &error);
+                        } else {
+                            self.record_failure(&map_fail_key, now, "AniList 没有足够可信的匹配");
+                        }
+                        return None;
+                    };
+                    mapping_from_candidate(request, candidate, season)
+                }
+            };
+            if self.cache.store(&map_key, &next).is_err() {
+                return None;
+            }
+            let _ = self.cache.remove(&map_fail_key);
+            mapping = self.cache.load::<Mapping>(&map_key, Duration::ZERO);
+            mapped_now = true;
+        }
+
+        let mapping = mapping?.data;
+        let schedule_key = schedule_key(mapping.media_id);
+        let schedule_fail_key = failure_key("schedule", mapping.media_id);
+        let schedule_failed = self.backing_off(&schedule_fail_key, now);
+        let cached_schedule = self
+            .cache
+            .load::<AiringSchedule>(&schedule_key, Duration::ZERO);
+        let need_schedule = mapped_now
+            || cached_schedule
+                .as_ref()
+                .is_none_or(|cached| schedule_stale(&cached.data, request));
+        if need_schedule && !schedule_failed {
+            match self.source.airing_schedule(mapping.media_id) {
+                Ok(nodes) => {
+                    let schedule = AiringSchedule {
+                        media_id: mapping.media_id,
+                        nodes: nodes
+                            .into_iter()
+                            .filter(|node| node.episode > 0 && node.airing_at > 0)
+                            .map(|node| (node.episode, node.airing_at))
+                            .collect(),
+                        episode_count: request.episodes,
+                        fetched_at: now,
+                    };
+                    let _ = self.cache.store(&schedule_key, &schedule);
+                    let _ = self.cache.remove(&schedule_fail_key);
+                    return Some(schedule);
+                }
+                Err(error) => {
+                    *source_failed = true;
+                    self.record_failure(&schedule_fail_key, now, &error);
+                }
+            }
+        }
+        cached_schedule.map(|cached| cached.data)
+    }
+
+    fn backing_off(&self, key: &str, now: u64) -> bool {
+        self.cache
+            .load::<FailureState>(key, Duration::ZERO)
+            .is_some_and(|cached| cached.data.retry_at > now)
+    }
+
+    fn record_failure(&self, key: &str, now: u64, message: &str) {
+        let attempts = self
+            .cache
+            .load::<FailureState>(key, Duration::ZERO)
+            .map_or(0, |cached| cached.data.attempts)
+            .saturating_add(1);
+        let factor = 1u64 << attempts.min(4).saturating_sub(1);
+        let delay = FAILURE_BACKOFF_START
+            .saturating_mul(factor)
+            .min(FAILURE_BACKOFF_MAX);
+        let _ = self.cache.store(
+            key,
+            &FailureState {
+                attempts,
+                retry_at: now.saturating_add(delay),
+                message: message.to_owned(),
+            },
+        );
+    }
+}
+
+impl Default for AirtimeResolver {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Mapping {
+    media_id: i64,
+    title: String,
+    year: Option<i32>,
+    episodes: i32,
+    score: i32,
+    checked_season: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct FailureState {
+    attempts: u32,
+    retry_at: u64,
+    #[serde(default)]
+    message: String,
+}
+
+fn mapping_key(subject_id: i32) -> String {
+    // v2：旧版本无条件信任 BangumiExtLinker 的直接 ID，可能把续作映射到
+    // 第一季；换 key 让这些错误映射自动失效。
+    format!("anilist-map-v2-{subject_id}")
+}
+
+fn failure_key(kind: &str, id: i64) -> String {
+    // v2：旧的标题匹配失败退避来自 GraphQL 大小写解析 bug，换 key 让这些
+    // 退避自动失效；真实网络失败仍会重新记录新的退避。
+    format!("anilist-{kind}-fail-v2-{id}")
+}
+
+fn schedule_key(media_id: i64) -> String {
+    // v3：v2 里可能存在由错误直接映射得到的另一季排期；映射校验修复后
+    // 重新拉取，避免继续复用旧季的 airingSchedule。
+    format!("anilist-schedule-v3-{media_id}")
+}
+
+fn mapping_stale(mapping: &Mapping, request: &AirtimeRequest, season: &str) -> bool {
+    if mapping.media_id <= 0 || mapping.score < SCORE_THRESHOLD {
+        return true;
+    }
+    if mapping.checked_season != season {
+        return true;
+    }
+    if request.episodes > 0 && mapping.episodes > 0 && request.episodes > mapping.episodes {
+        return true;
+    }
+    false
+}
+
+fn mapping_from_candidate(
+    request: &AirtimeRequest,
+    candidate: &MediaCandidate,
+    season: &str,
+) -> Mapping {
+    let title = candidate
+        .titles()
+        .next()
+        .unwrap_or(request.title.as_str())
+        .to_owned();
+    Mapping {
+        media_id: candidate.id,
+        title,
+        year: candidate.start_date.year,
+        episodes: candidate.episodes.unwrap_or(request.episodes),
+        score: score_candidate(request, candidate),
+        checked_season: season.to_owned(),
+    }
+}
+
+fn search_terms(title: &str) -> Vec<String> {
+    let trimmed = title.trim();
+    let mut terms = Vec::new();
+    if !trimmed.is_empty() {
+        terms.push(trimmed.to_owned());
+    }
+    if let Some(base) = season_base_title(trimmed) {
+        if !base.is_empty() && base != trimmed {
+            terms.push(base);
+        }
+    }
+    terms
+}
+
+fn schedule_stale(schedule: &AiringSchedule, request: &AirtimeRequest) -> bool {
+    request.episodes > 0 && schedule.episode_count > 0 && request.episodes > schedule.episode_count
+}
+
+/// 标题相似度、开播年份、集数三项相加；低于阈值不采用。
+pub fn score_candidate(request: &AirtimeRequest, candidate: &MediaCandidate) -> i32 {
+    let target = normalize_title(&request.title);
+    if target.is_empty() {
+        return 0;
+    }
+    let title_score = candidate
+        .titles()
+        .map(normalize_title)
+        .map(|title| title_similarity(&target, &title))
+        .max()
+        .unwrap_or(0);
+    let year_score = match (request.year, candidate.start_date.year) {
+        (Some(left), Some(right)) if left == right => 20,
+        (Some(_), Some(_)) => -25,
+        _ => 0,
+    };
+    let episodes_score = match candidate.episodes {
+        Some(episodes) if request.episodes > 0 && episodes == request.episodes => 20,
+        Some(episodes) if request.episodes > 0 && (episodes - request.episodes).abs() <= 1 => 10,
+        Some(_) if request.episodes > 0 => -20,
+        _ => 0,
+    };
+    (title_score + year_score + episodes_score).max(0)
+}
+
+fn pick_candidate<'a>(
+    request: &AirtimeRequest,
+    candidates: &'a [MediaCandidate],
+) -> Option<&'a MediaCandidate> {
+    candidates
+        .iter()
+        .map(|candidate| (score_candidate(request, candidate), candidate))
+        .filter(|(score, candidate)| *score >= SCORE_THRESHOLD && candidate.id > 0)
+        .max_by(|(left_score, left), (right_score, right)| {
+            left_score
+                .cmp(right_score)
+                .then_with(|| right.id.cmp(&left.id))
+        })
+        .map(|(_, candidate)| candidate)
+}
+
+fn title_similarity(target: &str, candidate: &str) -> i32 {
+    if candidate.is_empty() {
+        return 0;
+    }
+    if target == candidate {
+        return 60;
+    }
+    let shorter = target.chars().count().min(candidate.chars().count());
+    if shorter >= 4 && (target.contains(candidate) || candidate.contains(target)) {
+        return 45;
+    }
+    let similarity = bigram_similarity(target, candidate);
+    if similarity >= 0.82 {
+        45
+    } else if similarity >= 0.68 {
+        30
+    } else if similarity >= 0.55 {
+        15
+    } else {
+        0
+    }
+}
+
+fn bigram_similarity(left: &str, right: &str) -> f64 {
+    let left = bigrams(left);
+    let right = bigrams(right);
+    if left.is_empty() || right.is_empty() {
+        return 0.0;
+    }
+    let intersection = left.intersection(&right).count();
+    (2.0 * intersection as f64) / (left.len() + right.len()) as f64
+}
+
+fn bigrams(value: &str) -> HashSet<(char, char)> {
+    let chars = value.chars().collect::<Vec<_>>();
+    chars.windows(2).map(|pair| (pair[0], pair[1])).collect()
+}
+
+fn normalize_title(value: &str) -> String {
+    let normalized = value
+        .chars()
+        .map(|ch| match ch {
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32(ch as u32 - 0xFEE0).unwrap_or(ch),
+            '\u{3000}' => ' ',
+            _ => ch,
+        })
+        .filter(|ch| ch.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect::<String>();
+    replace_season_marker(&normalized)
+}
+
+/// 把「第二季」「第2期」「Season 2」「2nd Season」统一成末尾数字，
+/// 让 Bangumi 的续作标题和 AniList 的标题能精确对上。
+fn replace_season_marker(value: &str) -> String {
+    for suffix in ["季", "期"] {
+        if let Some(stem) = value.strip_suffix(suffix) {
+            if let Some((prefix, number)) = split_trailing_season_number(stem) {
+                return format!("{prefix}{number}");
+            }
+        }
+    }
+    if let Some((stem, number)) = split_trailing_ascii_digits(value) {
+        if let Some(prefix) = stem.strip_suffix("season") {
+            return format!("{prefix}{number}");
+        }
+    }
+    for suffix in ["stseason", "ndseason", "rdseason", "thseason"] {
+        if let Some(stem) = value.strip_suffix(suffix) {
+            if let Some((prefix, number)) = split_trailing_ascii_digits(stem) {
+                return format!("{prefix}{number}");
+            }
+        }
+    }
+    value.to_owned()
+}
+
+fn split_trailing_ascii_digits(text: &str) -> Option<(&str, u32)> {
+    let start = text
+        .char_indices()
+        .rev()
+        .take_while(|(_, ch)| ch.is_ascii_digit())
+        .map(|(index, _)| index)
+        .last()?;
+    let number = text[start..].parse::<u32>().ok()?;
+    Some((&text[..start], number))
+}
+
+fn split_trailing_season_number(text: &str) -> Option<(&str, u32)> {
+    let start = text
+        .char_indices()
+        .rev()
+        .take_while(|(_, ch)| ch.is_ascii_digit() || *ch == '第' || is_chinese_numeral(*ch))
+        .map(|(index, _)| index)
+        .last()?;
+    let number = parse_season_number(&text[start..])?;
+    Some((&text[..start], number))
+}
+
+fn is_chinese_numeral(ch: char) -> bool {
+    matches!(
+        ch,
+        '零' | '〇' | '一' | '二' | '两' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十'
+    )
+}
+
+fn parse_season_number(text: &str) -> Option<u32> {
+    let text = text.trim();
+    let text = text.strip_prefix('第').unwrap_or(text);
+    if text.is_empty() {
+        return None;
+    }
+    if let Ok(number) = text.parse::<u32>() {
+        return Some(number);
+    }
+    parse_chinese_number(text)
+}
+
+fn parse_chinese_number(text: &str) -> Option<u32> {
+    let mut total = 0u32;
+    let mut current = 0u32;
+    let mut saw = false;
+    for ch in text.chars() {
+        let digit = match ch {
+            '零' | '〇' => 0,
+            '一' => 1,
+            '二' | '两' => 2,
+            '三' => 3,
+            '四' => 4,
+            '五' => 5,
+            '六' => 6,
+            '七' => 7,
+            '八' => 8,
+            '九' => 9,
+            '十' => {
+                total = total.saturating_add(if current == 0 { 10 } else { current * 10 });
+                current = 0;
+                saw = true;
+                continue;
+            }
+            _ => return None,
+        };
+        current = digit;
+        saw = true;
+    }
+    saw.then_some(total.saturating_add(current))
+}
+
+fn season_base_title(title: &str) -> Option<String> {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    for suffix in ["季", "期"] {
+        if let Some(stem) = trimmed.strip_suffix(suffix) {
+            if let Some(position) = stem.rfind('第') {
+                if parse_season_number(&stem[position + '第'.len_utf8()..]).is_some() {
+                    let base = trim_title_base(&stem[..position]);
+                    if !base.is_empty() && base != trimmed {
+                        return Some(base.to_owned());
+                    }
+                }
+            }
+        }
+    }
+
+    let lower = trimmed.to_lowercase();
+    for marker in ["season", "part"] {
+        if let Some(position) = lower.rfind(marker) {
+            let after = lower[position + marker.len()..].trim();
+            let before = trim_title_base(&trimmed[..position]);
+            if !after.is_empty()
+                && after.chars().all(|ch| ch.is_ascii_digit())
+                && !before.is_empty()
+            {
+                return Some(before.to_owned());
+            }
+            let base = strip_ascii_ordinal_suffix(before);
+            if after.is_empty() && !base.is_empty() && base != trimmed {
+                return Some(base.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn trim_title_base(value: &str) -> &str {
+    value
+        .trim_end_matches([' ', '　', '-', '·', ':', '：'])
+        .trim()
+}
+
+fn strip_ascii_ordinal_suffix(value: &str) -> &str {
+    let lower = value.to_lowercase();
+    for suffix in ["st", "nd", "rd", "th"] {
+        if lower.ends_with(suffix) {
+            let stem = &value[..value.len() - suffix.len()];
+            if stem.chars().last().is_some_and(|ch| ch.is_ascii_digit()) {
+                return trim_title_base(stem);
+            }
+        }
+    }
+    value
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn local_season_key(now: u64) -> String {
+    let seconds = now as libc::time_t;
+    let mut local: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&seconds, &mut local) }.is_null() {
+        return format!("{}-Q1", 1970 + now / (365 * 24 * 60 * 60));
+    }
+    let month = local.tm_mon + 1;
+    format!("{}-Q{}", local.tm_year + 1900, (month - 1) / 3 + 1)
+}
+
+#[cfg(test)]
+impl AniListClient {
+    fn for_test(endpoint: String) -> Self {
+        Self::with_endpoint(endpoint)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    use httpmock::prelude::*;
+
+    use super::*;
+    use crate::bangumi::ext_linker::{BangumiExtLinker, LinkEntry, LinkSource};
+
+    fn candidate(id: i64, title: &str, year: i32, episodes: i32) -> MediaCandidate {
+        MediaCandidate {
+            id,
+            title: MediaTitle {
+                native: Some(title.to_owned()),
+                ..MediaTitle::default()
+            },
+            start_date: FuzzyDate { year: Some(year) },
+            episodes: Some(episodes),
+        }
+    }
+
+    fn request(title: &str, year: i32, episodes: i32) -> AirtimeRequest {
+        AirtimeRequest {
+            subject_id: 1,
+            title: title.to_owned(),
+            year: Some(year),
+            episodes,
+            next_episode: 2,
+        }
+    }
+
+    #[test]
+    fn title_normalization_ignores_width_case_and_punctuation() {
+        assert_eq!(
+            normalize_title("ＦＸ戦士 久留美！"),
+            normalize_title("fx戦士久留美")
+        );
+        assert_eq!(
+            normalize_title("Ｓｏｕｎｄ！Ｅｕｐｈｏｎｉｕｍ"),
+            "soundeuphonium"
+        );
+    }
+
+    #[test]
+    fn title_normalization_unifies_season_markers() {
+        assert_eq!(normalize_title("光阴之外 第二季"), "光阴之外2");
+        assert_eq!(normalize_title("光阴之外 第2季"), "光阴之外2");
+        assert_eq!(normalize_title("光阴之外2"), "光阴之外2");
+        assert_eq!(normalize_title("Foo Season 2"), "foo2");
+        assert_eq!(normalize_title("Foo 2nd Season"), "foo2");
+        assert_eq!(
+            season_base_title("光阴之外 第二季").as_deref(),
+            Some("光阴之外")
+        );
+        assert_eq!(season_base_title("Foo Season 2").as_deref(), Some("Foo"));
+    }
+
+    #[test]
+    fn scoring_uses_title_year_and_episode_count() {
+        let wanted = request("胆大党 第三季", 2025, 12);
+        let good = candidate(1, "胆大党 第三季", 2025, 12);
+        let wrong_year = candidate(2, "胆大党 第三季", 2024, 12);
+        assert!(score_candidate(&wanted, &good) >= SCORE_THRESHOLD);
+        assert!(score_candidate(&wanted, &wrong_year) < SCORE_THRESHOLD);
+    }
+
+    #[test]
+    fn pick_candidate_rejects_unrelated_titles() {
+        let wanted = request("胆大党 第三季", 2025, 12);
+        let candidates = vec![candidate(1, "完全不同的动画", 2025, 12)];
+        assert!(pick_candidate(&wanted, &candidates).is_none());
+    }
+
+    struct MockSource {
+        search_hits: AtomicUsize,
+        media_hits: AtomicUsize,
+        schedule_hits: AtomicUsize,
+        fail_search: Mutex<bool>,
+        nodes: Mutex<Vec<AiringNode>>,
+    }
+
+    impl MockSource {
+        fn new() -> Self {
+            Self {
+                search_hits: AtomicUsize::new(0),
+                media_hits: AtomicUsize::new(0),
+                schedule_hits: AtomicUsize::new(0),
+                fail_search: Mutex::new(false),
+                nodes: Mutex::new(vec![AiringNode {
+                    episode: 2,
+                    airing_at: 1_800_000_000,
+                }]),
+            }
+        }
+    }
+
+    impl AirtimeSource for MockSource {
+        fn search(&self, _title: &str) -> Result<Vec<MediaCandidate>, String> {
+            self.search_hits.fetch_add(1, Ordering::SeqCst);
+            if *self.fail_search.lock().expect("fail flag") {
+                return Err("network down".to_owned());
+            }
+            Ok(vec![candidate(42, "测试番", 2025, 12)])
+        }
+
+        fn media(&self, media_id: i64) -> Result<Option<MediaCandidate>, String> {
+            self.media_hits.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(media_id, 42);
+            Ok(Some(candidate(42, "测试番", 2025, 12)))
+        }
+
+        fn airing_schedule(&self, media_id: i64) -> Result<Vec<AiringNode>, String> {
+            self.schedule_hits.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(media_id, 42);
+            Ok(self.nodes.lock().expect("nodes").clone())
+        }
+    }
+
+    struct StaticLinkSource {
+        hits: AtomicUsize,
+        entries: Vec<LinkEntry>,
+    }
+
+    impl LinkSource for StaticLinkSource {
+        fn fetch(&self) -> Result<Vec<LinkEntry>, String> {
+            self.hits.fetch_add(1, Ordering::SeqCst);
+            Ok(self.entries.clone())
+        }
+    }
+
+    fn resolver(source: Arc<MockSource>) -> (AirtimeResolver, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cache = Cache::at(dir.path());
+        (AirtimeResolver::with_source(cache, source), dir)
+    }
+
+    #[test]
+    fn mapping_and_schedule_are_reused_across_home_refreshes() {
+        let source = Arc::new(MockSource::new());
+        let (resolver, _dir) = resolver(Arc::clone(&source));
+        let wanted = request("测试番", 2025, 12);
+
+        let first = resolver.resolve_many(&[wanted.clone()]);
+        let second = resolver.resolve_many(&[wanted]);
+        assert_eq!(source.search_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(source.schedule_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(first[&1].airing_at(2.0), Some(1_800_000_000));
+        assert_eq!(second[&1].airing_at(2.0), Some(1_800_000_000));
+    }
+
+    #[test]
+    fn direct_bgm_mapping_skips_title_search() {
+        let source = Arc::new(MockSource::new());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let links = Arc::new(StaticLinkSource {
+            hits: AtomicUsize::new(0),
+            entries: vec![LinkEntry {
+                bgm_id: Some(1),
+                anilist_id: Some(42),
+            }],
+        });
+        let linker = BangumiExtLinker::with_source(Cache::at(dir.path()), links.clone());
+        let resolver = AirtimeResolver::with_linker(
+            Cache::at(dir.path()),
+            Arc::clone(&source) as Arc<dyn AirtimeSource>,
+            linker,
+        );
+        let wanted = request("测试番", 2025, 12);
+
+        let first = resolver.resolve_many(&[wanted.clone()]);
+        let second = resolver.resolve_many(&[wanted]);
+        assert_eq!(source.search_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(source.media_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(source.schedule_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(links.hits.load(Ordering::SeqCst), 1);
+        assert_eq!(first[&1].media_id, 42);
+        assert_eq!(second[&1].media_id, 42);
+    }
+
+    struct WrongSeasonSource {
+        media_hits: AtomicUsize,
+        search_hits: AtomicUsize,
+        schedule_media: Mutex<Vec<i64>>,
+    }
+
+    impl AirtimeSource for WrongSeasonSource {
+        fn search(&self, _title: &str) -> Result<Vec<MediaCandidate>, String> {
+            self.search_hits.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![
+                candidate(205905, "光阴之外", 2025, 26),
+                candidate(213356, "光阴之外2", 2026, 52),
+            ])
+        }
+
+        fn media(&self, media_id: i64) -> Result<Option<MediaCandidate>, String> {
+            self.media_hits.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(media_id, 205905);
+            Ok(Some(candidate(205905, "光阴之外", 2025, 26)))
+        }
+
+        fn airing_schedule(&self, media_id: i64) -> Result<Vec<AiringNode>, String> {
+            self.schedule_media
+                .lock()
+                .expect("schedule media")
+                .push(media_id);
+            Ok(vec![AiringNode {
+                episode: 23,
+                airing_at: 1_800_000_000,
+            }])
+        }
+    }
+
+    #[test]
+    fn wrong_direct_season_falls_back_to_title_search() {
+        let source = Arc::new(WrongSeasonSource {
+            media_hits: AtomicUsize::new(0),
+            search_hits: AtomicUsize::new(0),
+            schedule_media: Mutex::new(Vec::new()),
+        });
+        let dir = tempfile::tempdir().expect("tempdir");
+        let links = Arc::new(StaticLinkSource {
+            hits: AtomicUsize::new(0),
+            entries: vec![LinkEntry {
+                bgm_id: Some(1),
+                anilist_id: Some(205905),
+            }],
+        });
+        let linker = BangumiExtLinker::with_source(Cache::at(dir.path()), links);
+        let resolver = AirtimeResolver::with_linker(
+            Cache::at(dir.path()),
+            Arc::clone(&source) as Arc<dyn AirtimeSource>,
+            linker,
+        );
+        let wanted = request("光阴之外 第二季", 2026, 52);
+
+        let first = resolver.resolve_many(&[wanted.clone()]);
+        assert_eq!(first[&1].media_id, 213356);
+        assert_eq!(first[&1].airing_at(23.0), Some(1_800_000_000));
+        assert_eq!(source.media_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(source.search_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            *source.schedule_media.lock().expect("schedule media"),
+            vec![213356]
+        );
+
+        let second = resolver.resolve_many(&[wanted]);
+        assert_eq!(second[&1].media_id, 213356);
+        assert_eq!(source.media_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(source.search_hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn new_episode_refreshes_schedule_without_searching_again() {
+        let source = Arc::new(MockSource::new());
+        let (resolver, _dir) = resolver(Arc::clone(&source));
+        let mut wanted = request("测试番", 2025, 12);
+        resolver.resolve_many(&[wanted.clone()]);
+
+        wanted.next_episode = 3;
+        wanted.episodes = 13;
+        *source.nodes.lock().expect("nodes") = vec![
+            AiringNode {
+                episode: 2,
+                airing_at: 1_800_000_000,
+            },
+            AiringNode {
+                episode: 3,
+                airing_at: 1_800_600_000,
+            },
+        ];
+        let resolved = resolver.resolve_many(&[wanted]);
+        assert_eq!(source.search_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(source.schedule_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(resolved[&1].airing_at(3.0), Some(1_800_600_000));
+    }
+
+    #[test]
+    fn failed_search_backs_off_before_retrying() {
+        let source = Arc::new(MockSource::new());
+        *source.fail_search.lock().expect("fail flag") = true;
+        let (resolver, _dir) = resolver(Arc::clone(&source));
+        let wanted = request("测试番", 2025, 12);
+
+        assert!(resolver.resolve_many(&[wanted.clone()]).is_empty());
+        assert!(resolver.resolve_many(&[wanted]).is_empty());
+        assert_eq!(source.search_hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn anilist_client_parses_capitalized_graphql_payloads() {
+        let server = MockServer::start();
+        let search = server.mock(|when, then| {
+            when.method(POST).path("/").body_includes("Page(");
+            then.status(200).json_body(serde_json::json!({
+                "data": {
+                    "Page": {
+                        "media": [{
+                            "id": 42,
+                            "title": {"romaji": "Test", "native": "テスト", "english": null},
+                            "startDate": {"year": 2025},
+                            "episodes": 12
+                        }]
+                    }
+                }
+            }));
+        });
+        let info_mock = server.mock(|when, then| {
+            when.method(POST).path("/").body_includes("Media(id: $id)");
+            then.status(200).json_body(serde_json::json!({
+                "data": {
+                    "Media": {
+                        "id": 42,
+                        "title": {"romaji": "Test", "native": "テスト", "english": null},
+                        "startDate": {"year": 2025},
+                        "episodes": 12
+                    }
+                }
+            }));
+        });
+        let schedule_page_1 = server.mock(|when, then| {
+            when.method(POST)
+                .path("/")
+                .body_includes("airingSchedule")
+                .body_includes("\"page\":1");
+            then.status(200).json_body(serde_json::json!({
+                "data": {
+                    "Media": {
+                        "id": 42,
+                        "airingSchedule": {
+                            "pageInfo": {"hasNextPage": true},
+                            "nodes": [{"episode": 2, "airingAt": 1800000000}]
+                        }
+                    }
+                }
+            }));
+        });
+        let schedule_page_2 = server.mock(|when, then| {
+            when.method(POST)
+                .path("/")
+                .body_includes("airingSchedule")
+                .body_includes("\"page\":2");
+            then.status(200).json_body(serde_json::json!({
+                "data": {
+                    "Media": {
+                        "id": 42,
+                        "airingSchedule": {
+                            "pageInfo": {"hasNextPage": false},
+                            "nodes": [{"episode": 3, "airingAt": 1800006000}]
+                        }
+                    }
+                }
+            }));
+        });
+        let client = AniListClient::for_test(server.base_url());
+        let media = client.search("テスト").expect("search");
+        assert_eq!(media[0].id, 42);
+        let media_info = client.media(42).expect("media").expect("some");
+        assert_eq!(media_info.title.native.as_deref(), Some("テスト"));
+        let nodes = client.airing_schedule(42).expect("schedule");
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(nodes[0].episode, 2);
+        assert_eq!(nodes[0].airing_at, 1_800_000_000);
+        assert_eq!(nodes[1].episode, 3);
+        search.assert();
+        info_mock.assert();
+        schedule_page_1.assert();
+        schedule_page_2.assert();
+    }
+}

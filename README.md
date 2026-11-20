@@ -44,13 +44,17 @@ crate（M3）、BT 按需串流（M4）、设置页 / PikPak 账号会话（M5-1
 - 音量、静音与倍速会记住上次选择，重启后恢复
 - 内置 Anime4K v4.0.1 超分（A 高画质 / B 均衡 / C 轻量），可在设置或
   播放器控制栏切换，不需要另装 mpv 着色器
-- 首页分五层：最近活动的一条做整行主推卡（继续第 N 集 + 详情），下面按
-  「待看 / 等更新 / 继续 / 本机播放」分段。待看只留未看不超过 2 集、或最近
-  10 天在本机播放过的条目，标出「今天 / 周三更新」和「已看 7 / 12 集」；
-  等更新按下一集日期排成时间线（今天 / 明天 / 周日 11-22）；继续收纳在看里
-  积压、冷掉或被本机隐藏的番剧，卡片带进度条，能直达的给「继续第 N 集」、
-  只有收藏进度的给「选集」，先列 12 条并可跳转追番页看全部；本机播放收纳
-  本地视频、磁力与秒传记录
+- 首页铺满内容区并按窗口宽度重排：宽屏只增加边距、列数与可见条数，不整体
+  缩放控件；顶部是日期和「待看 / 等更新 / 继续」统计，主推卡约 120px，封面
+  左置、右侧「继续第 N 集 + 详情」；待看用自适应网格，常规 4 列、宽屏 5 列，
+  主推 + 最多 5 张卡，封面 56×76，标题一行，meta 显示「7 / 12 集 · 还差
+  1 集」，今天更新用绿色徽章，其余中性，底部 2px 进度条，播放入口是封面角标；
+  等更新是横向日期轴，列宽约 340，同一天的番纵向叠加，今天节点实心强调，
+  行高 56；已播未看的番在待看里保留当前集，时间轴继续排它的再下一集，每行
+  meta 带下一集时刻（日期由节点提供）；继续是 4 列紧凑卡，封面 44×60，meta 带低透明度
+  「选集」，右上可直接跳转看全部，并按宽度显示 8 / 12 / 15 / 20 / 24 条；
+  首页字号阶梯为 26 / 16 / 14 / 12，区块间距 34、卡片间距 16；本机播放仍
+  收纳本地视频、磁力与秒传记录
 - 已完结但最近补过进度、且只差 1–2 集的条目仍留在待看；积压更多的进入继续
 - 卡片网格按窗口宽度自适应列数并拉伸铺满，放大窗口时右侧不留白
 - 设置页集中管理 Bangumi 与 PikPak 账号
@@ -118,6 +122,10 @@ cargo test -p ani-source
 - `ANI_BANGUMI_UA`：覆盖请求 User-Agent
 - `ANI_BANGUMI_DEBUG=1`：把每次 Bangumi 请求的地址、状态码与耗时打印到 stderr，
   用于区分限流、超时和服务端错误
+- `ANI_ANILIST_API`：覆盖 AniList GraphQL 地址（默认 `https://graphql.anilist.co`，
+  测试时指向本地 mock）
+- `ANI_BANGUMI_EXTLINKER_URL`：覆盖 BangumiExtLinker 映射表地址（默认
+  `https://rhilip.github.io/BangumiExtLinker/data/anime_map.json`）
 - `ANI_BANGUMI_DISABLE_AUTH=1`：跳过 keyring 会话恢复，用于 offscreen / 截图检查
 - `ANI_BANGUMI_KEYRING_USER`：覆盖 Bangumi 会话在钥匙串里的用户名（默认
   `bangumi.oauth`），用于本地 mock 接口联调，避免覆盖真实账号会话
@@ -159,6 +167,25 @@ ANI_BANGUMI_CLIENT_ID=... ANI_BANGUMI_CLIENT_SECRET=... ./target/debug/ani-qt
 
 M1 已支持剧集已看、收藏分类、评分与短评回写。写入需要 Bangumi
 令牌具备 `write:collection` 权限，失败时会提示并回滚界面。
+
+### BangumiExtLinker + AniList 放送时刻
+
+Bangumi 的 `episode.airdate` 只有日期，subject infobox 也没有 AniList ID。
+首页优先读取 [BangumiExtLinker](https://github.com/rhilip/BangumiExtLinker)
+的 `anime_map.json`（CC BY 4.0），用 `bgm_id -> anilist_id` 直接映射，但
+直接 ID 也要按原文标题、开始年份和集数校验，指向同一系列的另一季时退回
+AniList `Page(search, type: ANIME)` 搜索。搜索会把「第二季 / Season 2」
+这类后缀归一化，并在完整标题搜不到时退回去掉季数的基础标题；结果仍按
+规范化标题、开始年份和集数打分，低于阈值就不采用。映射表和整季
+`Media.airingSchedule`（每页 50 集，自动翻页）都缓存在 `ANI_CACHE_DIR`（默认
+`~/.cache/ani-qt/bangumi/v1`）下：映射表 24 小时刷新一次，失败后保留旧表并
+退避 6 小时；AniList 只在换季、新增集数或失败退避到期时重新查询。
+`airingAt` 转成本机时区显示；没有可靠时刻的番仍按 Bangumi 日期判断
+（`airdate <= 今天` 算已播），不会因为 AniList 缺数据晚一天。
+
+首页打开、窗口重新获得焦点时会按当前时间重算；一直开着时，按最近的
+`airingAt` 设置一次性定时器，到点后把已播的「等更新」条目挪回待看，再排下
+一个时刻，不做轮询。
 
 ### PikPak 账号
 

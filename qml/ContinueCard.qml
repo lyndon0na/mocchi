@@ -2,19 +2,17 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// 首页待看卡：封面通卡高，标题、状态、进度、操作全部落在同一条文字列上，
-// 底部不再有横跨整卡的独立条。
+// 首页待看卡：封面 56×76，标题一行，meta 只留集数进度，底部 2px 进度条。
+// 播放入口是封面右下角的小角标，不再给每张卡一个实心按钮。
 Rectangle {
     id: card
 
     property var item: ({})
     property var theme
 
-    readonly property bool isUpdate: card.item.kind === "update"
-    readonly property bool isContinue: card.item.kind === "continue"
-    readonly property bool isBangumi: card.isUpdate || card.isContinue
+    readonly property bool isBangumi: card.item.kind === "update"
+        || card.item.kind === "continue"
     readonly property bool hasSubject: (card.item.subject_id || 0) > 0
-    // 系列进度优先；没有总集数时退回单集播放位置。
     readonly property real lineProgress: {
         var series = card.item.series_progress || 0
         if (series > 0)
@@ -26,13 +24,13 @@ Rectangle {
     signal openDetailRequested()
     signal removeRequested()
 
-    implicitWidth: 320
-    implicitHeight: 128
-    radius: theme.radiusSurface
+    implicitHeight: 104
+    radius: theme.radiusCard
     color: theme.surfaceRaised
+    border.width: 1
     border.color: hover.hovered ? theme.accent : theme.hairline
 
-    Accessible.name: displayTitle() + " " + displaySubtitle() + " " + footerText()
+    Accessible.name: displayTitle() + " " + metaText()
     Accessible.role: Accessible.Button
     Accessible.onPressAction: card.playRequested()
 
@@ -42,28 +40,25 @@ Rectangle {
             : (card.item.title || "")
     }
 
-    function displaySubtitle() {
-        if (card.isBangumi)
-            return card.item.status_line || ""
-        if (card.item.episode_label && card.item.episode_label.length > 0)
-            return card.item.episode_label
-        if (card.item.source_kind === "magnet")
-            return "磁力播放"
-        if (card.item.source_kind === "pikpak")
-            return "PikPak 秒传"
-        if (card.item.source_kind === "torrent")
-            return "BT 资源"
-        return "本地视频"
+    function metaText() {
+        var total = card.item.total_episodes || 0
+        if (card.isBangumi && total > 0) {
+            var watched = Math.max(0, Math.round(card.item.ep_status || 0))
+            var remaining = Math.max(0, Math.round(card.item.unwatched || 0))
+            var text = watched + " / " + total + " 集"
+            if (remaining > 0)
+                text += " · 还差 " + remaining + " 集"
+            return text
+        }
+        return card.item.status_line || card.item.footer_line || ""
     }
 
-    function footerText() {
-        return card.item.footer_line || ""
+    function badgeText() {
+        return card.item.badge || ""
     }
 
-    function playLabel() {
-        if (card.item.episode > 0)
-            return "▶ 继续第 " + Math.round(card.item.episode) + " 集"
-        return "▶ 继续播放"
+    function badgeIsToday() {
+        return card.item.badge_today === true
     }
 
     HoverHandler {
@@ -73,26 +68,22 @@ Rectangle {
     MouseArea {
         anchors.fill: parent
         cursorShape: Qt.PointingHandCursor
-        onClicked: {
-            if (card.hasSubject)
-                card.openDetailRequested()
-            else
-                card.playRequested()
-        }
+        onClicked: card.hasSubject
+            ? card.openDetailRequested() : card.playRequested()
     }
 
     RowLayout {
         anchors.fill: parent
-        anchors.margins: theme.gapMd
-        spacing: theme.gapMd
+        anchors.margins: 12
+        spacing: 12
 
         Item {
-            Layout.preferredWidth: 70
-            Layout.fillHeight: true
+            Layout.preferredWidth: 56
+            Layout.preferredHeight: 76
 
             Rectangle {
                 anchors.fill: parent
-                radius: card.theme.radiusControl
+                radius: card.theme.radiusSurface
                 color: card.theme.base
                 visible: cover.status !== Image.Ready
 
@@ -100,138 +91,110 @@ Rectangle {
                     anchors.centerIn: parent
                     text: card.displayTitle().charAt(0) || "?"
                     color: card.theme.textMuted
-                    font.pixelSize: card.theme.fontHeading
+                    font.pixelSize: card.theme.fontSection
                 }
             }
 
             RoundedImage {
                 id: cover
                 anchors.fill: parent
-                radius: card.theme.radiusControl
+                radius: card.theme.radiusSurface
                 fillMode: Image.PreserveAspectCrop
                 asynchronous: true
                 cache: true
                 source: card.item.cover || ""
+            }
+
+            Rectangle {
+                id: playBadge
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.margins: 4
+                width: 18
+                height: 18
+                radius: 9
+                color: playMouse.containsMouse || hover.hovered
+                    ? card.theme.accent : card.theme.coverOverlay
+
+                Text {
+                    anchors.centerIn: parent
+                    text: "▶"
+                    color: card.theme.accentForeground
+                    font.pixelSize: 6
+                    horizontalAlignment: Text.AlignHCenter
+                }
+
+                MouseArea {
+                    id: playMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: card.playRequested()
+                }
             }
         }
 
         ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 2
+            spacing: 5
 
-            RowLayout {
+            Text {
                 Layout.fillWidth: true
-                spacing: theme.gapSm
-
-                Label {
-                    Layout.fillWidth: true
-                    text: card.displayTitle()
-                    color: card.theme.textPrimary
-                    font.pixelSize: card.theme.fontTitle
-                    elide: Text.ElideRight
-                }
-
-                Rectangle {
-                    readonly property string label: card.item.badge || ""
-                    // 悬浮 ✕ 落在同一角落，hover 时让出位置。
-                    visible: label.length > 0 && !hover.hovered
-                    implicitWidth: badgeLabel.implicitWidth + card.theme.gapSm
-                    implicitHeight: 16
-                    radius: 8
-                    color: card.theme.selected
-
-                    Text {
-                        id: badgeLabel
-                        anchors.centerIn: parent
-                        text: parent.label
-                        color: card.theme.accent
-                        font.pixelSize: card.theme.fontCaption
-                    }
-                }
+                text: card.displayTitle()
+                color: card.theme.textPrimary
+                font.pixelSize: card.theme.fontHomeBody
+                font.bold: true
+                elide: Text.ElideRight
+                maximumLineCount: 1
             }
 
-            Label {
+            Text {
                 Layout.fillWidth: true
-                visible: text.length > 0
-                text: card.displaySubtitle()
-                color: card.isBangumi ? card.theme.accent : card.theme.textMuted
-                font.pixelSize: card.theme.fontBody
+                text: card.metaText()
+                color: card.theme.textMuted
+                font.pixelSize: card.theme.fontHomeMeta
                 elide: Text.ElideRight
             }
 
             Item { Layout.fillHeight: true }
 
-            // 底部一行：进度做成药丸，播放位置直接写在条上；右边是继续按钮。
             RowLayout {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 28
-                spacing: theme.gapSm
+                spacing: 8
 
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 18
-                    Layout.alignment: Qt.AlignVCenter
+                    Layout.preferredHeight: 2
+                    radius: 1
+                    color: card.theme.chipSurface
                     visible: card.lineProgress > 0
-                    radius: height / 2
-                    color: card.theme.hover
 
-                    // 内缩 2px：药丸两端是圆的，贴着矩形左边缘画填充会在
-                    // 圆角外露出一条竖线；起步时给一个最小宽度当圆点。
                     Rectangle {
-                        x: 2
-                        y: 2
-                        height: parent.height - 4
-                        width: card.lineProgress > 0
-                            ? Math.min(parent.width - 4,
-                                       Math.max(8, (parent.width - 4) * card.lineProgress))
-                            : 0
-                        radius: height / 2
+                        width: Math.max(0, parent.width * card.lineProgress)
+                        height: parent.height
+                        radius: parent.radius
                         color: Qt.rgba(card.theme.accent.r, card.theme.accent.g,
                                        card.theme.accent.b, 0.72)
                     }
-
-                    Text {
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.leftMargin: card.theme.gapSm
-                        anchors.rightMargin: card.theme.gapSm
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: card.item.bar_text || ""
-                        color: card.theme.textPrimary
-                        font.pixelSize: card.theme.fontCaption
-                        elide: Text.ElideRight
-                    }
                 }
 
-                Button {
-                    id: playButton
-                    Layout.preferredHeight: 28
-                    Layout.maximumWidth: 160
-                    leftPadding: 10
-                    rightPadding: 10
-                    topPadding: 0
-                    bottomPadding: 0
-                    text: card.playLabel()
-                    focusPolicy: Qt.NoFocus
-                    hoverEnabled: true
-                    Accessible.name: text
-                    onClicked: card.playRequested()
+                Rectangle {
+                    readonly property string label: card.badgeText()
+                    visible: label.length > 0
+                    implicitWidth: badgeLabel.implicitWidth + 12
+                    implicitHeight: 18
+                    radius: 9
+                    color: card.badgeIsToday()
+                        ? card.theme.successSurface : card.theme.chipSurface
 
-                    contentItem: Text {
-                        text: playButton.text
-                        color: card.theme.accentForeground
-                        font.pixelSize: card.theme.fontBody
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                        elide: Text.ElideRight
-                    }
-
-                    background: Rectangle {
-                        radius: height / 2
-                        color: playButton.hovered || playButton.down
-                            ? Qt.lighter(card.theme.accent, 1.08)
-                            : card.theme.accent
+                    Text {
+                        id: badgeLabel
+                        anchors.centerIn: parent
+                        text: parent.label
+                        color: card.badgeIsToday()
+                            ? card.theme.success : card.theme.chipText
+                        font.pixelSize: 11
                     }
                 }
             }
@@ -241,12 +204,11 @@ Rectangle {
     HomeRemoveButton {
         anchors.top: parent.top
         anchors.right: parent.right
-        anchors.margins: theme.gapXs
+        anchors.margins: 6
         z: 2
         theme: card.theme
         visible: hover.hovered
             && (card.hasSubject || (card.item.key && card.item.key.length > 0))
         onClicked: card.removeRequested()
     }
-
 }

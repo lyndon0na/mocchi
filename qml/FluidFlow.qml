@@ -20,8 +20,16 @@ Flow {
     id: flow
 
     property real minItemWidth: 210
+    /// 可选的列数上限：首页用来避免超宽窗口把单张卡拉得过长。
+    property int maxColumns: 0
 
-    readonly property int columns: Math.max(1, Math.floor(width / Math.max(1, minItemWidth)))
+    readonly property int columns: {
+        // 列间距也占宽度；只按 width / minItemWidth 算会在阈值附近多塞一列，
+        // 单卡反而被压到最小宽度以下。
+        var fit = Math.max(1, Math.floor(
+            (width + spacing) / Math.max(1, minItemWidth + spacing)))
+        return flow.maxColumns > 0 ? Math.min(fit, flow.maxColumns) : fit
+    }
     // Flow 换行时会把小数宽度累加，刚好铺满的最后一列可能因浮点误差被
     // 误判为放不下而整列换行；留 0.01px 余量避免右侧空出一整列。
     readonly property real itemWidth: columns > 0
