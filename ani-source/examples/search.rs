@@ -16,6 +16,7 @@ fn main() {
         .search(&SourceQuery {
             bgm_id,
             episode,
+            alternate_episode: None,
             titles,
         })
         .expect("搜索失败");

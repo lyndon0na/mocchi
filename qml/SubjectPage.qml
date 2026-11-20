@@ -337,6 +337,21 @@ Item {
         return item.ep > 0 ? Math.round(item.ep) : Math.round(item.sort || 0)
     }
 
+    // 资源里的集号可能按本季从 1 重新开始，也可能沿用全系列连续集号。
+    // sort 是本季序号，用于同时搜索两套编号。
+    function sourceEpisode(item) {
+        return item && item.sort > 0 ? Math.round(item.sort) : episodeNumber(item)
+    }
+
+    function sourceEpisodeFor(number) {
+        for (var i = 0; i < episodes.length; ++i) {
+            var item = episodes[i]
+            if (item.ep_type === 0 && Math.abs(episodeNumber(item) - number) < 0.01)
+                return sourceEpisode(item)
+        }
+        return number
+    }
+
     function isUnaired(item) {
         return !!item.airdate
             && item.airdate > Qt.formatDate(new Date(), "yyyy-MM-dd")
@@ -378,10 +393,12 @@ Item {
         if (!item)
             return
         var number = episodeNumber(item)
+        var sourceNumber = sourceEpisode(item)
         episodeDialog.subjectId = subjectId
         episodeDialog.subjectTitle = subject ? subject.title : ""
         episodeDialog.subjectCover = subject ? subject.cover : ""
         episodeDialog.episodeNumber = number
+        episodeDialog.sourceEpisode = sourceNumber
         episodeDialog.episodeType = item.ep_type
         episodeDialog.episodeId = item.id
         episodeDialog.episodeLabel = episodeLabel(item)
@@ -391,11 +408,11 @@ Item {
             episodeDialog.open()
             return
         }
-        startAutoPlay(number, episodeDialog.episodeLabel, episodeDialog.titles,
+        startAutoPlay(number, sourceNumber, episodeDialog.episodeLabel, episodeDialog.titles,
                       item.id, null, item.ep_type)
     }
 
-    function startAutoPlay(number, label, titles, episodeId, meta, episodeType) {
+    function startAutoPlay(number, sourceNumber, label, titles, episodeId, meta, episodeType) {
         var metaTitle = meta && meta.subjectTitle ? meta.subjectTitle : ""
         var title = metaTitle.length > 0
             ? metaTitle
@@ -407,6 +424,7 @@ Item {
         episodeRequest = {
             subjectId: subjectId,
             episode: number,
+            sourceEpisode: sourceNumber,
             episodeType: episodeType === undefined ? 0 : episodeType,
             episodeId: episodeId === undefined ? 0 : episodeId,
             subjectTitle: title,
@@ -440,7 +458,7 @@ Item {
         episodeSearchFailed = false
         episodeSearchMessage = "正在搜索本集资源…"
         source.search(episodeRequest.subjectId, episodeRequest.episode,
-                      JSON.stringify(episodeRequest.titles))
+                      episodeRequest.sourceEpisode, JSON.stringify(episodeRequest.titles))
     }
 
     // 历史资源打不开（缓存被删、文件不在了、取链或 BT 报错）时，退回普通搜源。
@@ -477,7 +495,8 @@ Item {
         var label = item.episode_label && item.episode_label.length > 0
             ? item.episode_label
             : "第 " + Math.round(item.episode) + " 集"
-        startAutoPlay(Math.round(item.episode), label, titles, item.episode_id || 0, {
+        startAutoPlay(Math.round(item.episode), sourceEpisodeFor(Math.round(item.episode)),
+                      label, titles, item.episode_id || 0, {
             subjectTitle: item.title,
             cover: item.cover
         }, 0)
@@ -513,7 +532,8 @@ Item {
         episodeSearchFailed = false
         episodeSearchMessage = ""
         backend.playBest(source.releasesJson, request.playTitle, request.subjectId,
-                         request.episode, 0, request.subjectTitle,
+                         request.episode, request.sourceEpisode || request.episode, 0,
+                         request.subjectTitle,
                          request.episodeLabel, request.cover, request.episodeId)
     }
 
@@ -526,7 +546,8 @@ Item {
         episodeSearchBusy = true
         episodeSearchFailed = false
         episodeSearchMessage = "正在搜索本集资源…"
-        source.search(request.subjectId, request.episode, JSON.stringify(request.titles))
+        source.search(request.subjectId, request.episode, request.sourceEpisode,
+                      JSON.stringify(request.titles))
     }
 
     // 面板里点「切换资源」时只补拉候选，不自动开播，也不打断当前播放。
@@ -547,6 +568,9 @@ Item {
         return {
             subjectId: backend.contextSubjectId,
             episode: backend.contextEpisode,
+            sourceEpisode: backend.contextSourceEpisode > 0
+                ? backend.contextSourceEpisode
+                : sourceEpisodeFor(Math.round(backend.contextEpisode)),
             episodeType: backend.contextEpisodeType || 0,
             episodeId: backend.contextEpisodeId || 0,
             subjectTitle: baseTitle,
@@ -568,7 +592,7 @@ Item {
         episodeSearchBusy = true
         episodeSearchFailed = false
         episodeSearchMessage = "正在搜索本集资源…"
-        source.search(request.subjectId, request.episode,
+        source.search(request.subjectId, request.episode, request.sourceEpisode,
                       JSON.stringify(request.titles))
     }
 
@@ -630,6 +654,7 @@ Item {
         episodeDialog.subjectTitle = episodeRequest.subjectTitle
         episodeDialog.subjectCover = episodeRequest.cover
         episodeDialog.episodeNumber = episodeRequest.episode
+        episodeDialog.sourceEpisode = episodeRequest.sourceEpisode
         episodeDialog.episodeType = 0
         episodeDialog.episodeId = episodeRequest.episodeId || 0
         episodeDialog.episodeLabel = episodeRequest.episodeLabel
@@ -709,7 +734,7 @@ Item {
     function playNextEpisode(item) {
         if (!item)
             return
-        startAutoPlay(episodeNumber(item), episodeLabel(item), subjectTitles(),
+        startAutoPlay(episodeNumber(item), sourceEpisode(item), episodeLabel(item), subjectTitles(),
                       item.id, null, item.ep_type)
     }
 
@@ -1703,6 +1728,7 @@ Item {
             page.playContext = {
                 subjectId: episodeDialog.subjectId,
                 episode: episodeDialog.episodeNumber,
+                sourceEpisode: episodeDialog.sourceEpisode,
                 episodeType: episodeDialog.episodeType,
                 episodeId: episodeDialog.episodeId,
                 subjectTitle: episodeDialog.subjectTitle,

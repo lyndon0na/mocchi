@@ -88,6 +88,7 @@ fn prefers_exact_episode() {
         .search(&SourceQuery {
             bgm_id: 400602,
             episode: Some(3),
+            alternate_episode: None,
             titles: vec![],
         })
         .expect("搜索应成功");
@@ -124,6 +125,7 @@ fn falls_back_to_batch_covering_episode() {
         .search(&SourceQuery {
             bgm_id: 400602,
             episode: Some(3),
+            alternate_episode: None,
             titles: vec![],
         })
         .expect("搜索应成功");
@@ -168,12 +170,67 @@ fn falls_back_to_title_search() {
         .search(&SourceQuery {
             bgm_id: 400602,
             episode: Some(3),
+            alternate_episode: None,
             titles: vec!["葬送的芙莉莲".to_owned()],
         })
         .expect("搜索应成功");
     title.assert();
     assert_eq!(outcome.releases.len(), 1);
     assert!(outcome.note.unwrap().contains("标题"));
+}
+
+#[test]
+fn queries_both_episode_numberings_when_they_differ() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/rss/anime.xml")
+            .query_param("bgmId", "568244")
+            .query_param("episode", "55");
+        then.status(200).body(feed(&[item(
+            "1111111111111111111111111111111111111111",
+            "55",
+            "55",
+            "INTERNAL",
+            "1080p",
+        )]));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/rss/anime.xml")
+            .query_param("bgmId", "568244")
+            .query_param("episode", "3");
+        then.status(200).body(feed(&[item(
+            "2222222222222222222222222222222222222222",
+            "3",
+            "3",
+            "INTERNAL",
+            "1080p",
+        )]));
+    });
+
+    let outcome = provider(&server)
+        .search(&SourceQuery {
+            bgm_id: 568244,
+            episode: Some(55),
+            alternate_episode: Some(3),
+            titles: vec![],
+        })
+        .expect("搜索应成功");
+
+    assert_eq!(outcome.releases.len(), 2);
+    let local = outcome
+        .releases
+        .iter()
+        .find(|release| release.episode == Some(3))
+        .expect("本季集号");
+    assert_eq!(local.source_episode, Some(3));
+    let continuous = outcome
+        .releases
+        .iter()
+        .find(|release| release.episode == Some(55))
+        .expect("连续集号");
+    assert_eq!(continuous.source_episode, Some(55));
 }
 
 #[test]
@@ -188,6 +245,7 @@ fn reports_rate_limit() {
         .search(&SourceQuery {
             bgm_id: 400602,
             episode: Some(3),
+            alternate_episode: None,
             titles: vec![],
         })
         .unwrap_err();

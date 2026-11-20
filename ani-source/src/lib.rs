@@ -27,8 +27,51 @@ pub use site::{RssSite, Site, SiteConfig};
 pub struct SourceQuery {
     /// Bangumi 的 subject id；0 表示未知，跳过按番剧查询。
     pub bgm_id: i32,
-    /// 目标集数；`None` 表示整季。
+    /// Bangumi 侧的目标集数；`None` 表示整季。续作可能是跨季连续的集号。
     pub episode: Option<u32>,
+    /// 资源侧按本季重新编号的集数，例如第三季第 1 集对应 `1`。
+    ///
+    /// 与 `episode` 相同时会被忽略；搜索会同时接受两套编号。
+    pub alternate_episode: Option<u32>,
     /// 备用标题（中文名、原名、别名），只在按 `bgm_id` 查不到时使用。
     pub titles: Vec<String>,
+}
+
+impl SourceQuery {
+    /// 搜索时接受的所有集号，Bangumi 连续集号在前。
+    pub fn episodes(&self) -> Vec<u32> {
+        let mut episodes = Vec::with_capacity(2);
+        if let Some(episode) = self.episode {
+            episodes.push(episode);
+        }
+        if let Some(episode) = self.alternate_episode {
+            if !episodes.contains(&episode) {
+                episodes.push(episode);
+            }
+        }
+        episodes
+    }
+
+    /// 这个候选在播放时应该用哪个集号去种子 / 磁力里选文件。
+    ///
+    /// 单集直接取命中的编号；合集同时覆盖两套编号时优先 Bangumi 连续集号，
+    /// 因为这种通常是跨季连续编号的整包。只覆盖本季编号的合集则用本季编号。
+    pub fn source_episode(&self, release: &Release) -> Option<u32> {
+        let episode = self.episode?;
+        if release.episode == Some(episode) && !release.is_batch() {
+            return Some(episode);
+        }
+        if let Some(alternate) = self.alternate_episode {
+            if release.episode == Some(alternate) && !release.is_batch() {
+                return Some(alternate);
+            }
+        }
+
+        let (start, end) = release.episode_range()?;
+        if start <= episode && episode <= end {
+            return Some(episode);
+        }
+        self.alternate_episode
+            .filter(|alternate| start <= *alternate && *alternate <= end)
+    }
 }

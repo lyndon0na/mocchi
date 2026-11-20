@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use crate::feed::{self, RawItem};
 use crate::http;
-use crate::rank::{episode_covers, rank};
+use crate::rank::{episode_covers_any, rank_for_episodes};
 use crate::rss::Release;
 use crate::title;
 use crate::{Provider, SearchOutcome, SourceError, SourceQuery};
@@ -146,6 +146,7 @@ impl Provider for RssSite {
 
         // 标题里明确写了季数时，用它过滤其它季的候选；没有写季数时不猜。
         let season = titles.iter().find_map(|title| title::parse_season(title));
+        let episodes = query.episodes();
         let mut first_error = None;
         let mut any_success = false;
         let mut season_filtered = false;
@@ -164,38 +165,39 @@ impl Provider for RssSite {
             };
             let releases = match season {
                 Some(season) => {
-                    let (releases, skipped) = filter_season(releases, season, query.episode);
+                    let (releases, skipped) = filter_season(releases, season, &episodes);
                     season_filtered |= skipped;
                     releases
                 }
                 None => releases,
             };
 
-            let Some(episode) = query.episode else {
+            if episodes.is_empty() {
                 if !releases.is_empty() {
-                    return Ok(finish(releases, None, None));
+                    return Ok(finish(releases, &[], query, None));
                 }
                 continue;
-            };
+            }
 
             let exact: Vec<Release> = releases
                 .iter()
-                .filter(|release| is_exact(release, episode))
+                .filter(|release| episodes.iter().any(|episode| is_exact(release, *episode)))
                 .cloned()
                 .collect();
             if !exact.is_empty() {
-                return Ok(finish(exact, Some(episode), None));
+                return Ok(finish(exact, &episodes, query, None));
             }
 
             let covering: Vec<Release> = releases
                 .iter()
-                .filter(|release| episode_covers(&release.episode_key, episode))
+                .filter(|release| episode_covers_any(&release.episode_key, &episodes))
                 .cloned()
                 .collect();
             if !covering.is_empty() {
                 return Ok(finish(
                     covering,
-                    Some(episode),
+                    &episodes,
+                    query,
                     Some("没有单集发布，显示包含本集的合集".to_owned()),
                 ));
             }
@@ -221,11 +223,7 @@ fn is_exact(release: &Release, episode: u32) -> bool {
     release.episode == Some(episode) && !release.is_batch()
 }
 
-fn filter_season(
-    releases: Vec<Release>,
-    season: u32,
-    episode: Option<u32>,
-) -> (Vec<Release>, bool) {
+fn filter_season(releases: Vec<Release>, season: u32, episodes: &[u32]) -> (Vec<Release>, bool) {
     let mut skipped = false;
     let releases = releases
         .into_iter()
@@ -234,9 +232,10 @@ fn filter_season(
                 return true;
             }
             // 只有本来可能被选中的候选才值得提示，避免把无关集数也算进来。
-            if episode.is_none_or(|episode| {
-                is_exact(release, episode) || episode_covers(&release.episode_key, episode)
-            }) {
+            if episodes.is_empty()
+                || episodes.iter().any(|episode| is_exact(release, *episode))
+                || episode_covers_any(&release.episode_key, episodes)
+            {
                 skipped = true;
             }
             false
@@ -255,8 +254,16 @@ fn ordered_titles<'a>(site: Site, titles: Vec<&'a str>) -> Vec<&'a str> {
     titles
 }
 
-fn finish(mut releases: Vec<Release>, episode: Option<u32>, note: Option<String>) -> SearchOutcome {
-    rank(&mut releases, episode);
+fn finish(
+    mut releases: Vec<Release>,
+    episodes: &[u32],
+    query: &SourceQuery,
+    note: Option<String>,
+) -> SearchOutcome {
+    for release in &mut releases {
+        release.source_episode = query.source_episode(release);
+    }
+    rank_for_episodes(&mut releases, episodes);
     SearchOutcome { releases, note }
 }
 
@@ -329,6 +336,7 @@ fn release_from_item(site: Site, item: RawItem) -> Option<Release> {
         anime_title: String::new(),
         episode,
         episode_key,
+        source_episode: None,
         group: title::group(&item.title),
         group_slug: String::new(),
         resolution: title::resolution(&item.title),

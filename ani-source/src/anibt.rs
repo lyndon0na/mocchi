@@ -6,7 +6,7 @@ use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use crate::bencode;
 use crate::error::SourceError;
 use crate::http;
-use crate::rank::{episode_covers, rank};
+use crate::rank::{episode_covers_any, rank_for_episodes};
 use crate::rss::{parse_feed, Release};
 use crate::SourceQuery;
 
@@ -107,25 +107,31 @@ impl AniBt {
 
 impl Provider for AniBt {
     fn search(&self, query: &SourceQuery) -> Result<SearchOutcome, SourceError> {
+        let episodes = query.episodes();
         if query.bgm_id > 0 {
-            if let Some(episode) = query.episode {
-                let exact = self.fetch_anime(query.bgm_id, Some(episode))?;
+            if !episodes.is_empty() {
+                let mut exact = Vec::new();
+                for episode in &episodes {
+                    exact.extend(self.fetch_anime(query.bgm_id, Some(*episode))?);
+                }
+                dedupe(&mut exact);
                 if !exact.is_empty() {
-                    return Ok(finish(exact, query.episode, None));
+                    return Ok(finish(exact, &episodes, query, None));
                 }
                 let all = self.fetch_anime(query.bgm_id, None)?;
-                let covering = filter_episode(&all, episode);
+                let covering = filter_episodes(&all, &episodes);
                 if !covering.is_empty() {
                     return Ok(finish(
                         covering,
-                        query.episode,
+                        &episodes,
+                        query,
                         Some("没有单集发布，显示包含本集的合集".to_owned()),
                     ));
                 }
             } else {
                 let all = self.fetch_anime(query.bgm_id, None)?;
                 if !all.is_empty() {
-                    return Ok(finish(all, query.episode, None));
+                    return Ok(finish(all, &[], query, None));
                 }
             }
         }
@@ -135,21 +141,23 @@ impl Provider for AniBt {
             .iter()
             .find_map(|title| crate::title::parse_season(title));
         for title in query.titles.iter().filter(|title| !title.trim().is_empty()) {
-            let mut found = retain_season(
-                self.fetch_magnets(title, query.episode)?,
-                season,
-                query.bgm_id,
-            );
-            if found.is_empty() {
-                if let Some(episode) = query.episode {
-                    let all = self.fetch_magnets(title, None)?;
-                    found = retain_season(filter_episode(&all, episode), season, query.bgm_id);
-                }
+            let mut found = Vec::new();
+            for episode in &episodes {
+                found.extend(self.fetch_magnets(title, Some(*episode))?);
             }
+            dedupe(&mut found);
+            if found.is_empty() && !episodes.is_empty() {
+                let all = self.fetch_magnets(title, None)?;
+                found = filter_episodes(&all, &episodes);
+            } else if episodes.is_empty() {
+                found = self.fetch_magnets(title, None)?;
+            }
+            let found = retain_season(found, season, query.bgm_id);
             if !found.is_empty() {
                 return Ok(finish(
                     found,
-                    query.episode,
+                    &episodes,
+                    query,
                     Some("按番剧标题搜索".to_owned()),
                 ));
             }
@@ -201,14 +209,24 @@ impl Provider for AniBt {
     }
 }
 
-fn filter_episode(releases: &[Release], episode: u32) -> Vec<Release> {
+fn filter_episodes(releases: &[Release], episodes: &[u32]) -> Vec<Release> {
     releases
         .iter()
-        .filter(|release| {
-            release.episode == Some(episode) || episode_covers(&release.episode_key, episode)
-        })
+        .filter(|release| episode_covers_any(&release.episode_key, episodes))
         .cloned()
         .collect()
+}
+
+fn dedupe(releases: &mut Vec<Release>) {
+    let mut seen = std::collections::HashSet::new();
+    releases.retain(|release| {
+        let key = if release.infohash.is_empty() {
+            release.release_id.clone()
+        } else {
+            release.infohash.clone()
+        };
+        key.is_empty() || seen.insert(key)
+    });
 }
 
 fn retain_season(releases: Vec<Release>, season: Option<u32>, bgm_id: i32) -> Vec<Release> {
@@ -224,7 +242,15 @@ fn retain_season(releases: Vec<Release>, season: Option<u32>, bgm_id: i32) -> Ve
         .collect()
 }
 
-fn finish(mut releases: Vec<Release>, episode: Option<u32>, note: Option<String>) -> SearchOutcome {
-    rank(&mut releases, episode);
+fn finish(
+    mut releases: Vec<Release>,
+    episodes: &[u32],
+    query: &SourceQuery,
+    note: Option<String>,
+) -> SearchOutcome {
+    for release in &mut releases {
+        release.source_episode = query.source_episode(release);
+    }
+    rank_for_episodes(&mut releases, episodes);
     SearchOutcome { releases, note }
 }

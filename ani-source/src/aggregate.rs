@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use crate::anibt::AniBt;
-use crate::rank::rank;
+use crate::rank::rank_for_episodes;
 use crate::rss::Release;
 use crate::site::RssSite;
 use crate::{Provider, SearchOutcome, SourceError, SourceQuery};
@@ -79,18 +79,23 @@ impl Provider for Sources {
                 .unwrap_or_else(|| SourceError::Network("所有资源站点都不可用".to_owned())));
         }
 
+        let episodes = query.episodes();
         let mut releases = merge_releases(releases);
-        rank(&mut releases, query.episode);
+        for release in &mut releases {
+            release.source_episode = query.source_episode(release);
+        }
+        rank_for_episodes(&mut releases, &episodes);
         releases.truncate(MERGED_LIMIT);
 
         if !releases.is_empty() {
             notes.retain(|note| !note.contains("没有找到本集资源"));
         }
 
-        let has_exact = query.episode.is_some_and(|episode| {
-            releases
-                .iter()
-                .any(|release| release.episode == Some(episode) && !release.is_batch())
+        let has_exact = releases.iter().any(|release| {
+            !release.is_batch()
+                && release
+                    .episode
+                    .is_some_and(|episode| episodes.contains(&episode))
         });
         if has_exact {
             notes.retain(|note| !note.contains("没有单集发布"));
@@ -197,6 +202,9 @@ fn merge_missing(into: &mut Release, from: Release) {
     if into.episode_key.is_empty() {
         into.episode_key = from.episode_key;
     }
+    if into.source_episode.is_none() {
+        into.source_episode = from.source_episode;
+    }
     if into.group.is_empty() {
         into.group = from.group;
     }
@@ -269,6 +277,7 @@ mod tests {
         SourceQuery {
             bgm_id: 0,
             episode: Some(3),
+            alternate_episode: None,
             titles: vec![],
         }
     }
@@ -330,6 +339,26 @@ mod tests {
 
         assert_eq!(outcome.releases.len(), 1);
         assert!(outcome.note.expect("note").contains("B 搜索失败"));
+    }
+
+    #[test]
+    fn recomputes_source_episode_after_merge() {
+        let outcome = sources(vec![(
+            "A",
+            Box::new(Fake(Ok(SearchOutcome {
+                releases: vec![release("0123456789abcdef0123456789abcdef01234567", "Show")],
+                note: None,
+            }))),
+        )])
+        .search(&SourceQuery {
+            bgm_id: 0,
+            episode: Some(55),
+            alternate_episode: Some(3),
+            titles: vec![],
+        })
+        .expect("search");
+
+        assert_eq!(outcome.releases[0].source_episode, Some(3));
     }
 
     #[test]

@@ -23,6 +23,12 @@ pub struct Release {
     pub episode: Option<u32>,
     /// 如 `3`、`3-4`、`1-28+SPx11`。
     pub episode_key: String,
+    /// 播放时用来在种子 / 磁力里选文件的集号。
+    ///
+    /// 续作可能同时接受 Bangumi 连续集号和本季集号，这里记录候选实际命中的
+    /// 那一套；搜索层之外的播放代码不必再猜。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_episode: Option<u32>,
     pub group: String,
     pub group_slug: String,
     pub resolution: String,
@@ -114,6 +120,7 @@ pub fn parse_feed(xml: &str) -> Result<Vec<Release>, SourceError> {
             anime_title: child_text(&item, "animeTitle").unwrap_or_default(),
             episode: child_text(&item, "episode").and_then(|value| value.parse().ok()),
             episode_key: child_text(&item, "episodeKey").unwrap_or_default(),
+            source_episode: None,
             group: child_text(&item, "groupName").unwrap_or_default(),
             group_slug: child_text(&item, "groupSlug").unwrap_or_default(),
             resolution: child_text(&item, "resolution").unwrap_or_default(),

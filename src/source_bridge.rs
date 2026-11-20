@@ -36,13 +36,20 @@ pub mod qobject {
         #[qproperty(bool, busy, READ, NOTIFY = changed)]
         #[qproperty(i32, subject_id, cxx_name = "subjectId", READ, NOTIFY = changed)]
         #[qproperty(i32, episode, READ, NOTIFY = changed)]
+        #[qproperty(i32, source_episode, cxx_name = "sourceEpisode", READ, NOTIFY = changed)]
         type Source = super::SourceRust;
 
         #[qsignal]
         fn changed(self: Pin<&mut Self>);
 
         #[qinvokable]
-        fn search(self: Pin<&mut Self>, subject_id: i32, episode: i32, titles_json: QString);
+        fn search(
+            self: Pin<&mut Self>,
+            subject_id: i32,
+            episode: i32,
+            source_episode: i32,
+            titles_json: QString,
+        );
 
         #[qinvokable]
         fn clear(self: Pin<&mut Self>);
@@ -63,6 +70,7 @@ pub struct SourceRust {
     busy: bool,
     subject_id: i32,
     episode: i32,
+    source_episode: i32,
     events: Arc<Mutex<Vec<Event>>>,
     sender: Sender<Command>,
     generation: u64,
@@ -72,6 +80,7 @@ enum Command {
     Search {
         subject_id: i32,
         episode: i32,
+        source_episode: i32,
         titles: Vec<String>,
         generation: u64,
     },
@@ -99,6 +108,7 @@ impl Default for SourceRust {
             busy: false,
             subject_id: 0,
             episode: 0,
+            source_episode: 0,
             events,
             sender,
             generation: 0,
@@ -111,7 +121,13 @@ impl qobject::Source {
         self.as_mut().changed();
     }
 
-    pub fn search(mut self: Pin<&mut Self>, subject_id: i32, episode: i32, titles_json: QString) {
+    pub fn search(
+        mut self: Pin<&mut Self>,
+        subject_id: i32,
+        episode: i32,
+        source_episode: i32,
+        titles_json: QString,
+    ) {
         let titles = serde_json::from_str::<Vec<String>>(&titles_json.to_string())
             .unwrap_or_default()
             .into_iter()
@@ -124,6 +140,7 @@ impl qobject::Source {
             rust.generation = rust.generation.wrapping_add(1);
             rust.subject_id = subject_id;
             rust.episode = episode;
+            rust.source_episode = source_episode;
             rust.busy = true;
             rust.error = QString::default();
             rust.note = QString::default();
@@ -132,6 +149,7 @@ impl qobject::Source {
             let command = Command::Search {
                 subject_id,
                 episode,
+                source_episode,
                 titles,
                 generation: rust.generation,
             };
@@ -220,7 +238,7 @@ fn spawn(events: Arc<Mutex<Vec<Event>>>) -> Sender<Command> {
         .name("ani-qt-source".to_owned())
         .spawn(move || {
             let provider = Sources::from_env();
-            let mut cache: HashMap<(i32, i32), (Instant, (Vec<Release>, Option<String>))> =
+            let mut cache: HashMap<(i32, i32, i32), (Instant, (Vec<Release>, Option<String>))> =
                 HashMap::new();
 
             while let Ok(command) = receiver.recv() {
@@ -228,10 +246,11 @@ fn spawn(events: Arc<Mutex<Vec<Event>>>) -> Sender<Command> {
                     Command::Search {
                         subject_id,
                         episode,
+                        source_episode,
                         titles,
                         generation,
                     } => {
-                        let key = (subject_id, episode);
+                        let key = (subject_id, episode, source_episode);
                         let cached = cache.get(&key).and_then(|(at, value)| {
                             (at.elapsed() < CACHE_TTL).then(|| value.clone())
                         });
@@ -243,6 +262,9 @@ fn spawn(events: Arc<Mutex<Vec<Event>>>) -> Sender<Command> {
                                 let query = SourceQuery {
                                     bgm_id: subject_id,
                                     episode: (episode > 0).then_some(episode as u32),
+                                    alternate_episode: (source_episode > 0
+                                        && source_episode != episode)
+                                        .then_some(source_episode as u32),
                                     titles: normalize_titles(titles),
                                 };
                                 let outcome = provider.search(&query).map(|outcome| {

@@ -12,6 +12,8 @@ pub struct PlannedSource {
     pub source: String,
     pub label: String,
     pub prefer_pikpak: bool,
+    /// 这条候选在种子 / 磁力里对应的集号。
+    pub episode: Option<u32>,
 }
 
 pub fn plan(releases_json: &str, limit: usize) -> Vec<PlannedSource> {
@@ -41,6 +43,7 @@ pub fn from_releases(releases: &[Release], limit: usize) -> Vec<PlannedSource> {
                 prefer_pikpak: source.starts_with("magnet:") && !external,
                 source,
                 label: label(release),
+                episode: release.source_episode.or(release.episode),
             })
         })
         .take(limit)
@@ -152,6 +155,15 @@ mod tests {
     }
 
     #[test]
+    fn planned_source_keeps_the_matched_source_episode() {
+        let mut release = release("0123456789abcdef0123456789abcdef01234567", "INTERNAL", "");
+        release.source_episode = Some(3);
+
+        let sources = from_releases(&[release], 10);
+        assert_eq!(sources[0].episode, Some(3));
+    }
+
+    #[test]
     fn duplicates_and_empty_sources_are_dropped() {
         let sources = from_releases(
             &[
@@ -187,11 +199,13 @@ mod tests {
             "languages": ["CHS"],
             "subtitle": "INTERNAL",
             "episode_key": "1",
+            "source_episode": 3,
             "file_size": 600
         })])
         .expect("json");
         let sources = plan(&payload, 6);
         assert_eq!(sources.len(), 1);
         assert!(sources[0].source.contains("0123456789abcdef"));
+        assert_eq!(sources[0].episode, Some(3));
     }
 }

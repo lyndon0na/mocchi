@@ -17,9 +17,19 @@ pub fn episode_covers(key: &str, episode: u32) -> bool {
     first.trim().parse::<u32>() == Ok(episode)
 }
 
+/// `key` 是否覆盖任意一个目标集号。
+pub fn episode_covers_any(key: &str, episodes: &[u32]) -> bool {
+    episodes.iter().any(|episode| episode_covers(key, *episode))
+}
+
 pub fn rank(releases: &mut [Release], target: Option<u32>) {
+    rank_for_episodes(releases, target.as_slice());
+}
+
+/// 同时接受多套集号排序；同一候选只按最高匹配档计一次分。
+pub fn rank_for_episodes(releases: &mut [Release], episodes: &[u32]) {
     for release in releases.iter_mut() {
-        release.score = score(release, target);
+        release.score = score(release, episodes);
     }
     releases.sort_by(|left, right| {
         right
@@ -30,16 +40,21 @@ pub fn rank(releases: &mut [Release], target: Option<u32>) {
     });
 }
 
-fn score(release: &Release, target: Option<u32>) -> i32 {
+fn score(release: &Release, episodes: &[u32]) -> i32 {
     let mut score = 0;
 
-    if let Some(episode) = target {
-        if release.episode == Some(episode) && !release.is_batch() {
-            score += 60;
-        } else if release
-            .episode_range()
-            .is_some_and(|(start, end)| start <= episode && episode <= end)
+    if !episodes.is_empty() {
+        if release
+            .episode
+            .is_some_and(|episode| episodes.contains(&episode))
+            && !release.is_batch()
         {
+            score += 60;
+        } else if release.episode_range().is_some_and(|(start, end)| {
+            episodes
+                .iter()
+                .any(|episode| start <= *episode && *episode <= end)
+        }) {
             score += 25;
         }
     }

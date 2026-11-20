@@ -17,6 +17,16 @@ fn query(title: &str, episode: u32) -> SourceQuery {
     SourceQuery {
         bgm_id: 400602,
         episode: Some(episode),
+        alternate_episode: None,
+        titles: vec![title.to_owned()],
+    }
+}
+
+fn query_with_alternate(title: &str, episode: u32, alternate: u32) -> SourceQuery {
+    SourceQuery {
+        bgm_id: 568244,
+        episode: Some(episode),
+        alternate_episode: Some(alternate),
         titles: vec![title.to_owned()],
     }
 }
@@ -120,6 +130,52 @@ fn season_feed(include_other_season: bool, include_target_season: bool) -> Strin
 <channel><title>Mikan Project</title>{}</channel>
 </rss>"#,
         items.join("")
+    )
+}
+
+fn episode_numbering_feed() -> String {
+    let items = [
+        (
+            "1111111111111111111111111111111111111111",
+            "[Group][Kusuriya no Hitorigoto 第三季][03][1080p][BDRip]",
+        ),
+        (
+            "2222222222222222222222222222222222222222",
+            "[Group] Kusuriya no Hitorigoto - 55 [1080p][BDRip]",
+        ),
+        (
+            "3333333333333333333333333333333333333333",
+            "[Group][Kusuriya no Hitorigoto 第三季][01-12][1080p][BDRip]",
+        ),
+        (
+            "4444444444444444444444444444444444444444",
+            "[Group] Kusuriya no Hitorigoto [49-60][1080p][BDRip]",
+        ),
+    ];
+    let body = items
+        .iter()
+        .map(|(infohash, title)| {
+            format!(
+                r#"<item>
+<guid isPermaLink="false">{infohash}</guid>
+<link>https://mikanani.me/Home/Episode/{infohash}</link>
+<title>{title}</title>
+<description>test</description>
+<torrent xmlns="https://mikanani.me/0.1/">
+<contentLength>600000000</contentLength>
+<pubDate>2026-11-20T23:42:00</pubDate>
+</torrent>
+<enclosure type="application/x-bittorrent" length="600000000" url="https://mikanani.me/Download/20261120/{infohash}.torrent" />
+</item>"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("");
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+<channel><title>Mikan Project</title>{body}</channel>
+</rss>"#
     )
 }
 
@@ -236,6 +292,64 @@ fn keeps_all_seasons_when_the_query_has_no_season_marker() {
     feed.assert();
 
     assert_eq!(outcome.releases.len(), 2);
+}
+
+#[test]
+fn accepts_both_continuous_and_local_episode_numbers() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/RSS/Search")
+            .query_param("searchstr", "药屋少女的呢喃 第三季");
+        then.status(200).body(episode_numbering_feed());
+    });
+
+    let outcome = site(&server, Site::Mikan)
+        .search(&query_with_alternate("药屋少女的呢喃 第三季", 55, 3))
+        .expect("搜索应成功");
+
+    assert_eq!(outcome.releases.len(), 2);
+    let local = outcome
+        .releases
+        .iter()
+        .find(|release| release.episode == Some(3))
+        .expect("本季集号");
+    assert_eq!(local.source_episode, Some(3));
+    let continuous = outcome
+        .releases
+        .iter()
+        .find(|release| release.episode == Some(55))
+        .expect("连续集号");
+    assert_eq!(continuous.source_episode, Some(55));
+}
+
+#[test]
+fn batches_record_the_episode_number_they_actually_cover() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/RSS/Search")
+            .query_param("searchstr", "药屋少女的呢喃 第三季");
+        then.status(200).body(episode_numbering_feed());
+    });
+
+    let outcome = site(&server, Site::Mikan)
+        .search(&query_with_alternate("药屋少女的呢喃 第三季", 58, 6))
+        .expect("搜索应成功");
+
+    assert_eq!(outcome.releases.len(), 2);
+    let local = outcome
+        .releases
+        .iter()
+        .find(|release| release.episode_key == "1-12")
+        .expect("本季合集");
+    assert_eq!(local.source_episode, Some(6));
+    let continuous = outcome
+        .releases
+        .iter()
+        .find(|release| release.episode_key == "49-60")
+        .expect("连续合集");
+    assert_eq!(continuous.source_episode, Some(58));
 }
 
 #[test]

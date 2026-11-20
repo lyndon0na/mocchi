@@ -75,8 +75,7 @@ pub enum Command {
     },
     ProbePlayback {
         generation: u64,
-        magnets: Vec<String>,
-        episode: Option<u32>,
+        probes: Vec<(String, Option<u32>)>,
     },
     ResolvePlayback {
         generation: u64,
@@ -232,11 +231,9 @@ fn run(
             Command::Logout => worker.logout(),
             Command::ForgetCredentials => worker.forget_credentials(),
             Command::RetryCaptcha { captcha } => worker.retry_captcha(&captcha),
-            Command::ProbePlayback {
-                generation,
-                magnets,
-                episode,
-            } => worker.probe_playback(generation, magnets, episode),
+            Command::ProbePlayback { generation, probes } => {
+                worker.probe_playback(generation, probes)
+            }
             Command::ResolvePlayback {
                 generation,
                 magnet,
@@ -429,7 +426,7 @@ impl Worker {
         }
     }
 
-    fn probe_playback(&mut self, generation: u64, magnets: Vec<String>, episode: Option<u32>) {
+    fn probe_playback(&mut self, generation: u64, probes: Vec<(String, Option<u32>)>) {
         if request_cancelled(self.generation.load(Ordering::Acquire), generation) {
             return;
         }
@@ -446,23 +443,28 @@ impl Worker {
 
         // 两条候选并行探测：缓存命中直接判断，未命中的磁力清单并发请求。
         // 网络请求期间不持有缓存的锁，否则第二条仍会等第一条返回。
-        let probes: Vec<String> = magnets.iter().take(2).cloned().collect();
+        let probes: Vec<(String, Option<u32>)> = probes.into_iter().take(2).collect();
         let mut results: Vec<(usize, Result<_, _>)> = Vec::with_capacity(probes.len());
         let mut pending = Vec::new();
-        for (index, magnet) in probes.iter().enumerate() {
+        for (index, (magnet, episode)) in probes.iter().enumerate() {
             match self.magnet_cache.cached_listing(magnet) {
-                Some(listing) => results.push((index, Ok(listing))),
-                None => pending.push((index, magnet.clone())),
+                Some(listing) => results.push((index, Ok((listing, *episode)))),
+                None => pending.push((index, magnet.clone(), *episode)),
             }
         }
         if !pending.is_empty() {
             let fetched = thread::scope(|scope| {
                 let handles: Vec<_> = pending
                     .into_iter()
-                    .map(|(index, magnet)| {
+                    .map(|(index, magnet, episode)| {
                         let client = client;
                         scope.spawn(move || {
-                            (index, magnet.clone(), client.list_magnet_resources(&magnet))
+                            (
+                                index,
+                                magnet.clone(),
+                                episode,
+                                client.list_magnet_resources(&magnet),
+                            )
                         })
                     })
                     .collect();
@@ -473,11 +475,11 @@ impl Worker {
             });
             for outcome in fetched {
                 match outcome {
-                    Ok((index, magnet, result)) => {
+                    Ok((index, magnet, episode, result)) => {
                         if let Ok(listing) = &result {
                             self.magnet_cache.remember_listing(&magnet, listing.clone());
                         }
-                        results.push((index, result));
+                        results.push((index, result.map(|listing| (listing, episode))));
                     }
                     Err(_) => {
                         results.push((
@@ -495,7 +497,9 @@ impl Worker {
         let mut error = None;
         for (_, outcome) in results {
             match outcome {
-                Ok(listing) => cached.push(playback::cached_in_listing(&listing, episode)),
+                Ok((listing, episode)) => {
+                    cached.push(playback::cached_in_listing(&listing, episode))
+                }
                 Err(failure) => {
                     cached.push(false);
                     error.get_or_insert_with(|| failure.to_string());

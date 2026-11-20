@@ -74,6 +74,8 @@ pub struct HistoryItem {
     pub key: String,
     pub subject_id: i32,
     pub episode: f64,
+    #[serde(default)]
+    pub source_episode: Option<u32>,
     pub episode_type: i32,
     #[serde(default)]
     pub episode_id: i32,
@@ -118,6 +120,7 @@ impl HistoryItem {
 pub struct PlaybackMeta {
     pub subject_id: i32,
     pub episode: f64,
+    pub source_episode: Option<u32>,
     pub episode_type: i32,
     pub episode_id: i32,
     pub title: String,
@@ -261,6 +264,7 @@ impl HistoryStore {
             key: key.clone(),
             subject_id: meta.subject_id,
             episode: meta.episode,
+            source_episode: meta.source_episode,
             episode_type: meta.episode_type,
             episode_id: meta.episode_id,
             title: meta.title.clone(),
@@ -500,6 +504,22 @@ mod tests {
                 duration: 120
             })
         );
+    }
+
+    #[test]
+    fn history_keeps_the_source_episode_for_resume() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("playback.json");
+        let mut store = HistoryStore::at(&path);
+        let mut item = meta("magnet:?xt=urn:btih:continuity");
+        item.subject_id = 42;
+        item.episode = 55.0;
+        item.source_episode = Some(3);
+        assert!(store.record(&item, 30, 120, false));
+
+        let reloaded = HistoryStore::at(&path);
+        assert_eq!(reloaded.items()[0].episode, 55.0);
+        assert_eq!(reloaded.items()[0].source_episode, Some(3));
     }
 
     #[test]

@@ -59,6 +59,8 @@ struct TaskRecord {
     subject_title: String,
     subject_id: i32,
     episode: f64,
+    #[serde(default)]
+    source_episode: Option<u32>,
     episode_type: i32,
     episode_id: i32,
     episode_label: String,
@@ -75,6 +77,20 @@ struct TaskRecord {
     updated_at: u64,
 }
 
+impl TaskRecord {
+    /// 在种子 / 磁力里选文件时使用的集号。
+    ///
+    /// 续作的 Bangumi 集号可能是跨季连续的，而资源文件按本季重新编号；
+    /// 有 `source_episode` 时必须以它为准，否则续传会选错文件。
+    fn playback_episode(&self) -> Option<u32> {
+        playback_episode(self.episode, self.source_episode)
+    }
+
+    fn cache_item_key(&self) -> String {
+        resource_key(&cache_key(&self.source), self.playback_episode())
+    }
+}
+
 /// 从播放器转交到下载管理器的一次任务。
 #[derive(Debug, Clone)]
 pub struct DownloadDraft {
@@ -83,6 +99,7 @@ pub struct DownloadDraft {
     pub subject_title: String,
     pub subject_id: i32,
     pub episode: f64,
+    pub source_episode: Option<u32>,
     pub episode_type: i32,
     pub episode_id: i32,
     pub episode_label: String,
@@ -180,12 +197,9 @@ impl Downloads {
             if !task.record.status.active() {
                 continue;
             }
-            let complete = local_cache(
-                &config,
-                &task.record.source,
-                episode_number(task.record.episode),
-            )
-            .is_complete();
+            let complete =
+                local_cache(&config, &task.record.source, task.record.playback_episode())
+                    .is_complete();
             if complete {
                 task.record.status = DownloadStatus::Complete;
                 task.record.bytes_per_second = 0;
@@ -259,6 +273,7 @@ impl Downloads {
                     subject_title: draft.subject_title,
                     subject_id: draft.subject_id,
                     episode: draft.episode,
+                    source_episode: draft.source_episode,
                     episode_type: draft.episode_type,
                     episode_id: draft.episode_id,
                     episode_label: draft.episode_label,
@@ -432,9 +447,7 @@ impl Downloads {
             .iter()
             .filter(|task| {
                 !(task.record.status == DownloadStatus::Complete
-                    && self
-                        .cache_keys
-                        .contains(&task_key(&task.record.source, task.record.episode)))
+                    && self.cache_keys.contains(&task.record.cache_item_key()))
             })
             .collect::<Vec<_>>();
         tasks.sort_by(|left, right| {
@@ -552,7 +565,7 @@ impl Downloads {
             .tasks
             .iter()
             .filter(|task| task.record.status != DownloadStatus::Complete)
-            .map(|task| task_key(&task.record.source, task.record.episode))
+            .map(|task| task.record.cache_item_key())
             .collect::<HashSet<_>>();
         self.cache_keys.clear();
         for resource in resources {
@@ -664,12 +677,8 @@ impl Downloads {
             .tasks
             .iter()
             .filter(|task| {
-                cached_file(
-                    &config,
-                    &task.record.source,
-                    episode_number(task.record.episode),
-                )
-                .is_some_and(|cached| cached == path)
+                cached_file(&config, &task.record.source, task.record.playback_episode())
+                    .is_some_and(|cached| cached == path)
             })
             .map(|task| task.record.id.clone())
             .collect::<Vec<_>>();
@@ -720,7 +729,7 @@ impl Downloads {
         let session = BtSession::start_download(
             &record.source,
             BtConfig::from_env(),
-            episode_number(record.episode),
+            record.playback_episode(),
             move |event| push_event(&sink, event),
         );
         match session {
@@ -754,6 +763,7 @@ impl Downloads {
             task.record.subject_title = draft.subject_title;
             task.record.subject_id = draft.subject_id;
             task.record.episode = draft.episode;
+            task.record.source_episode = draft.source_episode;
             task.record.episode_type = draft.episode_type;
             task.record.episode_id = draft.episode_id;
             task.record.episode_label = draft.episode_label;
@@ -777,6 +787,7 @@ impl Downloads {
                     subject_title: draft.subject_title,
                     subject_id: draft.subject_id,
                     episode: draft.episode,
+                    source_episode: draft.source_episode,
                     episode_type: draft.episode_type,
                     episode_id: draft.episode_id,
                     episode_label: draft.episode_label,
@@ -815,11 +826,9 @@ impl Downloads {
         }
         if delete_files {
             let config = BtConfig::from_env();
-            if let Some(path) = cached_file(
-                &config,
-                &task.record.source,
-                episode_number(task.record.episode),
-            ) {
+            if let Some(path) =
+                cached_file(&config, &task.record.source, task.record.playback_episode())
+            {
                 let _ = fs::remove_file(&path);
                 remove_empty_parents(&path, &config.download_dir);
             }
@@ -838,6 +847,7 @@ impl Downloads {
                 subject_title: task.record.subject_title.clone(),
                 subject_id: task.record.subject_id,
                 episode: task.record.episode,
+                source_episode: task.record.source_episode,
                 episode_type: task.record.episode_type,
                 episode_id: task.record.episode_id,
                 episode_label: task.record.episode_label.clone(),
@@ -872,11 +882,7 @@ impl Downloads {
         }
         let file = StoreFile {
             version: STORE_VERSION,
-            tasks: self
-                .tasks
-                .iter()
-                .map(|task| task.record.clone())
-                .collect(),
+            tasks: self.tasks.iter().map(|task| task.record.clone()).collect(),
         };
         let Ok(bytes) = serde_json::to_vec(&file) else {
             return;
@@ -911,15 +917,15 @@ fn episode_number(episode: f64) -> Option<u32> {
     None
 }
 
+fn playback_episode(episode: f64, source_episode: Option<u32>) -> Option<u32> {
+    source_episode.or_else(|| episode_number(episode))
+}
+
 fn task_id(source: &str, episode: f64) -> String {
     format!(
         "{:016x}",
         fnv1a(format!("{source}\n{episode:.3}").as_bytes())
     )
-}
-
-fn task_key(source: &str, episode: f64) -> String {
-    resource_key(&cache_key(source), episode_number(episode))
 }
 
 fn resource_key(cache_key: &str, episode: Option<u32>) -> String {
@@ -1014,7 +1020,14 @@ fn remove_empty_parents(path: &Path, root: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::release_title_key;
+    use super::{playback_episode, release_title_key};
+
+    #[test]
+    fn source_episode_wins_when_selecting_a_cached_file() {
+        assert_eq!(playback_episode(55.0, Some(3)), Some(3));
+        assert_eq!(playback_episode(55.0, None), Some(55));
+        assert_eq!(playback_episode(0.0, None), None);
+    }
 
     #[test]
     fn release_title_key_ignores_episode_and_release_tags() {
@@ -1278,6 +1291,7 @@ impl qobject::Downloads {
                 subject_title: subject_title.to_string(),
                 subject_id,
                 episode,
+                source_episode: None,
                 episode_type: 0,
                 episode_id: 0,
                 episode_label: episode_label.to_string(),

@@ -87,6 +87,7 @@ pub mod qobject {
         #[qproperty(QString, resolve_status, cxx_name = "resolveStatus", READ, NOTIFY = changed)]
         #[qproperty(i32, context_subject_id, cxx_name = "contextSubjectId", READ, NOTIFY = changed)]
         #[qproperty(f64, context_episode, cxx_name = "contextEpisode", READ, NOTIFY = changed)]
+        #[qproperty(i32, context_source_episode, cxx_name = "contextSourceEpisode", READ, NOTIFY = changed)]
         #[qproperty(i32, context_episode_type, cxx_name = "contextEpisodeType", READ, NOTIFY = changed)]
         #[qproperty(i32, context_episode_id, cxx_name = "contextEpisodeId", READ, NOTIFY = changed)]
         #[qproperty(QString, context_episode_label, cxx_name = "contextEpisodeLabel", READ, NOTIFY = changed)]
@@ -189,6 +190,7 @@ pub mod qobject {
             title: QString,
             subject_id: i32,
             episode: f64,
+            source_episode: i32,
             episode_type: i32,
             subject_title: QString,
             episode_label: QString,
@@ -204,6 +206,7 @@ pub mod qobject {
             title: QString,
             subject_id: i32,
             episode: f64,
+            source_episode: i32,
             episode_type: i32,
             subject_title: QString,
             episode_label: QString,
@@ -456,6 +459,7 @@ pub struct PlayerRust {
     playback_source: String,
     context_subject_id: i32,
     context_episode: f64,
+    context_source_episode: i32,
     context_episode_type: i32,
     context_episode_id: i32,
     context_episode_label: QString,
@@ -541,6 +545,7 @@ impl Default for PlayerRust {
             playback_source: String::new(),
             context_subject_id: 0,
             context_episode: 0.0,
+            context_source_episode: 0,
             context_episode_type: 0,
             context_episode_id: 0,
             context_episode_label: QString::default(),
@@ -591,6 +596,7 @@ impl PlaybackContext {
             } else {
                 0.0
             },
+            source_episode: None,
             episode_type,
             episode_id,
             title,
@@ -609,6 +615,7 @@ impl PlaybackContext {
             meta: PlaybackMeta {
                 subject_id: item.subject_id,
                 episode: item.episode,
+                source_episode: item.source_episode,
                 episode_type: item.episode_type,
                 episode_id: item.episode_id,
                 title: item.title.clone(),
@@ -688,12 +695,21 @@ fn episode_number(episode: f64) -> Option<u32> {
     None
 }
 
+fn source_episode_hint(episode: i32) -> Option<u32> {
+    (episode > 0).then_some(episode as u32)
+}
+
+/// 播放时用来在种子 / 磁力里选文件的集号。
+fn playback_episode(meta: &PlaybackMeta) -> Option<u32> {
+    meta.source_episode.or_else(|| episode_number(meta.episode))
+}
+
 /// 候选资源在本地已有完整 BT 缓存时直接走本地，省掉一次 PikPak 取链。
 ///
 /// 只读缓存的元数据和目标文件已落盘的数据区，不联网。点集、自动回退和
 /// 手动换源都走这里，行为和续播保持同一套判断。
-fn has_complete_cache(source: &str, episode: f64) -> bool {
-    local_cache(&BtConfig::from_env(), source, episode_number(episode)).is_complete()
+fn has_complete_cache(source: &str, episode: Option<u32>) -> bool {
+    local_cache(&BtConfig::from_env(), source, episode).is_complete()
 }
 
 fn file_title(path: &str) -> String {
@@ -1018,6 +1034,7 @@ impl qobject::Player {
         let title = context.meta.title.clone();
         let subject_id = context.meta.subject_id;
         let episode = context.meta.episode;
+        let source_episode = playback_episode(&context.meta);
         let episode_type = context.meta.episode_type;
         let episode_id = context.meta.episode_id;
         let episode_label = context.meta.episode_label.clone();
@@ -1069,6 +1086,7 @@ impl qobject::Player {
             rust.file_name = QString::from(file_name.as_str());
             rust.context_subject_id = subject_id;
             rust.context_episode = episode;
+            rust.context_source_episode = source_episode.unwrap_or(0) as i32;
             rust.context_episode_type = episode_type;
             rust.context_episode_id = episode_id;
             rust.context_episode_label = QString::from(episode_label.as_str());
@@ -1209,6 +1227,7 @@ impl qobject::Player {
         title: QString,
         subject_id: i32,
         episode: f64,
+        source_episode: i32,
         episode_type: i32,
         subject_title: QString,
         episode_label: QString,
@@ -1231,13 +1250,17 @@ impl qobject::Player {
             cover.to_string(),
             String::new(),
         );
+        context.meta.source_episode = source_episode_hint(source_episode);
         let is_pikpak_source = is_magnet(&source);
         context.meta.source_kind = if prefer_pikpak && is_pikpak_source {
             Some(SourceKind::PikPak)
         } else {
             Some(SourceKind::Torrent)
         };
-        if prefer_pikpak && is_pikpak_source && has_complete_cache(&source, episode) {
+        if prefer_pikpak
+            && is_pikpak_source
+            && has_complete_cache(&source, playback_episode(&context.meta))
+        {
             self.as_mut().open_bt_with_context_note(
                 source,
                 context,
@@ -1258,6 +1281,7 @@ impl qobject::Player {
         title: QString,
         subject_id: i32,
         episode: f64,
+        source_episode: i32,
         episode_type: i32,
         subject_title: QString,
         episode_label: QString,
@@ -1275,7 +1299,7 @@ impl qobject::Player {
             return;
         }
 
-        let base = PlaybackContext::new(
+        let mut base = PlaybackContext::new(
             candidates[0].source.clone(),
             normal_title(title),
             subject_id,
@@ -1287,10 +1311,19 @@ impl qobject::Player {
             cover.to_string(),
             String::new(),
         );
+        base.meta.source_episode = candidates[0]
+            .episode
+            .or_else(|| source_episode_hint(source_episode));
         // 按候选顺序找第一条本地已完整缓存的资源；命中就不必再探测 PikPak，
         // 也不该因为探测结果换成另一条需要重新取链的候选。
         let cached_index = candidates.iter().position(|candidate| {
-            candidate.prefer_pikpak && has_complete_cache(&candidate.source, episode)
+            candidate.prefer_pikpak
+                && has_complete_cache(
+                    &candidate.source,
+                    candidate
+                        .episode
+                        .or_else(|| source_episode_hint(source_episode)),
+                )
         });
         let pikpak_enabled = self.as_ref().rust().pikpak_enabled;
         let probe_indices = if !pikpak_enabled || cached_index.is_some() {
@@ -1305,12 +1338,21 @@ impl qobject::Player {
                 .collect::<Vec<_>>()
         };
         let probing = !probe_indices.is_empty();
-        let magnets = probe_indices
+        let probes = probe_indices
             .iter()
-            .map(|index| candidates[*index].source.clone())
+            .map(|index| {
+                let candidate = &candidates[*index];
+                (
+                    candidate.source.clone(),
+                    candidate
+                        .episode
+                        .or_else(|| source_episode_hint(source_episode)),
+                )
+            })
             .collect::<Vec<_>>();
         let display_title = base.meta.title.clone();
         let context_episode = base.meta.episode;
+        let context_source_episode = playback_episode(&base.meta).unwrap_or(0) as i32;
         let context_episode_type = base.meta.episode_type;
         let context_episode_id = base.meta.episode_id;
         let context_episode_label = base.meta.episode_label.clone();
@@ -1364,6 +1406,7 @@ impl qobject::Player {
             rust.file_name = QString::default();
             rust.context_subject_id = subject_id;
             rust.context_episode = context_episode;
+            rust.context_source_episode = context_source_episode;
             rust.context_episode_type = context_episode_type;
             rust.context_episode_id = context_episode_id;
             rust.context_episode_label = QString::from(context_episode_label.as_str());
@@ -1383,11 +1426,7 @@ impl qobject::Player {
             rust.status = QString::from("正在检查 PikPak 缓存…");
         }
 
-        let command = PikPakCommand::ProbePlayback {
-            generation,
-            magnets,
-            episode: episode_number(episode),
-        };
+        let command = PikPakCommand::ProbePlayback { generation, probes };
         if worker::service().sender().send(command).is_err() {
             let mut rust = self.as_mut().rust_mut();
             rust.auto_probe_generation = 0;
@@ -1469,6 +1508,9 @@ impl qobject::Player {
                 plan.stage_deadline = Some(Instant::now() + AUTO_PIKPAK_TIMEOUT);
                 let mut context = plan.base.clone();
                 context.meta.source = candidate.source.clone();
+                context.meta.source_episode = candidate
+                    .episode
+                    .or_else(|| episode_number(context.meta.episode));
                 context.meta.source_kind = Some(if candidate.prefer_pikpak {
                     SourceKind::PikPak
                 } else {
@@ -1478,7 +1520,7 @@ impl qobject::Player {
             };
             // 完整缓存命中的候选直接走 BT，PikPak 只服务没缓存的资源。
             let cached = candidate.prefer_pikpak
-                && has_complete_cache(&candidate.source, context.meta.episode);
+                && has_complete_cache(&candidate.source, playback_episode(&context.meta));
             rust.auto_probe_generation = 0;
             rust.refresh_auto_props();
             (
@@ -1687,6 +1729,7 @@ impl qobject::Player {
         let title = context.meta.title.clone();
         let subject_id = context.meta.subject_id;
         let episode = context.meta.episode;
+        let source_episode = playback_episode(&context.meta);
         let episode_type = context.meta.episode_type;
         let episode_id = context.meta.episode_id;
         let episode_label = context.meta.episode_label.clone();
@@ -1718,6 +1761,7 @@ impl qobject::Player {
             rust.file_name = QString::default();
             rust.context_subject_id = subject_id;
             rust.context_episode = episode;
+            rust.context_source_episode = source_episode.unwrap_or(0) as i32;
             rust.context_episode_type = episode_type;
             rust.context_episode_id = episode_id;
             rust.context_episode_label = QString::from(episode_label.as_str());
@@ -1739,7 +1783,7 @@ impl qobject::Player {
         let command = PikPakCommand::ResolvePlayback {
             generation,
             magnet: source,
-            episode: episode_number(episode),
+            episode: source_episode,
         };
         if worker::service().sender().send(command).is_err() {
             let fallback = { self.as_mut().rust_mut().current.take() };
@@ -1802,7 +1846,7 @@ impl qobject::Player {
         let episode_type = context.meta.episode_type;
         let episode_id = context.meta.episode_id;
         let episode_label = context.meta.episode_label.clone();
-        let episode_hint = episode_number(context.meta.episode);
+        let episode_hint = playback_episode(&context.meta);
         let local_cache_complete =
             local_cache(&BtConfig::from_env(), &source, episode_hint).is_complete();
         {
@@ -1810,6 +1854,7 @@ impl qobject::Player {
             rust.embed_generation = rust.embed_generation.wrapping_add(1);
             rust.current = Some(context);
             rust.local_cache_complete = local_cache_complete;
+            rust.context_source_episode = episode_hint.unwrap_or(0) as i32;
         }
 
         let mut config = BtConfig::from_env();
@@ -2185,16 +2230,15 @@ impl qobject::Player {
                 None
             } else if let Some(session) = rust.bt.take() {
                 if let Some(context) = rust.current.clone() {
-                    let events = std::mem::replace(
-                        &mut rust.bt_events,
-                        Arc::new(Mutex::new(Vec::new())),
-                    );
+                    let events =
+                        std::mem::replace(&mut rust.bt_events, Arc::new(Mutex::new(Vec::new())));
                     let draft = DownloadDraft {
                         source: context.meta.source.clone(),
                         title: context.meta.title.clone(),
                         subject_title: context.meta.subject_title.clone(),
                         subject_id: context.meta.subject_id,
                         episode: context.meta.episode,
+                        source_episode: context.meta.source_episode,
                         episode_type: context.meta.episode_type,
                         episode_id: context.meta.episode_id,
                         episode_label: context.meta.episode_label.clone(),
@@ -2271,6 +2315,7 @@ impl qobject::Player {
             subject_title: context.meta.subject_title.clone(),
             subject_id: context.meta.subject_id,
             episode: context.meta.episode,
+            source_episode: context.meta.source_episode,
             episode_type: context.meta.episode_type,
             episode_id: context.meta.episode_id,
             episode_label: context.meta.episode_label.clone(),
@@ -2299,7 +2344,7 @@ impl qobject::Player {
             self.as_mut().notify();
             return;
         };
-        let context = PlaybackContext::new(
+        let mut context = PlaybackContext::new(
             draft.source.clone(),
             draft.title,
             draft.subject_id,
@@ -2311,6 +2356,7 @@ impl qobject::Player {
             draft.cover,
             draft.subtitle,
         );
+        context.meta.source_episode = draft.source_episode;
         self.as_mut().open_bt_with_context(draft.source, context);
     }
 
@@ -2434,7 +2480,7 @@ impl qobject::Player {
             let local_complete = local_cache(
                 &BtConfig::from_env(),
                 &item.source,
-                episode_number(item.episode),
+                item.source_episode.or_else(|| episode_number(item.episode)),
             )
             .is_complete();
             if local_complete {
@@ -2905,7 +2951,7 @@ impl qobject::Player {
                         .filter(|context| is_magnet(&context.meta.source))
                         .map(|context| {
                             let magnet = context.meta.source.clone();
-                            let episode = episode_number(context.meta.episode);
+                            let episode = playback_episode(&context.meta);
                             let relink: Arc<dyn Fn() -> Option<Vec<String>> + Send + Sync> =
                                 Arc::new(move || {
                                     worker::service()
@@ -3239,7 +3285,7 @@ impl qobject::Player {
                     cached_ranges(
                         &BtConfig::from_env(),
                         &context.meta.source,
-                        episode_number(context.meta.episode),
+                        playback_episode(&context.meta),
                     )
                 })
                 .unwrap_or_default();

@@ -15,6 +15,7 @@ Dialog {
     property string subjectTitle: ""
     property string subjectCover: ""
     property int episodeNumber: 0
+    property int sourceEpisode: 0
     property string episodeLabel: ""
     property int episodeType: 0
     property int episodeId: 0
@@ -351,7 +352,8 @@ Dialog {
     function search() {
         if (!source || subjectId <= 0 || episodeNumber <= 0)
             return
-        source.search(subjectId, episodeNumber, JSON.stringify(titles || []))
+        var sourceNumber = sourceEpisode > 0 ? sourceEpisode : episodeNumber
+        source.search(subjectId, episodeNumber, sourceNumber, JSON.stringify(titles || []))
     }
 
     function play(release) {
@@ -359,8 +361,10 @@ Dialog {
             return
         // 外挂字幕候选继续走 BT，避免 PikPak 直链静默丢掉字幕文件。
         var preferPikPak = release.subtitle !== "EXTERNAL"
+        var playEpisode = release.source_episode > 0
+            ? release.source_episode : (sourceEpisode > 0 ? sourceEpisode : episodeNumber)
         backend.openRelease(release.infohash || "", release.torrent_url || "",
-                            preferPikPak, playTitle, subjectId, episodeNumber,
+                            preferPikPak, playTitle, subjectId, episodeNumber, playEpisode,
                             episodeType, subjectTitle, episodeLabel, subjectCover,
                             episodeId)
         close()
@@ -370,8 +374,9 @@ Dialog {
     function autoPlay() {
         if (!backend || releases.length === 0)
             return
+        var sourceNumber = sourceEpisode > 0 ? sourceEpisode : episodeNumber
         backend.playBest(JSON.stringify(releases), playTitle, subjectId,
-                         episodeNumber, episodeType, subjectTitle,
+                         episodeNumber, sourceNumber, episodeType, subjectTitle,
                          episodeLabel, subjectCover, episodeId)
         close()
         playRequested()
