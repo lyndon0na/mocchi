@@ -1,0 +1,132 @@
+# 构建与运行
+
+本文说明构建依赖、Toolbx、编解码器、运行、测试与环境变量。缓存和 state 目录的
+完整说明见 [`architecture.md`](architecture.md#6-持久化与安全边界)。
+
+## Fedora 依赖
+
+```sh
+sudo dnf install rust cargo gcc gcc-c++ cmake mpv-devel wayland-devel \
+    pkgconf-pkg-config qt6-qtbase-devel qt6-qtdeclarative-devel \
+    kf6-qqc2-desktop-style
+cargo build
+```
+
+Fedora 45 起 QQC2 Desktop Style 的包名是 `kf6-qqc2-desktop-style`（旧名
+`qqc2-desktop-style` 是 Qt5 版，装了会在运行时报
+`module "org.kde.desktop" is not installed`）。
+
+## Toolbx
+
+在 Toolbx 容器里构建时，依赖只需装一次；如果容器内 `sudo` 要求密码，可以从主机
+以容器 root 安装：
+
+```sh
+podman exec -u root fedora-toolbox-45 dnf install ...
+```
+
+然后用 `toolbox run -c fedora-toolbox-45 -- cargo build` 构建 / 运行。
+
+## 完整编解码器
+
+播放器还需要完整编解码器。Fedora 官方的 `ffmpeg-free` 在构建时禁用了
+`h264,hevc,vc1,vvc` 解码器，直接播放这些格式会黑屏并报
+`Failed to initialize a decoder for codec 'hevc'`。启用 RPM Fusion 并安装完整
+`ffmpeg-libs`（会替换掉 `ffmpeg-free*`，`mpv-libs` 不受影响）：
+
+```sh
+sudo dnf install https://download1.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm \
+                 https://download1.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-$(rpm -E %fedora).noarch.rpm
+sudo dnf install --allowerasing ffmpeg-libs
+```
+
+Toolbx 里同样可用 `podman exec -u root <容器名> dnf install ...` 完成，不需要
+密码。
+
+## 运行
+
+```sh
+./target/debug/ani-qt [视频路径] [外挂字幕路径]
+```
+
+也可以直接传磁力：
+
+```sh
+./target/debug/ani-qt 'magnet:?xt=urn:btih:...'
+```
+
+## 测试
+
+```sh
+# 全量测试
+cargo test
+
+# 只跑底层库的单测（不访问真实账号）
+cargo test -p ani-pikpak
+cargo test -p ani-source
+cargo test -p ani-bt
+```
+
+测试覆盖与真机验证边界见 [`verification.md`](verification.md)。
+
+## 环境变量
+
+调试用环境变量：
+
+- `ANI_HWDEC`：覆盖 mpv 的 `hwdec`（默认 `auto-safe`；本机硬解不可用时用
+  `ANI_HWDEC=no`）
+- `ANI_EMBED_GPU`：`vulkan` 或 `opengl`，覆盖内嵌 mpv 的 `gpu-context` /
+  `gpu-api`
+- `ANI_SHADER_CACHE_DIR`：覆盖内置 Anime4K 着色器的落盘目录（默认
+  `$XDG_CACHE_HOME/ani-qt/shaders/anime4k-v4.0.1`）
+- `ANI_BANGUMI_API`：覆盖 Bangumi API 地址（测试时指向本地 mock）
+- `ANI_BANGUMI_PRIVATE_API`：覆盖新站私有 API 地址（默认
+  `https://next.bgm.tv`，章节吐槽走 `/p1/episodes/{id}/comments`）
+- `ANI_BANGUMI_OAUTH`：覆盖 OAuth 地址（测试时指向本地 mock）
+- `ANI_BANGUMI_UA`：覆盖请求 User-Agent
+- `ANI_BANGUMI_DEBUG=1`：把每次 Bangumi 请求的地址、状态码与耗时打印到 stderr，
+  用于区分限流、超时和服务端错误
+- `ANI_ANILIST_API`：覆盖 AniList GraphQL 地址（默认
+  `https://graphql.anilist.co`，测试时指向本地 mock）
+- `ANI_BANGUMI_EXTLINKER_URL`：覆盖 BangumiExtLinker 映射表地址（默认
+  `https://rhilip.github.io/BangumiExtLinker/data/anime_map.json`）
+- `ANI_BANGUMI_DISABLE_AUTH=1`：跳过 keyring 会话恢复，用于 offscreen / 截图检查
+- `ANI_BANGUMI_KEYRING_USER`：覆盖 Bangumi 会话在钥匙串里的用户名（默认
+  `bangumi.oauth`），用于本地 mock 接口联调，避免覆盖真实账号会话
+- `ANI_PIKPAK_DISABLE_AUTH=1`：跳过 PikPak 会话恢复，用于 offscreen / 截图检查
+- `ANI_PIKPAK_DEVICE_ID`：覆盖 PikPak 设备 id（调试用，不写文件）
+- `ANI_PIKPAK_DEVICE_FILE`：覆盖设备 id 文件路径（默认
+  `$XDG_STATE_HOME/ani-qt/pikpak/device-id`）
+- `ANI_PIKPAK_FILE_IDS_FILE`：覆盖临时文件 id 缓存路径（默认
+  `$XDG_STATE_HOME/ani-qt/pikpak/file-ids.json`）
+- `ANI_PIKPAK_STREAM=0`：关闭本地多连接代理，直接把 PikPak 直链交给 mpv
+- `ANI_PIKPAK_*`：覆盖 PikPak 端点与客户端身份，见
+  [`ani-pikpak/README.md`](../ani-pikpak/README.md)
+- `ANI_CACHE_DIR`：覆盖 Bangumi API / 会话快照 / AniList 缓存根目录（默认
+  `$XDG_CACHE_HOME/ani-qt/bangumi/v1`）
+- `ANI_BT_CACHE_DIR`：BT 与字幕缓存根目录（默认 `~/.cache/ani-qt`）
+- `ANI_BT_DOWNLOAD_DIR`：BT 下载内容落盘目录（默认 `<cache>/bt`）
+- `ANI_SUB_LANG`：外挂字幕语言偏好，逗号分隔（默认中文优先；设置页的语言偏好
+  优先，自动档认不出系统语言时回退到这里）
+- `ANI_SOURCE_ANIBT_BASE`：覆盖 AniBT 地址（测试时指向本地 mock）
+- `ANI_SOURCE_DMHY_BASE`：覆盖动漫花园地址
+- `ANI_SOURCE_MIKAN_BASE`：覆盖 Mikan 地址
+- `ANI_SOURCE_NYAA_BASE`：覆盖 Nyaa 地址
+- `ANI_HISTORY_FILE`：覆盖观看历史文件（默认
+  `$XDG_STATE_HOME/ani-qt/playback.json`，未设置 `XDG_STATE_HOME` 时为
+  `~/.local/state/ani-qt/playback.json`）
+- `ANI_DOWNLOADS_FILE`：覆盖后台下载任务文件（默认
+  `$XDG_STATE_HOME/ani-qt/downloads.json`）
+- `ANI_PLAYER_PREFS_FILE`：覆盖播放器偏好文件（默认
+  `$XDG_STATE_HOME/ani-qt/player.json`）
+- `ANI_SEARCH_HISTORY_FILE`：覆盖搜索历史文件（默认
+  `$XDG_STATE_HOME/ani-qt/search-history.json`）
+
+## 安装桌面文件
+
+消除启动时 `App info not found for 'io.ani.AniQt'` 的 portal 警告：
+
+```sh
+install -Dm644 packaging/io.ani.AniQt.desktop ~/.local/share/applications/io.ani.AniQt.desktop
+install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/io.ani.AniQt.svg
+```

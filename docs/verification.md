@@ -1,0 +1,23 @@
+# 验证边界
+
+本文说明哪些行为有自动化测试、哪些必须手动验收。构建与测试命令见
+[`configuration.md`](configuration.md#测试)。
+
+- `cargo test` 中的 Bangumi 测试只使用 mock / 录制响应，不使用真实账号或 token。
+- `cargo test -p ani-pikpak` 只使用 `httpmock`，不访问 PikPak；真实登录、秒传与
+  取链仍需本人账号手动验证。
+- PikPak 会话测试只使用 `httpmock` 与临时目录，不访问真实账号；真实登录、自动
+  重登、人机验证和钥匙串读写仍需本人账号手动验收。
+- PikPak 播放取链测试用 `httpmock` 覆盖 `tmp` 目录、磁力解析、秒传与文件详情；
+  真实缓存命中、签名直链和回退 BT 仍需本人账号 / 网络手动验收。
+- 自动选源的候选过滤 / 去重、PikPak 探测缓存与单次回退有单测；真实死种、慢速
+  BT 和换源体验仍需本人网络环境手动验收。
+- `cargo test -p ani-bt` 覆盖选片、集数 / 字幕排序、Range 解析、元数据缓存，
+  以及本地回环种子串流；不访问 tracker、DHT 或外网，真实磁力播放仍需本人网络
+  环境手动验收。
+- QML 可以用 `QT_QPA_PLATFORM=offscreen` 加 `ANI_BANGUMI_DISABLE_AUTH=1` 做加载
+  检查。
+- 观看历史测试只使用临时目录，不读写真实用户历史；真实续播仍需在 KDE Wayland
+  下用本地文件 / BT 资源手动验收。
+- 真实 OAuth、我的收藏和 KDE Wayland 播放仍需本人账号与真机手动验证；mock 结果
+  不算真机验收。

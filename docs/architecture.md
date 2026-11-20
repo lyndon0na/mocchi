@@ -1,0 +1,380 @@
+# ani-qt 工程设计
+
+本文描述当前实现的分层、线程模型、关键数据流和持久化边界，供改代码前快速建立
+整体认识。功能清单见 [`README.md`](../README.md)，各独立 crate 的用法与限制见
+各自的 `README.md`。
+
+文档对应 `ani-qt 0.1.0`（2026-11）。架构变化时请同步更新本文；不要把它当成
+产品需求或路线图。
+
+## 1. 设计目标与约束
+
+- **单进程、原生窗口**：Qt 应用内嵌 libmpv，视频帧通过 Wayland subsurface
+  直接交给合成器，不另开播放器窗口，也不把视频纹理塞进 Qt 场景图。
+- **界面只做展示与转发**：网络、钥匙串、BT、PikPak 取链都在后台线程；GUI
+  线程只发命令、排空事件和刷新属性。
+- **资源按需获取**：BT 只下当前视频与匹配字幕；PikPak 只做秒传取链；搜源只
+  返回候选，不提前下载。
+- **无可信明文密钥**：Bangumi / PikPak 的令牌与密码只写系统钥匙串，失败就
+  明确报错，不回退到本地明文。
+- **Linux + Wayland**：内嵌播放依赖 `linux-dmabuf` / `viewporter` 等协议，
+  当前只在 KDE Plasma Wayland（KWin）真机验证过；X11 不支持。
+
+非目标：插件系统、多窗口播放器、网盘文件管理、离线任务队列、跨设备同步。
+
+## 2. 分层与依赖方向
+
+```text
+qml/                          QML 页面与组件，只认属性和 JSON
+  │  property / signal / invokable（cxx-qt）
+  ▼
+src/*_bridge.rs, src/cxxqt_object.rs
+  │  维护界面状态、generation、事件队列；不直接做网络和阻塞操作
+  ▼
+src/bangumi/, src/pikpak/, src/player/, src/session/,
+src/history.rs, src/player_prefs.rs, ...
+  │  业务编排、缓存、持久化、播放会话
+  ▼
+ani-source   ani-pikpak   ani-bt
+  搜索聚合     账号/秒传/取链   BT 选片/下载/Range 流
+```
+
+依赖方向是单向的：根 crate 依赖三个独立 crate，三个 crate 不反向依赖界面、
+QML 或根 crate。`ani-bt` / `ani-pikpak` / `ani-source` 内部不启动 mpv，也不
+读写用户界面状态。
+
+### 2.1 主要模块
+
+| 位置 | 职责 |
+| --- | --- |
+| `src/main.rs` | 创建 `QGuiApplication`，加载 `qrc:/qt/qml/io/ani/qml/main.qml`，安装日志与图片缓存 |
+| `src/cxxqt_object.rs` | `Player` QObject：播放状态、选源计划、BT/PikPak 编排、历史与偏好 |
+| `src/bangumi_bridge.rs` | `Bangumi` QObject：登录、搜索、探索、收藏、详情、剧集、首页待看 |
+| `src/source_bridge.rs` | `Source` QObject：按番剧 ID / 集数 / 标题搜索资源 |
+| `src/pikpak_bridge.rs` | `PikPak` QObject：账号、验证码、保存的凭据 |
+| `src/downloads.rs` | `Downloads` QObject + 进程内任务管理器：后台 BT 下载与缓存库 |
+| `src/bangumi/worker.rs` | 单线程 Bangumi worker：网络、缓存、快照、写回与重试 |
+| `src/bangumi/on_deck.rs` | 首页「待看 / 等更新 / 继续」的纯计算 |
+| `src/bangumi/airtime.rs` | BangumiExtLinker 映射 + AniList 放送时刻 |
+| `src/pikpak/worker.rs` | 单线程 PikPak 服务：账号会话、播放取链、刷新直链 |
+| `src/pikpak/stream.rs` | PikPak 本地多连接 Range 代理 |
+| `src/player/embed/` | 进程内 libmpv、Wayland 代理、视频帧、字幕与 Anime4K |
+| `cpp/` | Wayland presenter、视频 sub-surface、图片缓存、平台适配 |
+| `qml/` | 页面、通用控件与播放器控制层 |
+
+### 2.2 资源边界
+
+- **PikPak 只做秒传取链**：磁力 → `resource/list` 拿 GCID → 秒传到根目录
+  `tmp` → `file_detail` 拿播放直链 → 交给播放器。不做网盘浏览、离线任务、
+  下载管理、任务轮询、配额页，也不深度整合。
+- **BT 用 librqbit**：播放时按需串流；退出播放器时自动转后台，只下选中的视频
+  与字幕，下载任务与播放器生命周期分离，下载页负责进度、续传和删除缓存。
+
+## 3. 线程模型
+
+| 执行体 | 生命周期 | 负责 | 不负责 |
+| --- | --- | --- | --- |
+| Qt GUI 线程 | 进程 | QML、桥接属性、C++ presenter、`tick` 排空事件、历史/偏好落盘 | 网络、BT、PikPak 取链 |
+| Bangumi worker | 进程 | Bangumi API、OAuth、钥匙串、缓存与快照、写回重试 | 播放与 UI |
+| Source worker | 进程 | 并行查询 RSS、合并排序、内存缓存 | 下载与解析视频 |
+| PikPak worker | 进程（单例） | 账号会话、磁力解析、秒传、取链、刷新直链 | UI、BT |
+| BT 会话线程 | 每次播放/下载 | librqbit 会话；内部有 2 线程 tokio runtime | 界面 |
+| BT Range 服务 | 每次串流 | `127.0.0.1` 上的 axum Range 服务 | 选片与下载策略 |
+| PikPak Range 代理 | 每次 PikPak 串流 | tiny_http 接入 + 8 个分块下载线程 + 首块对冲线程 | 账号与取链 |
+| mpv 线程 | 每次内嵌播放 | libmpv 事件循环、属性、字幕、进度汇总 | Qt 窗口 |
+| Wayland 代理线程 | 每次内嵌播放 | 截获 mpv 提交的 dmabuf / shm 帧 | 合成与显示 |
+| 下载管理器 | 进程 | 任务表、状态持久化、缓存库扫描 | 独立工作线程（事件由各 BT 会话产生） |
+
+约束：
+
+- GUI 线程可以 `send` 命令、短暂加锁取队列，但不会等待网络或 BT 初始化。
+- 后台线程只把事件 `push` 进 `Arc<Mutex<Vec<_>>>`，由 GUI 定时 `tick` 排空。
+- Bangumi、Source、PikPak 和嵌入播放的请求都带 `generation`；响应 generation
+  不匹配就直接丢弃，避免旧请求覆盖新页面或新播放。BT 会话则由 `StopToken`
+  和“换会话即丢弃旧句柄”保证取消。
+- 播放上下文、BT 会话和 PikPak 代理由 `PlayerRust` 持有；转入后台下载时，
+  BT 会话所有权移交给 `Downloads`。PikPak 会话由单例 `Service` 持有。
+
+## 4. QML 边界约定
+
+桥接层使用 cxx-qt 暴露 QObject：
+
+- 标量状态用 `#[qproperty]`；
+- 列表和结构化数据统一序列化成 JSON 字符串（如 `searchJson`、`sourcesJson`），
+  由 QML `JSON.parse`；
+- 命令用 `#[qinvokable]`，C++ / QML 侧名称通过 `#[cxx_name]` 显式指定
+  camelCase；
+- 事件用 `changed` 通知整体刷新，播放器额外用
+  `watchedThresholdReached` / `playbackEnded` 两个语义信号。
+
+QML 侧有两个定时器：
+
+- `qml/main.qml` 每 80 ms 调 `bangumi.tick()`、`source.tick()`、
+  `pikpak.tick()`、`downloads.tick()`；
+- `qml/PlayerPage.qml` 每 100 ms 调 `backend.tick()`，并轮询 mpv 的位置、时长、
+  缓冲、音量、倍速等属性。
+
+因此桥接层不依赖 Qt 事件循环的内部信号机制，所有跨线程结果都通过“队列 + tick”
+进入 GUI。这样做的好处是线程边界清楚、容易测试；代价是最多约一个 tick 的显示
+延迟。
+
+## 5. 关键数据流
+
+### 5.1 番剧浏览与写回
+
+```text
+QML 搜索 / 探索 / 详情 / 追番
+  → Bangumi QObject 发 Command，并递增对应 generation
+  → Bangumi worker 查缓存 / 调 API / 合并首页数据
+  → Event 入队
+  → tick 校验 generation 后更新 JSON 属性
+```
+
+几个约定：
+
+- 读缓存优先：探索、详情、剧集、吐槽、放送日历都有 TTL；过期数据可以先展示
+  再后台刷新。
+- 启动时 `hydrateLocal` 只读本地快照，不联网、不读钥匙串；真正需要账号时才
+  校验会话。
+- 已看、收藏分类、评分、短评采用乐观更新：先改本地状态，写失败回滚并提示。
+- 未收藏条目的已看状态先记在本机，收藏后再上传；待同步记录有退避重试。
+- 首页待看由 `on_deck` 纯函数根据在看收藏、收藏进度、放送日历与剧集计算，
+  不在 QML 里重复业务规则。
+- 放送时刻优先用 BangumiExtLinker 的 `bgm_id -> anilist_id` 映射，再按标题、
+  年份与集数校验；失败才退回 AniList 标题搜索。映射和整季时刻都落缓存。
+
+### 5.2 搜源
+
+```text
+SubjectPage 选定集数
+  → Source.search(subjectId, episode, titlesJson)
+  → ani-source 并行查询 AniBT / 动漫花园 / Mikan / Nyaa
+  → 每站先找单集，空则找合集；按信息哈希去重
+  → 按集数、字幕、分辨率、大小、发布时间排序
+  → releasesJson 回投 QML
+```
+
+`Source` worker 内还有 10 分钟、最多 64 条的内存缓存。标题会补充 Bangumi
+别名与 AniList 缓存标题，但最多尝试 6 个标题。
+
+### 5.3 从选集到开播
+
+```text
+选集 / 粘贴磁力
+  → playBest / openRelease / openMagnet
+  → source_plan::plan：过滤空源、去重、最多 6 条，标注是否可走 PikPak
+  → 本地已有完整 BT 缓存？直接走 BT
+  → 否则探测前两条 PikPak 候选（最多 8 秒）
+  → 选中的候选：
+       prefer_pikpak 且未命中完整缓存 → PikPak 取链
+       其他 / PikPak 不可用            → BT
+  → 内嵌 mpv 播放
+```
+
+自动选源的状态机在 `PlayerRust::AutoPlan`：
+
+- `Probing`：探测前两条 PikPak 缓存；超时按原排序开播。
+- `Starting`：只启动一条候选；PikPak 取链失败或超时先回退同一条的 BT。
+- `Playing`：已经出画面，之后失败不再静默换源。
+- `Stopped`：自动尝试结束，保留候选供手动换源。
+
+快速失败最多自动换一条；慢失败（BT 启动超时）停止并留给用户手动换源，避免在
+多个死种之间反复等待。手动 `playNextSource` / `playSource` 不受一次回退限制。
+
+### 5.4 PikPak 取链
+
+```text
+磁力
+  → ani-pikpak：resource/list 拿文件清单与 GCID
+  → 查找 / 创建根目录 tmp
+  → 秒传到 tmp（同名文件复用）
+  → file_detail 拿播放档位与直链
+  → 同族 CDN 候选地址
+  → RangeProxy（或 ANI_PIKPAK_STREAM=0 时直接给 mpv）
+```
+
+`src/pikpak/playback.rs` 额外维护两类缓存：
+
+- 磁力文件清单：内存中 10 分钟，最多 32 条；
+- 已解析的临时文件 id：按账号写入 `file-ids.json`，30 天有效，最多 64 条。
+
+本地多连接代理把文件切块，由 8 个线程并发拉取；起播先凑齐开头 1 MiB 窗口，
+再放开全部并发。所有 CDN 节点都冷却后，代理按 10 秒节流刷新一次直链，保留
+已下载分块和播放器连接；刷新后仍失败才让本次播放报错。
+
+### 5.5 BT 串流与后台下载
+
+```text
+磁力 / .torrent URL
+  → 读取本地元数据缓存；没有才联网解析
+  → 选视频；合集无法确定集数时发出 Candidates
+  → only_files = 当前视频 + 匹配字幕
+  → 播放模式：本地 127.0.0.1 Range 服务 → mpv
+  → 下载模式：不启动 HTTP，服务下完选中文件
+```
+
+播放退出时，已选定文件且未完成的 BT 会话可以转成后台任务；`Downloads` 接管
+会话与事件队列，继续在后台下载。任务元数据写入 state 目录，进程退出后未完成
+任务在下次启动时标记为「已中断」，由用户决定继续或删除。
+
+### 5.6 内嵌播放器
+
+```text
+PlayerRust
+  → embed::start
+      ├─ 创建 UnixStream 对，替换 mpv 的 WAYLAND_SOCKET
+      ├─ ani-qt-embed-mpv 线程运行 libmpv
+      └─ 代理线程接收 mpv 的 Wayland 请求
+            └─ 截获 dmabuf / shm 帧
+                  → C++ WaylandVideoSurface
+                        → 父窗口下的 wl_subsurface
+                              → 合成器直接合成
+```
+
+QML 只画控制条、标题、加载环等 2D 内容；窗口背景透明，视频 surface 在 Qt
+内容下层。mpv 的 OSC、OSD 和原生窗口都不参与交互，按键由 QML 转发。
+
+视频链路的取舍：
+
+- 只支持 Wayland（KWin 验证；需要合成器支持 `linux-dmabuf` / `viewporter`，
+  缺失时回退 shm）；
+- 父窗口必须透明，Qt 侧不能再画不透明背景盖住视频；
+- mpv 自己的 OSC / 键位 / OSD 不参与交互，按键由 QML 转发；
+- 不走 `QQuickFramebufferObject`，避免多一次 GPU 拷贝和与 Qt 渲染线程的耦合。
+
+`embed` 线程把结果回投成 `StartEvent`：
+
+- `Ready`：首帧文件已加载，字幕已挂载；
+- `Progress`：约每 5 秒汇总一次播放位置；
+- `Stopped`：正常停止或 EOF，带最后进度；
+- `Failed` / `Cancelled`：失败或主动取消。
+
+所有事件带 `embed_generation`；换片后旧会话的迟到事件不会影响新会话。
+
+### 5.7 进度、已看与连播
+
+- 播放中由 `ProgressTracker` 按 5 秒聚合，GUI 同时从 mpv 轮询实时位置。
+- 少于 5 秒不创建续播记录；达到 90% 视为看完；10 分钟以上长片额外允许最后
+  100 秒算完成。
+- 达到阈值时发 `watchedThresholdReached`，由 QML 调 Bangumi 桥接写回；
+  `autoMarkWatched` 关闭时不发。
+- 自然 EOF 且已看完才发 `playbackEnded`，QML 据此连播；提前 EOF 会忽略，
+  避免片源问题误标已看或跳集。
+- 同一集用 key 去重，防止进度轮询重复触发写回或连播。
+
+## 6. 持久化与安全边界
+
+### 6.1 钥匙串
+
+系统钥匙串 service 固定为 `io.ani.AniQt`：
+
+| 用户名 | 内容 |
+| --- | --- |
+| `bangumi.oauth` | Bangumi access / refresh token 等会话 JSON |
+| `pikpak.session` | PikPak 会话与令牌 |
+| `pikpak.credentials` | 用户明确选择保存的用户名与密码 |
+
+钥匙串不可用时会话操作直接失败并提示，不会写明文文件。
+
+### 6.2 state 目录
+
+默认根目录为 `$XDG_STATE_HOME/ani-qt`，未设置时为 `~/.local/state/ani-qt`：
+
+| 文件 | 内容 |
+| --- | --- |
+| `playback.json` | 观看历史、播放位置、来源与完成状态 |
+| `downloads.json` | 后台下载任务记录 |
+| `player.json` | 音量、静音、倍速、字幕样式、语言偏好等 |
+| `search-history.json` | 最近 8 条搜索词 |
+| `home-hidden.json` | 首页手动移除的条目与隐藏时间 |
+| `pikpak/device-id` | PikPak 设备 id（权限 0600） |
+| `pikpak/file-ids.json` | 临时文件 id 缓存 |
+
+### 6.3 cache 目录
+
+默认根目录为 `$XDG_CACHE_HOME/ani-qt`：
+
+| 路径 | 内容 |
+| --- | --- |
+| `bangumi/v1/` | Bangumi API 缓存、会话快照、待同步记录、AniList 映射与时刻 |
+| `bt/` | BT 选择性下载的视频与字幕 |
+| `meta/` | `.torrent` 元数据缓存（最多 256 条） |
+| `subs/` | 外挂字幕临时文件 |
+| `shaders/anime4k-v4.0.1/` | 内置 Anime4K 着色器 |
+| `qml-network/` | Qt 网络图片磁盘缓存（上限 256 MB） |
+
+PikPak 本地串流使用预分配临时文件，打开后立即 unlink，退出时由内核回收；
+优先放 cache 目录，失败时回退系统临时目录。
+
+### 6.4 隐私与日志
+
+- 直链和带签名的 URL 不写日志；`mask_url` 只保留主机名。
+- 观看历史的 source key 使用类型前缀 + FNV-1a 哈希，不暴露完整磁力或 URL。
+- BT / PikPak 本地 HTTP 只绑定 `127.0.0.1`，URL 带随机令牌。
+- 会话快照只含昵称、头像地址和收藏列表，不含 token 或密码。
+
+## 7. 失败处理与回退
+
+| 场景 | 行为 |
+| --- | --- |
+| PikPak 未登录 / 未启用 | 直接走 BT，不报错 |
+| PikPak 取链失败 / 超时 | 回退同一条候选的 BT |
+| PikPak 播放中所有节点失败 | 按 10 秒节流刷新直链；仍失败则结束本次播放 |
+| 自动选源候选快速失败 | 最多再试下一条 |
+| BT 启动慢 / 超时 | 停止并保留候选，等用户手动换源 |
+| Bangumi 会话校验网络失败 | 1 / 2 / 4 秒退避重试，继续显示上次内容 |
+| Bangumi 写回失败 | 回滚乐观更新并提示 |
+| 下载中退出程序 | 任务标记为已中断，下次可继续 |
+
+超时常量集中在 `src/cxxqt_object.rs`：
+
+| 常量 | 值 | 用途 |
+| --- | --- | --- |
+| `AUTO_PROBE_TIMEOUT` | 8 秒 | 自动选源探测 PikPak 缓存 |
+| `AUTO_PIKPAK_TIMEOUT` | 25 秒 | 自动选源的 PikPak 取链 |
+| `PIKPAK_RESOLVE_TIMEOUT` | 75 秒 | 手动播放的 PikPak 取链 |
+| `AUTO_BT_START_TIMEOUT` | 20 秒 | 自动选源的 BT 起播 |
+| `AUTO_PLAN_LIMIT` | 6 | 自动选源候选上限 |
+
+## 8. 构建与资源清单
+
+`build.rs` 是构建清单的唯一入口：
+
+- `QML_FILES`：所有 QML 文件，注册到 `io.ani` 模块；
+- `CPP_FILES` / `CPP_HEADERS`：C++ 源文件与头文件；
+- `CxxQtBuilder::files`：cxx-qt 桥接文件（`cxxqt_object.rs`、
+  `bangumi_bridge.rs`、`source_bridge.rs`、`pikpak_bridge.rs`、
+  `downloads.rs`）。
+
+新增 QML、C++ 或桥接文件时必须同步这里，否则不会编译或打包。`cpp/protocol/`
+下的 Wayland 协议代码由构建脚本生成后纳入版本管理，不要手改生成头。
+
+## 9. 已知限制与设计取舍
+
+- **只支持 Wayland**：X11 没有内嵌视频 surface 路径；离屏检查只能验证 QML
+  加载，不能验证真实视频输出、全屏和 HDR。
+- **单 PikPak worker**：账号与播放取链共用一条线程，令牌刷新只有一份状态；
+  代价是长时间取链会延迟同一时刻的账号命令。
+- **下载管理没有独立线程**：任务状态由 GUI tick 驱动，BT 本身仍在各自线程；
+  这减少了共享状态，但任务很多时状态刷新会受 tick 频率影响。
+- **自动选源只回退一次**：BT 死种可能长时间没有数据，因此慢失败不自动连续
+  换源。
+- **本地 HTTP 服务面向本机**：BT Range 服务与 PikPak 代理都只绑定回环地址，
+  依赖随机令牌，不做局域网共享。
+- **不持久化 PikPak 离线任务**：PikPak 只做秒传取链，应用退出后不保留远端
+  任务或下载队列。
+- **UI 设计稿只有静态页**：`design/home-redesign.html` 是视觉参考，不是可执行
+  组件库；实际样式以实现为准。
+
+## 10. 维护建议
+
+- 改播放链路前先确认三件事：谁拥有会话、取消信号是什么、事件 generation
+  在哪里校验。
+- 新增后台请求时沿用现有模式：`Command` + `Event` + `generation` + `tick`，
+  不要在 GUI 线程直接阻塞。
+- 新增持久化数据时先判断它属于 state 还是 cache，并考虑权限、版本号与损坏
+  文件容错。
+- 改 PikPak / BT / 搜源优先改独立 crate 并在 crate 内补测试，桥接层只做状态
+  转发。
+- 真实账号、真实磁力、tracker 和 KDE Wayland 真机验证仍需手动完成；mock
+  测试不等于真机验收。
