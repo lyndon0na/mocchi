@@ -78,7 +78,9 @@ Dialog {
 
             Label {
                 Layout.fillWidth: true
-                text: "按现有排序选一条；先查 PikPak 缓存，启动失败最多自动换一条"
+                text: dialog.backend && dialog.backend.pikpakEnabled
+                    ? "按现有排序选一条；先查 PikPak 缓存，启动失败最多自动换一条"
+                    : "按现有排序选一条；PikPak 已关闭，直接通过 BT 播放"
                 color: dialog.theme.textMuted
                 font.pixelSize: dialog.theme.fontMeta
                 elide: Text.ElideRight

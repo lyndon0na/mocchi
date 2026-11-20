@@ -75,6 +75,7 @@ pub mod qobject {
         #[qproperty(bool, auto_mark_watched, cxx_name = "autoMarkWatched", READ, NOTIFY = changed)]
         #[qproperty(bool, local_watch_uncollected, cxx_name = "localWatchUncollected", READ, NOTIFY = changed)]
         #[qproperty(bool, auto_play_next, cxx_name = "autoPlayNext", READ, NOTIFY = changed)]
+        #[qproperty(bool, pikpak_enabled, cxx_name = "pikpakEnabled", READ, NOTIFY = changed)]
         #[qproperty(bool, ended, READ, NOTIFY = changed)]
         #[qproperty(bool, bt_active, cxx_name = "btActive", READ, NOTIFY = changed)]
         #[qproperty(f64, bt_progress, cxx_name = "btProgress", READ, NOTIFY = changed)]
@@ -346,6 +347,10 @@ pub mod qobject {
         fn set_auto_play_next(self: Pin<&mut Self>, enabled: bool);
 
         #[qinvokable]
+        #[cxx_name = "setPikPakEnabled"]
+        fn set_pikpak_enabled(self: Pin<&mut Self>, enabled: bool);
+
+        #[qinvokable]
         #[cxx_name = "stop"]
         fn stop(self: Pin<&mut Self>);
 
@@ -422,6 +427,7 @@ pub struct PlayerRust {
     auto_mark_watched: bool,
     local_watch_uncollected: bool,
     auto_play_next: bool,
+    pikpak_enabled: bool,
     ended: bool,
     bt_active: bool,
     bt_progress: f64,
@@ -507,6 +513,7 @@ impl Default for PlayerRust {
             auto_mark_watched: saved.auto_mark_watched,
             local_watch_uncollected: saved.local_watch_uncollected,
             auto_play_next: saved.auto_play_next,
+            pikpak_enabled: saved.pikpak_enabled,
             ended: false,
             bt_active: false,
             bt_progress: 0.0,
@@ -758,6 +765,7 @@ impl PlayerRust {
             auto_mark_watched: self.auto_mark_watched,
             local_watch_uncollected: self.local_watch_uncollected,
             auto_play_next: self.auto_play_next,
+            pikpak_enabled: self.pikpak_enabled,
             sub_font_size: self.sub_font_size,
             sub_pos: self.sub_position,
             sub_color: self.sub_color.to_string(),
@@ -1128,6 +1136,7 @@ impl qobject::Player {
     pub fn open_magnet(mut self: Pin<&mut Self>, magnet: QString) {
         self.as_mut().rust_mut().clear_auto();
         let source = magnet.to_string();
+        let prefer_pikpak = self.as_ref().rust().pikpak_enabled && is_magnet(&source);
         let mut context = PlaybackContext::new(
             source.clone(),
             "磁力播放".to_owned(),
@@ -1140,8 +1149,13 @@ impl qobject::Player {
             String::new(),
             String::new(),
         );
-        context.meta.source_kind = Some(SourceKind::PikPak);
-        self.as_mut().open_playback_source(source, context, true);
+        context.meta.source_kind = Some(if prefer_pikpak {
+            SourceKind::PikPak
+        } else {
+            SourceKind::from_source(&source)
+        });
+        self.as_mut()
+            .open_playback_source(source, context, prefer_pikpak);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1159,6 +1173,7 @@ impl qobject::Player {
     ) {
         self.as_mut().rust_mut().clear_auto();
         let source = magnet.to_string();
+        let prefer_pikpak = self.as_ref().rust().pikpak_enabled && is_magnet(&source);
         let mut context = PlaybackContext::new(
             source.clone(),
             normal_title(title),
@@ -1171,8 +1186,13 @@ impl qobject::Player {
             cover.to_string(),
             String::new(),
         );
-        context.meta.source_kind = Some(SourceKind::PikPak);
-        self.as_mut().open_playback_source(source, context, true);
+        context.meta.source_kind = Some(if prefer_pikpak {
+            SourceKind::PikPak
+        } else {
+            SourceKind::from_source(&source)
+        });
+        self.as_mut()
+            .open_playback_source(source, context, prefer_pikpak);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1193,6 +1213,7 @@ impl qobject::Player {
         self.as_mut().rust_mut().clear_auto();
         let torrent = torrent_url.to_string();
         let source = magnet_for_infohash(&infohash.to_string()).unwrap_or_else(|| torrent.clone());
+        let prefer_pikpak = prefer_pikpak && self.as_ref().rust().pikpak_enabled;
         let mut context = PlaybackContext::new(
             source.clone(),
             normal_title(title),
@@ -1266,7 +1287,8 @@ impl qobject::Player {
         let cached_index = candidates.iter().position(|candidate| {
             candidate.prefer_pikpak && has_complete_cache(&candidate.source, episode)
         });
-        let probe_indices = if cached_index.is_some() {
+        let pikpak_enabled = self.as_ref().rust().pikpak_enabled;
+        let probe_indices = if !pikpak_enabled || cached_index.is_some() {
             Vec::new()
         } else {
             candidates
@@ -1625,6 +1647,7 @@ impl qobject::Player {
         prefer_pikpak: bool,
     ) {
         let source = source.trim().to_owned();
+        let prefer_pikpak = prefer_pikpak && self.as_ref().rust().pikpak_enabled;
         if source.is_empty() {
             self.as_mut().rust_mut().error = QString::from("没有种子地址");
             self.as_mut().notify();
@@ -2102,6 +2125,18 @@ impl qobject::Player {
                 return;
             }
             rust.auto_play_next = enabled;
+            rust.save_prefs();
+        }
+        self.as_mut().notify();
+    }
+
+    pub fn set_pikpak_enabled(mut self: Pin<&mut Self>, enabled: bool) {
+        {
+            let mut rust = self.as_mut().rust_mut();
+            if rust.pikpak_enabled == enabled {
+                return;
+            }
+            rust.pikpak_enabled = enabled;
             rust.save_prefs();
         }
         self.as_mut().notify();
