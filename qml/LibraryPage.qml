@@ -937,13 +937,14 @@ Item {
     ColumnLayout {
         anchors.fill: parent
         anchors.leftMargin: page.homeMargin
-        anchors.rightMargin: page.homeMargin
         anchors.topMargin: page.homeMargin
         anchors.bottomMargin: page.homeMargin
         spacing: theme.gapMd
 
         RowLayout {
             Layout.fillWidth: true
+            // 右边距只留给内容，Flickable 才能铺到窗口右边，滚动条贴边显示。
+            Layout.rightMargin: page.homeMargin
             spacing: theme.gapSm
 
             ColumnLayout {
@@ -1084,7 +1085,7 @@ Item {
 
                 Column {
                     id: homeColumn
-                    width: parent.width
+                    width: parent.width - page.homeMargin
                     spacing: theme.gapSection
 
                     HomeHero {
