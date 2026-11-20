@@ -1,77 +1,148 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<p align="center">
+  <img src="assets/icon.svg" width="72" height="72" alt="ani-qt">
+</p>
 
-# ani-qt
+<h1 align="center">ani-qt</h1>
 
-Linux 原生番剧客户端：Bangumi 管理番剧，BT 与 PikPak 秒传提供资源。
-技术栈与 kichi 一致：Rust + cxx-qt/QML + 进程内 libmpv + Wayland 原生 subsurface。
+<p align="center">
+  Linux 原生番剧客户端 · Bangumi 追番 · 多源搜源 · PikPak / BT 播放
+</p>
 
-当前已完成播放器骨架（M0/M2）、Bangumi 番剧管理（M1）、PikPak 底层 crate
-（M3）、BT 按需串流（M4）、设置页 / PikPak 账号会话（M5-1）与 PikPak 秒传
-取链接入播放（M5-2）；下一步是 M6 打包。
+<p align="center">
+  <img alt="License" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue">
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Linux%20%2F%20Wayland-lightgrey">
+  <img alt="Rust" src="https://img.shields.io/badge/rust-2021-orange">
+  <img alt="Qt" src="https://img.shields.io/badge/Qt-6-green">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.1.0-yellow">
+</p>
+
+ani-qt 是一个面向 Linux / Wayland 的桌面番剧客户端。它用 Bangumi 管理追番进度，
+从 AniBT、动漫花园、Mikan、Nyaa 聚合资源，优先走 PikPak 秒传，失败自动回退
+BT，并在同一窗口内用 libmpv 播放。
+
+> 当前为 `0.1.0` 预发布版本，源码构建可用；AppImage 与发行版安装包尚未提供。
+
+## 特点
+
+- **Linux 原生**：Rust + cxx-qt/QML，视频帧通过 Wayland subsurface 交给合成器，
+  不套 Electron，也不另开播放器窗口。
+- **Bangumi 驱动**：探索、搜索、收藏、详情与剧集列表都在应用内完成，已看、评分、
+  短评可以回写。
+- **多源自动选源**：按集数、字幕、分辨率和资源标签排序，优先探测 PikPak 缓存，
+  失败自动回退 BT。
+- **按需播放与下载**：BT 只下当前视频和匹配字幕；退出播放器后可转后台下载，
+  支持续传、补齐和缓存管理。
+
+## 功能
+
+### 番剧管理
+
+- Bangumi 探索、搜索、收藏、详情与剧集列表
+- 已看标记、批量标记、收藏分类、1–10 分评分与短评，失败自动回滚
+- 播放到 90% 自动标记已看；自然播完后 5 秒倒计时连播下一集，可关闭
+- 公开搜索无需登录；登录令牌只写入系统钥匙串
+
+### 播放
+
+- 单窗口内嵌 libmpv，支持本地视频、磁力与 PikPak 串流
+- 外挂字幕（ASS / SRT / SSA / VTT）、音轨 / 字幕轨切换、字幕样式实时预览
+- 章节刻度、全屏、快捷键、控制条自动隐藏
+- 播放进度、音量、静音、倍速和字幕样式会记住
+- 内置 Anime4K v4.0.1 三档超分，无需另装 mpv 着色器
+
+### 资源与下载
+
+- AniBT、动漫花园、Mikan、Nyaa 多站聚合，候选标注来源
+- 自动选源、手动换源、失败重试
+- 磁力优先 PikPak 秒传取链，未登录、无缓存或失败时回退 BT
+- BT 合集按当前集选片，后台下载支持续传、补齐、删除与下载中播放
+
+### 界面
+
+- 首页聚合「待看 / 等更新 / 继续」，按窗口宽度自适应
+- 拖动侧边栏右边缘的分隔线可调整宽度，双击恢复默认
+- 跟随系统浅色 / 深色模式，运行中切换即时生效
+- KDE Plasma Wayland 真机验证
 
 ## 快速开始
 
-Fedora 依赖：
+### 系统要求
+
+- Linux + Wayland 合成器
+- Rust 2021
+- Qt 6（Qt Quick / Qt Quick Controls 2）
+- libmpv、Wayland 开发库
+- 支持 `linux-dmabuf` / `viewporter` 的合成器；缺失时回退 shm
+
+当前只支持 Wayland，X11 未实现。
+
+### Fedora 依赖
 
 ```sh
 sudo dnf install rust cargo gcc gcc-c++ cmake mpv-devel wayland-devel \
     pkgconf-pkg-config qt6-qtbase-devel qt6-qtdeclarative-devel \
     kf6-qqc2-desktop-style
+```
+
+Fedora 自带的 `ffmpeg-free` 不含 H.264 / HEVC 等解码器，播放部分视频需要额外
+安装完整编解码器。
+
+### 构建与运行
+
+```sh
 cargo build
 ./target/debug/ani-qt [视频路径] [外挂字幕路径]
 ```
 
-Fedora 自带的 `ffmpeg-free` 不含 H.264 / HEVC 等解码器；完整编解码器、Toolbx
-构建、单测与调试变量见 [`docs/configuration.md`](docs/configuration.md)。
+也可以从 Bangumi 首页或搜索进入，不需要在命令行传视频路径。
 
-## 文档
+## 项目结构
 
-| 文档 | 内容 |
-| --- | --- |
-| [`docs/features.md`](docs/features.md) | 完整功能清单与 Anime4K |
-| [`docs/bangumi.md`](docs/bangumi.md) | Bangumi 登录、放送时刻、已看、收藏与评分 |
-| [`docs/playback.md`](docs/playback.md) | 内嵌播放器、字幕、进度续播、连播与快捷键 |
-| [`docs/resources.md`](docs/resources.md) | 选集搜源与自动选源 |
-| [`docs/pikpak.md`](docs/pikpak.md) | PikPak 账号、秒传优先与 BT 回退 |
-| [`docs/bt.md`](docs/bt.md) | BT 播放、后台下载与缓存 |
-| [`docs/configuration.md`](docs/configuration.md) | 构建、运行、测试、环境变量与桌面文件 |
-| [`docs/architecture.md`](docs/architecture.md) | 分层、线程模型、数据流与持久化 |
-| [`docs/verification.md`](docs/verification.md) | 测试与真机验证边界 |
-| [`docs/roadmap.md`](docs/roadmap.md) | 里程碑与后续计划 |
+```text
+src/          Rust 业务层与 cxx-qt 桥接
+qml/          QML 页面与组件
+cpp/          Wayland subsurface、mpv 嵌入与平台适配
+ani-bt/       librqbit 按需串流与本地 Range 服务
+ani-pikpak/   磁力解析、秒传与取链
+ani-source/   多站 RSS 聚合与排序
+```
 
-独立 crate：
-
-- [`ani-pikpak/README.md`](ani-pikpak/README.md)：磁力解析、秒传与播放直链
-- [`ani-bt/README.md`](ani-bt/README.md)：librqbit 按需串流与本地 Range 服务
-- [`ani-source/README.md`](ani-source/README.md)：多站 RSS 聚合与排序
-
-## 功能亮点
-
-- 同一窗口内播放本地视频，支持外挂字幕、音轨 / 字幕轨切换、字幕样式、章节与
-  全屏
-- Bangumi 探索 / 搜索 / 收藏 / 详情 / 剧集，支持已看、收藏分类、评分与短评写回
-- 点某一集自动聚合 AniBT、动漫花园、Mikan、Nyaa 搜源并开播
-- 磁力优先 PikPak 秒传取链，未登录、无缓存或失败时自动回退 BT
-- BT 合集按当前集选片，退出播放器自动转后台下载，支持续传、补齐与缓存管理
-- 播放进度、音量、静音、倍速与字幕样式会记住；支持 90% 自动已看与 5 秒连播
-- 内置 Anime4K v4.0.1 三档超分，无需另装 mpv 着色器
-- 首页按窗口宽度自适应，聚合同一季度的待看、等更新与继续观看
-- 界面跟随系统浅色 / 深色模式，KDE Plasma Wayland 真机验证
-
-完整清单见 [`docs/features.md`](docs/features.md)。
-
-## 平台
-
-当前只支持 Wayland；X11 未实现。内嵌播放需要合成器支持 `linux-dmabuf` /
-`viewporter`，缺失时回退 shm。
-
-## 路线
-
-M0–M5 与后续的下载、PikPak 串流、首页改版等迭代已完成，M6 打包待做。完整
-里程碑见 [`docs/roadmap.md`](docs/roadmap.md)。
+根 crate 依赖三个独立 crate，三个 crate 不反向依赖界面或 QML。
 
 ## 验证
 
-单元测试使用 mock / 临时目录，不访问真实 Bangumi、PikPak 账号或外网 tracker。
-真实账号、真实磁力与 KDE Wayland 真机验证仍需手动完成，详见
-[`docs/verification.md`](docs/verification.md)。
+```sh
+cargo test
+```
+
+单元测试使用 mock 与临时目录，不访问真实 Bangumi / PikPak 账号或外网 tracker。
+真实账号、真实磁力与 KDE Wayland 真机播放仍需手动验收。
+
+## 已知限制
+
+- 仅支持 Wayland；X11 未实现。
+- 内嵌播放依赖合成器的 `linux-dmabuf` / `viewporter` 支持，缺失时回退 shm。
+- PikPak 需要用户自己的账号；人机验证与令牌保存在系统钥匙串。
+- 预发布阶段暂未提供 AppImage 或发行版安装包。
+
+## 许可证
+
+本项目以 [GPL-3.0-or-later](LICENSE) 发布。第三方组件与移植代码的许可证见
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+## 致谢
+
+ani-qt 建立在以下开源项目之上：
+
+- [Bangumi](https://bgm.tv/)：番剧资料、收藏与进度
+- [mpv / libmpv](https://mpv.io/)：播放内核
+- [rqbit](https://github.com/ikatson/rqbit)：BT 下载与串流
+- [Anime4K](https://github.com/bloc97/Anime4K)：超分着色器
+- [cxx-qt](https://github.com/KDAB/cxx-qt)：Rust 与 Qt/QML 桥接
+- [Qt](https://www.qt.io/) / [KDE](https://kde.org/)：界面与桌面集成
+
+## 免责声明
+
+ani-qt 不提供、不托管任何视频内容，与 Bangumi、PikPak 及各资源索引站没有隶属
+关系。应用中的资源来自公开索引站或用户自行提供的链接；请仅将本项目用于个人
+学习与研究，并遵守当地法律法规和内容源站的使用条款。
