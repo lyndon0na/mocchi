@@ -301,7 +301,6 @@ pub(super) fn run(
             Some(Ok(Event::EndFile(reason))) => {
                 if reason == libmpv2_sys::mpv_end_file_reason_MPV_END_FILE_REASON_EOF {
                     reached_eof = true;
-                    tracker.mark_reached_end();
                     break;
                 }
                 // 首次打不开多半是 CDN 还没准备好签名直链（403），

@@ -2812,17 +2812,26 @@ impl qobject::Player {
                 StartEvent::Stopped { progress, end } => {
                     let meta = rust.current.as_ref().map(|context| context.meta.clone());
                     let mut finished = false;
+                    let mut natural_end = false;
                     if let Some(progress) = progress {
-                        finished = end == EndReason::Eof
-                            || is_finished(progress.seconds, progress.duration);
+                        finished = is_finished(progress.seconds, progress.duration);
+                        natural_end = end == EndReason::Eof && finished;
+                        if end == EndReason::Eof && !finished {
+                            eprintln!(
+                                "[ani-qt] 忽略提前 EOF：{} / {} 秒，不标记已看或连播",
+                                progress.seconds, progress.duration
+                            );
+                        }
                         rust.record_progress(progress.seconds, progress.duration, finished);
+                    } else if end == EndReason::Eof {
+                        eprintln!("[ani-qt] 忽略没有播放进度的 EOF");
                     }
                     if finished {
                         if let Some(meta) = meta.clone() {
                             watched_events.push(meta);
                         }
                     }
-                    if end == EndReason::Eof {
+                    if natural_end {
                         if let Some(meta) = meta {
                             ended_events.push(meta);
                         }
@@ -2838,9 +2847,15 @@ impl qobject::Player {
                     rust.bt_picker_json = QString::default();
                     rust.bt_picker_hint = 0.0;
                     rust.bt_picker_visible = false;
-                    rust.ended = end == EndReason::Eof;
+                    rust.ended = natural_end;
                     rust.current = None;
-                    rust.status = QString::from("已停止");
+                    rust.status = QString::from(if natural_end {
+                        "播放结束"
+                    } else if end == EndReason::Eof {
+                        "播放中断：片源提前结束"
+                    } else {
+                        "已停止"
+                    });
                     changed = true;
                 }
                 StartEvent::Progress { progress } => {
@@ -2975,7 +2990,11 @@ impl qobject::Player {
             let volume = embed::volume();
             let muted = embed::muted();
             let speed = embed::speed();
-            let ended = embed::eof_reached();
+            let ended = embed::eof_reached()
+                && is_finished(
+                    position.max(0.0).floor() as u64,
+                    duration.max(0.0).floor() as u64,
+                );
             if (rust.position - position).abs() > 0.001 {
                 rust.position = position;
                 changed = true;

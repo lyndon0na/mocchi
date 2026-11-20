@@ -18,7 +18,6 @@ pub(super) struct ProgressTracker {
     duration: Option<f64>,
     last_emitted: Option<PlaybackProgress>,
     last_emit_at: Instant,
-    reached_end: bool,
 }
 
 impl ProgressTracker {
@@ -33,7 +32,6 @@ impl ProgressTracker {
             duration: None,
             last_emitted: None,
             last_emit_at: now,
-            reached_end: false,
         };
         tracker.update_values(position, duration);
         if tracker.duration.is_none() {
@@ -58,11 +56,6 @@ impl ProgressTracker {
             .get("event")
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default();
-        if event == "end-file" {
-            self.reached_end =
-                value.get("reason").and_then(serde_json::Value::as_str) == Some("eof");
-            return;
-        }
         if event != "property-change" {
             return;
         }
@@ -106,16 +99,6 @@ impl ProgressTracker {
         self.current()
     }
 
-    /// 内嵌播放的 `end-file` 事件不走 JSON，由调用方直接告知「自然播完」。
-    pub(super) fn mark_reached_end(&mut self) {
-        self.reached_end = true;
-    }
-
-    /// 播放器是否发过 `end-file(reason=eof)`（mpv / VLC 近似判断）。
-    pub(super) fn reached_end(&self) -> bool {
-        self.reached_end
-    }
-
     fn current(&self) -> Option<PlaybackProgress> {
         let duration = self.duration?;
         let duration = duration.floor();
@@ -126,12 +109,6 @@ impl ProgressTracker {
         let last_second = duration.saturating_sub(1);
         if last_second == 0 {
             return None;
-        }
-        if self.reached_end {
-            return Some(PlaybackProgress {
-                seconds: last_second,
-                duration,
-            });
         }
         let position = self.position?;
         let seconds = position.floor().clamp(0.0, last_second as f64);
@@ -220,16 +197,9 @@ mod tests {
     }
 
     #[test]
-    fn only_eof_uses_the_last_second_but_manual_quit_does_not() {
+    fn keeps_the_observed_position_after_eof() {
         let started = Instant::now();
-        let mut tracker = ProgressTracker::new(Some(0.5), Some(120.8), None, started);
-        assert_eq!(tracker.final_progress(), None);
-
-        tracker.observe(&serde_json::json!({
-            "event": "end-file",
-            "reason": "quit"
-        }));
-        assert_eq!(tracker.final_progress(), None, "手动关闭不是看完");
+        let mut tracker = ProgressTracker::new(Some(240.2), Some(401.5), None, started);
 
         tracker.observe(&serde_json::json!({
             "event": "end-file",
@@ -238,10 +208,20 @@ mod tests {
         assert_eq!(
             tracker.final_progress(),
             Some(PlaybackProgress {
-                seconds: 119,
-                duration: 120
+                seconds: 240,
+                duration: 401
             }),
-            "自然播放到结尾上报片尾前一秒，由界面显示 100%"
+            "中途 EOF 不能被伪装成片尾，否则会误标已看"
+        );
+
+        let near_end = ProgressTracker::new(Some(400.9), Some(401.5), None, started);
+        assert_eq!(
+            near_end.final_progress(),
+            Some(PlaybackProgress {
+                seconds: 400,
+                duration: 401
+            }),
+            "真实片尾仍会落在完成阈值内"
         );
     }
 }
