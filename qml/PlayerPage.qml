@@ -1561,7 +1561,7 @@ Item {
                     Rectangle {
                         anchors.bottom: parent.bottom
                         width: parent.width
-                        height: parent.height * volumeSlider.visualPosition
+                        height: parent.height * volumeSlider.position
                         radius: parent.radius
                         color: page.theme.mediaText
                     }
