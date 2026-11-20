@@ -16,6 +16,7 @@ use ani_bt::{
 };
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::QString;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::history::HistoryStore;
@@ -102,6 +103,7 @@ struct StoreFile {
     tasks: Vec<TaskRecord>,
 }
 
+#[derive(Clone)]
 struct CacheOwner {
     source: String,
     title: String,
@@ -513,6 +515,23 @@ impl Downloads {
                 });
         }
 
+        // 同一部番的每一集通常是独立 magnet，source 无法串起来；再按去掉
+        // 字幕组 / 集数 / 画质后的文件名匹配一次，让 06、07 这类后补缓存
+        // 也能归到已有条目下面。
+        let mut subject_owners = HashMap::<String, CacheOwner>::new();
+        for resource in &resources {
+            let Some(owner) = owners.get(&resource.cache_key) else {
+                continue;
+            };
+            if owner.subject_id <= 0 {
+                continue;
+            }
+            let key = release_title_key(&resource.file_name);
+            if !key.is_empty() {
+                subject_owners.entry(key).or_insert_with(|| owner.clone());
+            }
+        }
+
         let mut groups = HashMap::<String, CacheGroupView>::new();
         let non_complete_keys = self
             .tasks
@@ -526,17 +545,25 @@ impl Downloads {
             if non_complete_keys.contains(&item_key) {
                 continue;
             }
-            let owner = owners.get(&resource.cache_key);
-            let source = owner
+            let direct_owner = owners.get(&resource.cache_key);
+            let matched_owner = subject_owners.get(&release_title_key(&resource.file_name));
+            let owner = direct_owner
+                .filter(|owner| owner.subject_id > 0)
+                .or(matched_owner)
+                .or(direct_owner);
+            let source = direct_owner
                 .map(|owner| owner.source.clone())
                 .filter(|source| !source.is_empty())
-                .unwrap_or_else(|| {
-                    format!("magnet:?xt=urn:btih:{}", resource.infohash)
-                });
-            let title = owner
+                .unwrap_or_else(|| format!("magnet:?xt=urn:btih:{}", resource.infohash));
+            let title = direct_owner
                 .map(|owner| owner.title.clone())
                 .filter(|title| !title.is_empty())
-                .unwrap_or_else(|| resource.torrent_name.clone());
+                .unwrap_or_else(|| {
+                    matched_owner
+                        .map(|owner| owner.subject_title.clone())
+                        .filter(|title| !title.is_empty())
+                        .unwrap_or_else(|| resource.torrent_name.clone())
+                });
             let subject_id = owner.map(|owner| owner.subject_id).unwrap_or(0);
             let subject_title = owner
                 .map(|owner| owner.subject_title.clone())
@@ -884,6 +911,63 @@ fn resource_key(cache_key: &str, episode: Option<u32>) -> String {
     format!("{cache_key}:{}", episode.unwrap_or(0))
 }
 
+/// 去掉字幕组、集数、画质等发布信息，只留下可用于跨 magnet 归组的番剧名。
+fn release_title_key(name: &str) -> String {
+    static BRACKETS: OnceLock<Regex> = OnceLock::new();
+    static CHINESE_EPISODE: OnceLock<Regex> = OnceLock::new();
+    static SEASON_EPISODE: OnceLock<Regex> = OnceLock::new();
+    static TRAILING_EPISODE: OnceLock<Regex> = OnceLock::new();
+    static TRAILING_QUALITY: OnceLock<Regex> = OnceLock::new();
+
+    let base = name
+        .rsplit(|ch| ch == '/' || ch == '\\')
+        .next()
+        .unwrap_or(name);
+    let stem = match base.rsplit_once('.') {
+        Some((stem, extension))
+            if (2..=4).contains(&extension.len())
+                && extension.bytes().all(|byte| byte.is_ascii_alphanumeric()) =>
+        {
+            stem
+        }
+        _ => base,
+    };
+
+    let mut cleaned = BRACKETS
+        .get_or_init(|| Regex::new(r"\[[^\]]*\]").unwrap())
+        .replace_all(stem, " ")
+        .into_owned();
+    cleaned = CHINESE_EPISODE
+        .get_or_init(|| Regex::new(r"第\s*\d+(?:\.\d+)?\s*[集话話]").unwrap())
+        .replace_all(&cleaned, " ")
+        .into_owned();
+    cleaned = SEASON_EPISODE
+        .get_or_init(|| Regex::new(r"(?i)[._\s-]+s\d{1,2}e\d{1,4}(?:v\d)?").unwrap())
+        .replace_all(&cleaned, " ")
+        .into_owned();
+    cleaned = cleaned.replace('.', " ").replace('_', " ");
+    cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    cleaned = TRAILING_EPISODE
+        .get_or_init(|| Regex::new(r"(?i)[\s._-]+(?:e|ep|episode)?\s*\d{1,4}(?:v\d)?$").unwrap())
+        .replace(&cleaned, "")
+        .into_owned();
+    cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    cleaned = TRAILING_QUALITY
+        .get_or_init(|| {
+            Regex::new(
+                r"(?i)(?:[\s._-]+(?:hevc|avc|x26[45]|h26[45]|10bit|8bit|aac|flac|webrip|web-dl|bdrip|bluray|1080p|720p|2160p|4k))+$",
+            )
+            .unwrap()
+        })
+        .replace(&cleaned, "")
+        .into_owned();
+    cleaned
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
 fn fnv1a(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf29ce484222325u64;
     for byte in bytes {
@@ -910,6 +994,39 @@ fn remove_empty_parents(path: &Path, root: &Path) {
             break;
         }
         current = dir.parent();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::release_title_key;
+
+    #[test]
+    fn release_title_key_ignores_episode_and_release_tags() {
+        let first = release_title_key(
+            "[Sakurato] Onaji Zemi no Someya-san ga Sexy Joyuu Datta Hanashi. [06][HEVC-10bit 1080P AAC][CHS&CHT].mkv",
+        );
+        let second = release_title_key(
+            "[Sakurato] Onaji Zemi no Someya-san ga Sexy Joyuu Datta Hanashi. [04][HEVC-10bit 1080P AAC][CHS&CHT].mkv",
+        );
+        assert_eq!(first, second);
+        assert_eq!(
+            first,
+            "onaji zemi no someya-san ga sexy joyuu datta hanashi"
+        );
+    }
+
+    #[test]
+    fn release_title_key_handles_common_release_shapes() {
+        assert_eq!(
+            release_title_key(
+                "[LoliHouse] FX Senshi Kurumi-chan - 08 [WebRip 1080p HEVC-10bit AAC ASSx2].mkv"
+            ),
+            "fx senshi kurumi-chan"
+        );
+        assert_eq!(release_title_key("Show.S01E03.1080p.mkv"), "show");
+        assert_eq!(release_title_key("Show 第12话.mkv"), "show");
+        assert_eq!(release_title_key("Show EP07.mp4"), "show");
     }
 }
 

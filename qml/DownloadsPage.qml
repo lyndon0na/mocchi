@@ -138,6 +138,7 @@ Item {
                             item: modelData
                             theme: page.theme
                             downloads: page.downloads
+                            groups: page.groups
                             onPlayRequested: function (id) { page.playRequested(id) }
                         }
                     }
@@ -160,6 +161,7 @@ Item {
                             item: modelData
                             theme: page.theme
                             downloads: page.downloads
+                            groups: page.groups
                             onPlayRequested: function (id) { page.playRequested(id) }
                         }
                     }
