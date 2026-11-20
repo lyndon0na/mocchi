@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use ani_bt::{
     cache_key, cached_file, cached_resources, local_cache, Config as BtConfig, Event as BtEvent,
@@ -20,6 +20,8 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::history::HistoryStore;
+use crate::media::{fnv1a, MediaRef};
+use crate::store;
 
 const STORE_VERSION: u32 = 1;
 const SAVE_INTERVAL: Duration = Duration::from_secs(1);
@@ -54,18 +56,8 @@ impl DownloadStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct TaskRecord {
     id: String,
-    source: String,
-    title: String,
-    subject_title: String,
-    subject_id: i32,
-    episode: f64,
-    #[serde(default)]
-    source_episode: Option<u32>,
-    episode_type: i32,
-    episode_id: i32,
-    episode_label: String,
-    cover: String,
-    subtitle: String,
+    #[serde(flatten)]
+    media: MediaRef,
     file_name: String,
     bytes: u64,
     total_bytes: u64,
@@ -83,28 +75,18 @@ impl TaskRecord {
     /// 续作的 Bangumi 集号可能是跨季连续的，而资源文件按本季重新编号；
     /// 有 `source_episode` 时必须以它为准，否则续传会选错文件。
     fn playback_episode(&self) -> Option<u32> {
-        playback_episode(self.episode, self.source_episode)
+        self.media.source_number()
     }
 
     fn cache_item_key(&self) -> String {
-        resource_key(&cache_key(&self.source), self.playback_episode())
+        resource_key(&cache_key(&self.media.source), self.playback_episode())
     }
 }
 
 /// 从播放器转交到下载管理器的一次任务。
 #[derive(Debug, Clone)]
 pub struct DownloadDraft {
-    pub source: String,
-    pub title: String,
-    pub subject_title: String,
-    pub subject_id: i32,
-    pub episode: f64,
-    pub source_episode: Option<u32>,
-    pub episode_type: i32,
-    pub episode_id: i32,
-    pub episode_label: String,
-    pub cover: String,
-    pub subtitle: String,
+    pub media: MediaRef,
     pub file_name: String,
 }
 
@@ -197,9 +179,12 @@ impl Downloads {
             if !task.record.status.active() {
                 continue;
             }
-            let complete =
-                local_cache(&config, &task.record.source, task.record.playback_episode())
-                    .is_complete();
+            let complete = local_cache(
+                &config,
+                &task.record.media.source,
+                task.record.playback_episode(),
+            )
+            .is_complete();
             if complete {
                 task.record.status = DownloadStatus::Complete;
                 task.record.bytes_per_second = 0;
@@ -230,24 +215,15 @@ impl Downloads {
         events: Arc<Mutex<Vec<BtEvent>>>,
         draft: DownloadDraft,
     ) -> String {
-        let id = task_id(&draft.source, draft.episode);
-        let now = now_secs();
+        let id = task_id(&draft.media.source, draft.media.episode);
+        let now = store::now_secs();
         if let Some(task) = self.tasks.iter_mut().find(|task| task.record.id == id) {
             if let Some(previous) = task.session.take() {
                 previous.stop();
             }
             task.session = Some(session);
             task.events = events;
-            task.record.source = draft.source;
-            task.record.title = draft.title;
-            task.record.subject_title = draft.subject_title;
-            task.record.subject_id = draft.subject_id;
-            task.record.episode = draft.episode;
-            task.record.episode_type = draft.episode_type;
-            task.record.episode_id = draft.episode_id;
-            task.record.episode_label = draft.episode_label;
-            task.record.cover = draft.cover;
-            task.record.subtitle = draft.subtitle;
+            task.record.media = draft.media;
             if !draft.file_name.is_empty() {
                 task.record.file_name = draft.file_name;
             }
@@ -268,17 +244,7 @@ impl Downloads {
             self.tasks.push(Task {
                 record: TaskRecord {
                     id: id.clone(),
-                    source: draft.source,
-                    title: draft.title,
-                    subject_title: draft.subject_title,
-                    subject_id: draft.subject_id,
-                    episode: draft.episode,
-                    source_episode: draft.source_episode,
-                    episode_type: draft.episode_type,
-                    episode_id: draft.episode_id,
-                    episode_label: draft.episode_label,
-                    cover: draft.cover,
-                    subtitle: draft.subtitle,
+                    media: draft.media,
                     file_name: draft.file_name,
                     bytes: 0,
                     total_bytes: 0,
@@ -348,7 +314,7 @@ impl Downloads {
                             task.record.error =
                                 String::from("种子里有多个视频，无法自动确定要下载哪一集");
                         }
-                        task.record.updated_at = now_secs();
+                        task.record.updated_at = store::now_secs();
                         changed = true;
                     }
                     BtEvent::Streaming {
@@ -364,7 +330,7 @@ impl Downloads {
                         ..
                     } => {
                         if !title.is_empty() {
-                            task.record.title = title;
+                            task.record.media.title = title;
                         }
                         if !file_name.is_empty() {
                             task.record.file_name = file_name;
@@ -373,7 +339,7 @@ impl Downloads {
                         if task.record.status.active() {
                             task.record.status = DownloadStatus::Downloading;
                         }
-                        task.record.updated_at = now_secs();
+                        task.record.updated_at = store::now_secs();
                         changed = true;
                     }
                     BtEvent::Progress {
@@ -385,7 +351,7 @@ impl Downloads {
                         task.record.bytes = bytes;
                         task.record.total_bytes = total_bytes;
                         task.record.bytes_per_second = bytes_per_second;
-                        task.record.updated_at = now_secs();
+                        task.record.updated_at = store::now_secs();
                         if finished {
                             task.record.status = DownloadStatus::Complete;
                             task.record.bytes_per_second = 0;
@@ -412,7 +378,7 @@ impl Downloads {
                         task.record.status = DownloadStatus::Failed;
                         task.record.bytes_per_second = 0;
                         task.record.error = reason;
-                        task.record.updated_at = now_secs();
+                        task.record.updated_at = store::now_secs();
                         changed = true;
                     }
                     BtEvent::Stopped => {
@@ -421,7 +387,7 @@ impl Downloads {
                             task.record.status = DownloadStatus::Interrupted;
                             task.record.bytes_per_second = 0;
                             task.record.error = String::from("下载已停止");
-                            task.record.updated_at = now_secs();
+                            task.record.updated_at = store::now_secs();
                         }
                         changed = true;
                     }
@@ -483,11 +449,11 @@ impl Downloads {
                 };
                 serde_json::json!({
                     "id": record.id,
-                    "title": record.title,
-                    "subject_title": record.subject_title,
-                    "episode": record.episode,
-                    "episode_label": record.episode_label,
-                    "cover": record.cover,
+                    "title": record.media.title,
+                    "subject_title": record.media.subject_title,
+                    "episode": record.media.episode,
+                    "episode_label": record.media.episode_label,
+                    "cover": record.media.cover,
                     "file_name": record.file_name,
                     "bytes": record.bytes,
                     "total_bytes": record.total_bytes,
@@ -521,25 +487,25 @@ impl Downloads {
         let mut owners = HashMap::<String, CacheOwner>::new();
         for task in &self.tasks {
             owners
-                .entry(cache_key(&task.record.source))
+                .entry(cache_key(&task.record.media.source))
                 .or_insert_with(|| CacheOwner {
-                    source: task.record.source.clone(),
-                    title: task.record.title.clone(),
-                    subject_title: task.record.subject_title.clone(),
-                    subject_id: task.record.subject_id,
-                    cover: task.record.cover.clone(),
+                    source: task.record.media.source.clone(),
+                    title: task.record.media.title.clone(),
+                    subject_title: task.record.media.subject_title.clone(),
+                    subject_id: task.record.media.subject_id,
+                    cover: task.record.media.cover.clone(),
                 });
         }
         let history = HistoryStore::new();
         for item in history.entries() {
             owners
-                .entry(cache_key(&item.source))
+                .entry(cache_key(&item.media.source))
                 .or_insert_with(|| CacheOwner {
-                    source: item.source.clone(),
-                    title: item.title.clone(),
-                    subject_title: item.subject_title.clone(),
-                    subject_id: item.subject_id,
-                    cover: item.cover.clone(),
+                    source: item.media.source.clone(),
+                    title: item.media.title.clone(),
+                    subject_title: item.media.subject_title.clone(),
+                    subject_id: item.media.subject_id,
+                    cover: item.media.cover.clone(),
                 });
         }
 
@@ -677,8 +643,12 @@ impl Downloads {
             .tasks
             .iter()
             .filter(|task| {
-                cached_file(&config, &task.record.source, task.record.playback_episode())
-                    .is_some_and(|cached| cached == path)
+                cached_file(
+                    &config,
+                    &task.record.media.source,
+                    task.record.playback_episode(),
+                )
+                .is_some_and(|cached| cached == path)
             })
             .map(|task| task.record.id.clone())
             .collect::<Vec<_>>();
@@ -707,7 +677,7 @@ impl Downloads {
             task.record.note = String::from("已取消，已下载部分会保留");
         }
         task.record.bytes_per_second = 0;
-        task.record.updated_at = now_secs();
+        task.record.updated_at = store::now_secs();
         self.save_now();
     }
 
@@ -719,7 +689,7 @@ impl Downloads {
             return;
         }
         let record = self.tasks[index].record.clone();
-        if record.source.trim().is_empty() {
+        if record.media.source.trim().is_empty() {
             self.tasks[index].record.status = DownloadStatus::Failed;
             self.tasks[index].record.error = String::from("下载来源为空");
             return;
@@ -727,7 +697,7 @@ impl Downloads {
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&events);
         let session = BtSession::start_download(
-            &record.source,
+            &record.media.source,
             BtConfig::from_env(),
             record.playback_episode(),
             move |event| push_event(&sink, event),
@@ -739,12 +709,12 @@ impl Downloads {
                 self.tasks[index].record.status = DownloadStatus::Preparing;
                 self.tasks[index].record.error.clear();
                 self.tasks[index].record.note = String::from("正在准备下载");
-                self.tasks[index].record.updated_at = now_secs();
+                self.tasks[index].record.updated_at = store::now_secs();
             }
             Err(reason) => {
                 self.tasks[index].record.status = DownloadStatus::Failed;
                 self.tasks[index].record.error = reason;
-                self.tasks[index].record.updated_at = now_secs();
+                self.tasks[index].record.updated_at = store::now_secs();
             }
         }
         self.save_now();
@@ -752,23 +722,14 @@ impl Downloads {
 
     /// 从本地缓存扫描出的条目直接排队下载，不需要先打开播放器。
     pub fn enqueue(&mut self, draft: DownloadDraft) -> String {
-        let id = task_id(&draft.source, draft.episode);
-        let now = now_secs();
+        let id = task_id(&draft.media.source, draft.media.episode);
+        let now = store::now_secs();
         let mut start = true;
         if let Some(task) = self.tasks.iter_mut().find(|task| task.record.id == id) {
             if task.record.status.active() || task.record.status == DownloadStatus::Complete {
                 start = false;
             }
-            task.record.title = draft.title;
-            task.record.subject_title = draft.subject_title;
-            task.record.subject_id = draft.subject_id;
-            task.record.episode = draft.episode;
-            task.record.source_episode = draft.source_episode;
-            task.record.episode_type = draft.episode_type;
-            task.record.episode_id = draft.episode_id;
-            task.record.episode_label = draft.episode_label;
-            task.record.cover = draft.cover;
-            task.record.subtitle = draft.subtitle;
+            task.record.media = draft.media;
             if !draft.file_name.is_empty() {
                 task.record.file_name = draft.file_name;
             }
@@ -782,17 +743,7 @@ impl Downloads {
             self.tasks.push(Task {
                 record: TaskRecord {
                     id: id.clone(),
-                    source: draft.source,
-                    title: draft.title,
-                    subject_title: draft.subject_title,
-                    subject_id: draft.subject_id,
-                    episode: draft.episode,
-                    source_episode: draft.source_episode,
-                    episode_type: draft.episode_type,
-                    episode_id: draft.episode_id,
-                    episode_label: draft.episode_label,
-                    cover: draft.cover,
-                    subtitle: draft.subtitle,
+                    media: draft.media,
                     file_name: draft.file_name,
                     bytes: 0,
                     total_bytes: 0,
@@ -826,9 +777,11 @@ impl Downloads {
         }
         if delete_files {
             let config = BtConfig::from_env();
-            if let Some(path) =
-                cached_file(&config, &task.record.source, task.record.playback_episode())
-            {
+            if let Some(path) = cached_file(
+                &config,
+                &task.record.media.source,
+                task.record.playback_episode(),
+            ) {
                 let _ = fs::remove_file(&path);
                 remove_empty_parents(&path, &config.download_dir);
             }
@@ -842,17 +795,7 @@ impl Downloads {
             .iter()
             .find(|task| task.record.id == id)
             .map(|task| DownloadDraft {
-                source: task.record.source.clone(),
-                title: task.record.title.clone(),
-                subject_title: task.record.subject_title.clone(),
-                subject_id: task.record.subject_id,
-                episode: task.record.episode,
-                source_episode: task.record.source_episode,
-                episode_type: task.record.episode_type,
-                episode_id: task.record.episode_id,
-                episode_label: task.record.episode_label.clone(),
-                cover: task.record.cover.clone(),
-                subtitle: task.record.subtitle.clone(),
+                media: task.record.media.clone(),
                 file_name: task.record.file_name.clone(),
             })
     }
@@ -874,30 +817,11 @@ impl Downloads {
     fn save_now(&mut self) {
         self.dirty = false;
         self.saved_at = Instant::now();
-        let Some(parent) = self.path.parent() else {
-            return;
-        };
-        if fs::create_dir_all(parent).is_err() {
-            return;
-        }
         let file = StoreFile {
             version: STORE_VERSION,
             tasks: self.tasks.iter().map(|task| task.record.clone()).collect(),
         };
-        let Ok(bytes) = serde_json::to_vec(&file) else {
-            return;
-        };
-        let temp = self
-            .path
-            .with_extension(format!("tmp-{}", std::process::id()));
-        if fs::write(&temp, bytes).is_err() {
-            let _ = fs::remove_file(&temp);
-            return;
-        }
-        set_private_file(&temp);
-        if fs::rename(&temp, &self.path).is_err() {
-            let _ = fs::remove_file(&temp);
-        }
+        let _ = store::write_json_atomic(&self.path, &file);
     }
 }
 
@@ -905,20 +829,6 @@ fn push_event(events: &Arc<Mutex<Vec<BtEvent>>>, event: BtEvent) {
     if let Ok(mut queue) = events.lock() {
         queue.push(event);
     }
-}
-
-fn episode_number(episode: f64) -> Option<u32> {
-    if episode.is_finite() && episode >= 1.0 {
-        let value = episode.round();
-        if value <= f64::from(u32::MAX) {
-            return Some(value as u32);
-        }
-    }
-    None
-}
-
-fn playback_episode(episode: f64, source_episode: Option<u32>) -> Option<u32> {
-    source_episode.or_else(|| episode_number(episode))
 }
 
 fn task_id(source: &str, episode: f64) -> String {
@@ -989,22 +899,6 @@ fn release_title_key(name: &str) -> String {
         .to_lowercase()
 }
 
-fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf29ce484222325u64;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    hash
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0)
-}
-
 fn remove_empty_parents(path: &Path, root: &Path) {
     let mut current = path.parent();
     while let Some(dir) = current {
@@ -1020,13 +914,14 @@ fn remove_empty_parents(path: &Path, root: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::{playback_episode, release_title_key};
+    use super::release_title_key;
+    use crate::media::EpisodeRef;
 
     #[test]
     fn source_episode_wins_when_selecting_a_cached_file() {
-        assert_eq!(playback_episode(55.0, Some(3)), Some(3));
-        assert_eq!(playback_episode(55.0, None), Some(55));
-        assert_eq!(playback_episode(0.0, None), None);
+        assert_eq!(EpisodeRef::new(55.0, Some(3)).source_number(), Some(3));
+        assert_eq!(EpisodeRef::new(55.0, None).source_number(), Some(55));
+        assert_eq!(EpisodeRef::new(0.0, None).source_number(), None);
     }
 
     #[test]
@@ -1056,33 +951,42 @@ mod tests {
         assert_eq!(release_title_key("Show 第12话.mkv"), "show");
         assert_eq!(release_title_key("Show EP07.mp4"), "show");
     }
+
+    #[test]
+    fn legacy_flat_download_json_still_loads() {
+        let record: super::TaskRecord = serde_json::from_str(
+            r#"{
+                "id": "0000000000000001",
+                "source": "magnet:?xt=urn:btih:legacy",
+                "title": "测试番 · 第 3 集",
+                "subject_title": "测试番",
+                "subject_id": 42,
+                "episode": 3.0,
+                "source_episode": 2,
+                "episode_type": 0,
+                "episode_id": 9003,
+                "episode_label": "第 3 集",
+                "cover": "",
+                "subtitle": "",
+                "file_name": "show-03.mkv",
+                "bytes": 0,
+                "total_bytes": 0,
+                "bytes_per_second": 0,
+                "status": "preparing",
+                "error": "",
+                "note": "",
+                "created_at": 1,
+                "updated_at": 1
+            }"#,
+        )
+        .expect("legacy download");
+        assert_eq!(record.media.source_episode, Some(2));
+        assert_eq!(record.playback_episode(), Some(2));
+    }
 }
-
-#[cfg(unix)]
-fn set_private_file(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-}
-
-#[cfg(not(unix))]
-fn set_private_file(_path: &Path) {}
 
 fn default_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("ANI_DOWNLOADS_FILE") {
-        if !path.is_empty() {
-            return PathBuf::from(path);
-        }
-    }
-    let root = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .map(|home| home.join(".local").join("state"))
-        })
-        .unwrap_or_else(|| PathBuf::from(".ani-qt-state"));
-    root.join("ani-qt").join("downloads.json")
+    store::state_path("ANI_DOWNLOADS_FILE", "downloads.json")
 }
 
 #[cxx_qt::bridge]
@@ -1286,17 +1190,18 @@ impl qobject::Downloads {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             manager.enqueue(DownloadDraft {
-                source: source.to_string(),
-                title: title.to_string(),
-                subject_title: subject_title.to_string(),
-                subject_id,
-                episode,
-                source_episode: None,
-                episode_type: 0,
-                episode_id: 0,
-                episode_label: episode_label.to_string(),
-                cover: cover.to_string(),
-                subtitle: String::new(),
+                media: MediaRef {
+                    source: source.to_string(),
+                    title: title.to_string(),
+                    subject_title: subject_title.to_string(),
+                    subject_id,
+                    episode,
+                    episode_type: 0,
+                    episode_id: 0,
+                    episode_label: episode_label.to_string(),
+                    cover: cover.to_string(),
+                    ..MediaRef::default()
+                },
                 file_name: file_name.to_string(),
             });
         }

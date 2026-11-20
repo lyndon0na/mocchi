@@ -4,6 +4,7 @@ mod cxxqt_object;
 mod downloads;
 mod history;
 mod home_hidden;
+mod media;
 mod pikpak;
 mod pikpak_bridge;
 mod player;
@@ -14,6 +15,7 @@ mod session;
 mod settings;
 mod source_bridge;
 mod source_plan;
+mod store;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 

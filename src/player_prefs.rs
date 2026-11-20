@@ -1,8 +1,5 @@
 //! 播放器偏好（音量 / 静音 / 倍速 / 字幕样式 / 语言），跨视频和启动记忆。
 
-use std::fs;
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -10,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::player::embed::Anime4kMode;
 use crate::player::language::PreferredLanguage;
 use crate::settings;
+use crate::store;
 
 const STORE_VERSION: u32 = 1;
 pub const DEFAULT_VOLUME: i32 = 80;
@@ -151,35 +149,11 @@ impl PlayerPrefsStore {
 
     pub fn save(&mut self, prefs: PlayerPrefs) -> Result<(), String> {
         self.prefs = prefs.sanitized();
-        let parent = self
-            .path
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        fs::create_dir_all(parent).map_err(|error| format!("创建目录失败：{error}"))?;
         let file = StoreFile {
             version: STORE_VERSION,
             prefs: self.prefs.clone(),
         };
-        let bytes = serde_json::to_vec(&file).map_err(|error| format!("序列化失败：{error}"))?;
-        let temp = self
-            .path
-            .with_extension(format!("tmp-{}", std::process::id()));
-        let mut handle = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&temp)
-            .map_err(|error| format!("写入临时文件失败：{error}"))?;
-        handle
-            .write_all(&bytes)
-            .map_err(|error| format!("写入临时文件失败：{error}"))?;
-        drop(handle);
-        fs::rename(&temp, &self.path).map_err(|error| {
-            let _ = fs::remove_file(&temp);
-            format!("提交失败：{error}")
-        })
+        store::write_json_atomic(&self.path, &file)
     }
 }
 
@@ -190,27 +164,11 @@ impl Default for PlayerPrefsStore {
 }
 
 fn default_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("ANI_PLAYER_PREFS_FILE") {
-        if !path.is_empty() {
-            return PathBuf::from(path);
-        }
-    }
-    let root = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .map(|home| home.join(".local").join("state"))
-        })
-        .unwrap_or_else(|| PathBuf::from(".ani-qt-state"));
-    root.join("ani-qt").join("player.json")
+    store::state_path("ANI_PLAYER_PREFS_FILE", "player.json")
 }
 
 fn load(path: &Path) -> PlayerPrefs {
-    let Ok(bytes) = fs::read(path) else {
-        return PlayerPrefs::default();
-    };
-    let Ok(file) = serde_json::from_slice::<StoreFile>(&bytes) else {
+    let Some(file) = store::read_json::<StoreFile>(path) else {
         return PlayerPrefs::default();
     };
     if file.version != STORE_VERSION {
@@ -222,6 +180,7 @@ fn load(path: &Path) -> PlayerPrefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn loads_defaults_and_saves_rounded_values() {

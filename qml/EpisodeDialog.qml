@@ -349,10 +349,14 @@ Dialog {
         }
     }
 
+    function effectiveSourceEpisode() {
+        return sourceEpisode > 0 ? sourceEpisode : episodeNumber
+    }
+
     function search() {
         if (!source || subjectId <= 0 || episodeNumber <= 0)
             return
-        var sourceNumber = sourceEpisode > 0 ? sourceEpisode : episodeNumber
+        var sourceNumber = effectiveSourceEpisode()
         source.search(subjectId, episodeNumber, sourceNumber, JSON.stringify(titles || []))
     }
 
@@ -362,7 +366,7 @@ Dialog {
         // 外挂字幕候选继续走 BT，避免 PikPak 直链静默丢掉字幕文件。
         var preferPikPak = release.subtitle !== "EXTERNAL"
         var playEpisode = release.source_episode > 0
-            ? release.source_episode : (sourceEpisode > 0 ? sourceEpisode : episodeNumber)
+            ? release.source_episode : effectiveSourceEpisode()
         backend.openRelease(release.infohash || "", release.torrent_url || "",
                             preferPikPak, playTitle, subjectId, episodeNumber, playEpisode,
                             episodeType, subjectTitle, episodeLabel, subjectCover,
@@ -374,7 +378,7 @@ Dialog {
     function autoPlay() {
         if (!backend || releases.length === 0)
             return
-        var sourceNumber = sourceEpisode > 0 ? sourceEpisode : episodeNumber
+        var sourceNumber = effectiveSourceEpisode()
         backend.playBest(JSON.stringify(releases), playTitle, subjectId,
                          episodeNumber, sourceNumber, episodeType, subjectTitle,
                          episodeLabel, subjectCover, episodeId)

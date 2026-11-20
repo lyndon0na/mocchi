@@ -4,13 +4,13 @@
 //! 排序；接近片尾或自然播完的记录标记为完成，不再建议续播。
 
 use std::collections::HashSet;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::media::{MediaRef, PlaybackMeta, SourceKind};
 use crate::player::PlaybackProgress;
+use crate::store;
 
 const STORE_VERSION: u32 = 1;
 const MAX_ITEMS: usize = 100;
@@ -41,51 +41,11 @@ pub fn is_finished(position: u64, duration: u64) -> bool {
     ratio_done || position.saturating_add(FINISH_TAIL_SECONDS) >= duration
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SourceKind {
-    Local,
-    Magnet,
-    #[serde(rename = "pikpak")]
-    PikPak,
-    Torrent,
-}
-
-impl SourceKind {
-    pub fn from_source(source: &str) -> Self {
-        if source.starts_with("magnet:") {
-            Self::Magnet
-        } else if source.starts_with("http://") || source.starts_with("https://") {
-            Self::Torrent
-        } else {
-            Self::Local
-        }
-    }
-
-    /// 续播沿用上次实际播放方式：只有上次确实走 PikPak 才重新取链，
-    /// 回退 BT 的记录直接复用本地缓存。
-    pub fn resumes_with_pikpak(self) -> bool {
-        matches!(self, Self::PikPak)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HistoryItem {
     pub key: String,
-    pub subject_id: i32,
-    pub episode: f64,
-    #[serde(default)]
-    pub source_episode: Option<u32>,
-    pub episode_type: i32,
-    #[serde(default)]
-    pub episode_id: i32,
-    pub title: String,
-    pub subject_title: String,
-    pub episode_label: String,
-    pub cover: String,
-    pub source: String,
-    pub source_kind: SourceKind,
-    pub subtitle: String,
+    #[serde(flatten)]
+    pub media: MediaRef,
     pub position: u64,
     pub duration: u64,
     pub updated_at: u64,
@@ -93,6 +53,10 @@ pub struct HistoryItem {
 }
 
 impl HistoryItem {
+    pub fn source_kind(&self) -> SourceKind {
+        self.media.source_kind()
+    }
+
     pub fn progress(&self) -> f64 {
         if self.duration == 0 {
             0.0
@@ -113,43 +77,6 @@ impl HistoryItem {
             seconds: self.position,
             duration: self.duration,
         })
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct PlaybackMeta {
-    pub subject_id: i32,
-    pub episode: f64,
-    pub source_episode: Option<u32>,
-    pub episode_type: i32,
-    pub episode_id: i32,
-    pub title: String,
-    pub subject_title: String,
-    pub episode_label: String,
-    pub cover: String,
-    pub source: String,
-    pub source_kind: Option<SourceKind>,
-    pub subtitle: String,
-}
-
-impl PlaybackMeta {
-    pub fn key(&self) -> String {
-        if self.subject_id > 0 {
-            episode_key(self.subject_id, self.episode_type, self.episode)
-        } else {
-            match self.source_kind.unwrap_or(SourceKind::Local) {
-                SourceKind::Local => local_key(&self.source),
-                SourceKind::Magnet | SourceKind::PikPak | SourceKind::Torrent => source_key(
-                    self.source_kind.unwrap_or(SourceKind::Torrent),
-                    &self.source,
-                ),
-            }
-        }
-    }
-
-    fn source_kind(&self) -> SourceKind {
-        self.source_kind
-            .unwrap_or_else(|| SourceKind::from_source(&self.source))
     }
 }
 
@@ -180,14 +107,14 @@ impl<'a> From<&'a HistoryItem> for ContinueItem<'a> {
     fn from(item: &'a HistoryItem) -> Self {
         Self {
             key: &item.key,
-            subject_id: item.subject_id,
-            episode: item.episode,
-            episode_type: item.episode_type,
-            title: &item.title,
-            subject_title: &item.subject_title,
-            episode_label: &item.episode_label,
-            cover: &item.cover,
-            source_kind: item.source_kind,
+            subject_id: item.media.subject_id,
+            episode: item.media.episode,
+            episode_type: item.media.episode_type,
+            title: &item.media.title,
+            subject_title: &item.media.subject_title,
+            episode_label: &item.media.episode_label,
+            cover: &item.media.cover,
+            source_kind: item.source_kind(),
             position: item.position,
             duration: item.duration,
             progress: item.progress(),
@@ -260,23 +187,14 @@ impl HistoryStore {
             return false;
         }
 
+        let mut media = meta.clone();
+        media.source_kind = Some(meta.source_kind());
         let item = HistoryItem {
             key: key.clone(),
-            subject_id: meta.subject_id,
-            episode: meta.episode,
-            source_episode: meta.source_episode,
-            episode_type: meta.episode_type,
-            episode_id: meta.episode_id,
-            title: meta.title.clone(),
-            subject_title: meta.subject_title.clone(),
-            episode_label: meta.episode_label.clone(),
-            cover: meta.cover.clone(),
-            source: meta.source.clone(),
-            source_kind: meta.source_kind(),
-            subtitle: meta.subtitle.clone(),
+            media,
             position,
             duration,
-            updated_at: now_secs(),
+            updated_at: store::now_secs(),
             completed,
         };
 
@@ -285,10 +203,10 @@ impl HistoryStore {
             current.position == item.position
                 && current.duration == item.duration
                 && current.completed == item.completed
-                && current.source == item.source
-                && current.source_kind == item.source_kind
-                && current.title == item.title
-                && current.episode_id == item.episode_id
+                && current.media.source == item.media.source
+                && current.source_kind() == item.source_kind()
+                && current.media.title == item.media.title
+                && current.media.episode_id == item.media.episode_id
         });
         if unchanged {
             return false;
@@ -320,28 +238,11 @@ impl HistoryStore {
     }
 
     fn save(&self) -> Result<(), String> {
-        let parent = self
-            .path
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        fs::create_dir_all(parent).map_err(|error| format!("创建目录失败：{error}"))?;
-        set_dir_permissions(parent);
-
         let file = StoreFile {
             version: STORE_VERSION,
             items: self.items.clone(),
         };
-        let bytes = serde_json::to_vec(&file).map_err(|error| format!("序列化失败：{error}"))?;
-        let temp = self
-            .path
-            .with_extension(format!("tmp-{}", std::process::id()));
-        fs::write(&temp, bytes).map_err(|error| format!("写入临时文件失败：{error}"))?;
-        set_file_permissions(&temp);
-        fs::rename(&temp, &self.path).map_err(|error| {
-            let _ = fs::remove_file(&temp);
-            format!("提交失败：{error}")
-        })
+        store::write_json_atomic(&self.path, &file)
     }
 }
 
@@ -352,27 +253,11 @@ impl Default for HistoryStore {
 }
 
 fn default_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("ANI_HISTORY_FILE") {
-        if !path.is_empty() {
-            return PathBuf::from(path);
-        }
-    }
-    let root = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .map(|home| home.join(".local").join("state"))
-        })
-        .unwrap_or_else(|| PathBuf::from(".ani-qt-state"));
-    root.join("ani-qt").join("playback.json")
+    store::state_path("ANI_HISTORY_FILE", "playback.json")
 }
 
-fn load_items(path: &Path) -> Vec<HistoryItem> {
-    let Ok(bytes) = fs::read(path) else {
-        return Vec::new();
-    };
-    let Ok(file) = serde_json::from_slice::<StoreFile>(&bytes) else {
+fn load_items(path: &std::path::Path) -> Vec<HistoryItem> {
+    let Some(file) = store::read_json::<StoreFile>(path) else {
         return Vec::new();
     };
     if file.version != STORE_VERSION {
@@ -383,7 +268,7 @@ fn load_items(path: &Path) -> Vec<HistoryItem> {
     let mut items: Vec<HistoryItem> = file
         .items
         .into_iter()
-        .filter(|item| !item.key.is_empty() && !item.source.is_empty())
+        .filter(|item| !item.key.is_empty() && !item.media.source.is_empty())
         .filter(|item| seen.insert(item.key.clone()))
         .map(|mut item| {
             if item.duration > 0 {
@@ -397,73 +282,10 @@ fn load_items(path: &Path) -> Vec<HistoryItem> {
     items
 }
 
-pub fn episode_key(subject_id: i32, episode_type: i32, episode: f64) -> String {
-    format!(
-        "episode:{subject_id}:{episode_type}:{:.3}",
-        normalize_episode(episode)
-    )
-}
-
-fn local_key(path: &str) -> String {
-    let canonical = fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
-    format!("local:{}", canonical.to_string_lossy())
-}
-
-fn source_key(kind: SourceKind, source: &str) -> String {
-    let prefix = match kind {
-        // 磁力的本地 BT 与 PikPak 秒传共用一条记录，换播放方式仍能续播。
-        SourceKind::Magnet | SourceKind::PikPak => "magnet",
-        SourceKind::Torrent => "torrent",
-        SourceKind::Local => "local",
-    };
-    format!("{prefix}:{:016x}", fnv1a(source.as_bytes()))
-}
-
-fn normalize_episode(episode: f64) -> f64 {
-    if episode.is_finite() && episode >= 0.0 {
-        episode
-    } else {
-        0.0
-    }
-}
-
-fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf29ce484222325u64;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    hash
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
-#[cfg(unix)]
-fn set_dir_permissions(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
-}
-
-#[cfg(not(unix))]
-fn set_dir_permissions(_path: &Path) {}
-
-#[cfg(unix)]
-fn set_file_permissions(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-}
-
-#[cfg(not(unix))]
-fn set_file_permissions(_path: &Path) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media::episode_key;
 
     fn meta(source: &str) -> PlaybackMeta {
         PlaybackMeta {
@@ -496,7 +318,7 @@ mod tests {
         let reloaded = HistoryStore::at(&path);
         assert_eq!(reloaded.items().len(), 1);
         assert_eq!(reloaded.items()[0].position, 45);
-        assert_eq!(reloaded.items()[0].episode_id, 9003);
+        assert_eq!(reloaded.items()[0].media.episode_id, 9003);
         assert_eq!(
             reloaded.resume_for(&episode_key(42, 0, 3.0)),
             Some(PlaybackProgress {
@@ -518,8 +340,8 @@ mod tests {
         assert!(store.record(&item, 30, 120, false));
 
         let reloaded = HistoryStore::at(&path);
-        assert_eq!(reloaded.items()[0].episode, 55.0);
-        assert_eq!(reloaded.items()[0].source_episode, Some(3));
+        assert_eq!(reloaded.items()[0].media.episode, 55.0);
+        assert_eq!(reloaded.items()[0].media.source_episode, Some(3));
     }
 
     #[test]
@@ -568,7 +390,7 @@ mod tests {
     fn corrupt_store_is_ignored_and_removal_persists() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("playback.json");
-        fs::write(&path, b"{not json").expect("write");
+        std::fs::write(&path, b"{not json").expect("write");
         assert!(HistoryStore::at(&path).items().is_empty());
 
         let mut store = HistoryStore::at(&path);
@@ -640,6 +462,35 @@ mod tests {
 
         item.source_kind = Some(SourceKind::Magnet);
         assert!(store.record(&item, 30, 120, false));
-        assert_eq!(store.items()[0].source_kind, SourceKind::Magnet);
+        assert_eq!(store.items()[0].source_kind(), SourceKind::Magnet);
+    }
+
+    #[test]
+    fn legacy_flat_history_json_still_loads() {
+        let item: HistoryItem = serde_json::from_str(
+            r#"{
+                "key": "episode:42:0:3.000",
+                "subject_id": 42,
+                "episode": 3.0,
+                "source_episode": 2,
+                "episode_type": 0,
+                "episode_id": 9003,
+                "title": "测试番 · 第 3 集",
+                "subject_title": "测试番",
+                "episode_label": "第 3 集",
+                "cover": "",
+                "source": "magnet:?xt=urn:btih:legacy",
+                "source_kind": "pikpak",
+                "subtitle": "",
+                "position": 30,
+                "duration": 120,
+                "updated_at": 1,
+                "completed": false
+            }"#,
+        )
+        .expect("legacy history");
+        assert_eq!(item.media.episode, 3.0);
+        assert_eq!(item.media.source_episode, Some(2));
+        assert_eq!(item.source_kind(), SourceKind::PikPak);
     }
 }

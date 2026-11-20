@@ -1,9 +1,14 @@
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::path::PathBuf;
+use std::time::Duration;
+
+#[cfg(test)]
+use std::path::Path;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+
+use crate::store;
 
 const CACHE_VERSION: u32 = 1;
 
@@ -64,7 +69,7 @@ impl Cache {
         if envelope.version != CACHE_VERSION {
             return None;
         }
-        let age_secs = now_secs().saturating_sub(envelope.cached_at);
+        let age_secs = store::now_secs().saturating_sub(envelope.cached_at);
         Some(Cached {
             data: envelope.data,
             fresh: age_secs < ttl.as_secs(),
@@ -73,24 +78,13 @@ impl Cache {
     }
 
     pub fn store<T: Serialize>(&self, key: &str, data: &T) -> Result<(), String> {
-        fs::create_dir_all(&self.root).map_err(|error| format!("创建缓存目录失败：{error}"))?;
-        set_dir_permissions(&self.root);
-
         let envelope = Envelope {
             version: CACHE_VERSION,
-            cached_at: now_secs(),
+            cached_at: store::now_secs(),
             data,
         };
-        let bytes =
-            serde_json::to_vec(&envelope).map_err(|error| format!("序列化缓存失败：{error}"))?;
         let path = self.path_for(key);
-        let temp = path.with_extension(format!("tmp-{}", std::process::id()));
-        fs::write(&temp, bytes).map_err(|error| format!("写入缓存失败：{error}"))?;
-        set_file_permissions(&temp);
-        fs::rename(&temp, &path).map_err(|error| {
-            let _ = fs::remove_file(&temp);
-            format!("提交缓存失败：{error}")
-        })
+        store::write_json_atomic(&path, &envelope)
     }
 
     pub fn remove(&self, key: &str) -> Result<(), String> {
@@ -138,31 +132,6 @@ impl Default for Cache {
         Self::new()
     }
 }
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
-#[cfg(unix)]
-fn set_dir_permissions(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
-}
-
-#[cfg(not(unix))]
-fn set_dir_permissions(_path: &Path) {}
-
-#[cfg(unix)]
-fn set_file_permissions(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-}
-
-#[cfg(not(unix))]
-fn set_file_permissions(_path: &Path) {}
 
 #[cfg(test)]
 mod tests {

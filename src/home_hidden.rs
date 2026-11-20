@@ -4,11 +4,11 @@
 //! 由 QML 比较「最新播出日期 / 本机最近播放时间」是否晚于隐藏时间来判定。
 //! 这样出新集或者重新播放都会自动回到首页，后台不用维护额外回调。
 
-use std::fs;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+
+use crate::store;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HiddenEntry {
@@ -51,7 +51,7 @@ impl HomeHiddenStore {
         if subject_id <= 0 {
             return false;
         }
-        let now = now_secs();
+        let now = store::now_secs();
         if let Some(entry) = self
             .entries
             .iter_mut()
@@ -83,15 +83,11 @@ impl HomeHiddenStore {
     }
 
     fn save(&self) -> Result<(), String> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        }
         let file = HiddenFile {
             version: 1,
             items: self.entries.clone(),
         };
-        let text = serde_json::to_string_pretty(&file).map_err(|error| error.to_string())?;
-        fs::write(&self.path, text).map_err(|error| error.to_string())
+        store::write_json_atomic_pretty(&self.path, &file)
     }
 }
 
@@ -102,29 +98,13 @@ impl Default for HomeHiddenStore {
 }
 
 fn load(path: &PathBuf) -> Vec<HiddenEntry> {
-    let Ok(text) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    serde_json::from_str::<HiddenFile>(&text)
+    store::read_json::<HiddenFile>(path)
         .map(|file| file.items)
         .unwrap_or_default()
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .unwrap_or(0)
-}
-
 fn default_path() -> PathBuf {
-    let root = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
-        })
-        .unwrap_or_else(|| PathBuf::from("."));
-    root.join("ani-qt/home-hidden.json")
+    store::state_file("home-hidden.json")
 }
 
 #[cfg(test)]

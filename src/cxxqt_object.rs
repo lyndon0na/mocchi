@@ -12,8 +12,9 @@ use ani_bt::{
 };
 
 use crate::downloads::{self, DownloadDraft};
-use crate::history::{
-    episode_key, is_finished, HistoryItem, HistoryStore, PlaybackMeta, SourceKind,
+use crate::history::{is_finished, HistoryItem, HistoryStore};
+use crate::media::{
+    episode_key, episode_number, playback_episode, source_episode_hint, PlaybackMeta, SourceKind,
 };
 use crate::pikpak::stream::RangeProxy;
 use crate::pikpak::worker::{self, Command as PikPakCommand, PlaybackEvent};
@@ -611,22 +612,9 @@ impl PlaybackContext {
     }
 
     fn from_history(item: &crate::history::HistoryItem) -> Self {
-        Self {
-            meta: PlaybackMeta {
-                subject_id: item.subject_id,
-                episode: item.episode,
-                source_episode: item.source_episode,
-                episode_type: item.episode_type,
-                episode_id: item.episode_id,
-                title: item.title.clone(),
-                subject_title: item.subject_title.clone(),
-                episode_label: item.episode_label.clone(),
-                cover: item.cover.clone(),
-                source: item.source.clone(),
-                source_kind: Some(item.source_kind),
-                subtitle: item.subtitle.clone(),
-            },
-        }
+        let mut meta = item.media.clone();
+        meta.source_kind = Some(item.source_kind());
+        Self { meta }
     }
 
     fn key(&self) -> String {
@@ -674,34 +662,6 @@ fn normal_title(title: QString) -> String {
 fn is_magnet(source: &str) -> bool {
     let lower = source.trim().to_ascii_lowercase();
     lower.starts_with("magnet:?") && lower.contains("xt=urn:btih:")
-}
-
-fn magnet_for_infohash(infohash: &str) -> Option<String> {
-    let hash = infohash.trim();
-    if hash.len() == 40 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        Some(format!("magnet:?xt=urn:btih:{}", hash.to_ascii_lowercase()))
-    } else {
-        None
-    }
-}
-
-fn episode_number(episode: f64) -> Option<u32> {
-    if episode.is_finite() && episode >= 1.0 {
-        let value = episode.round();
-        if value <= f64::from(u32::MAX) {
-            return Some(value as u32);
-        }
-    }
-    None
-}
-
-fn source_episode_hint(episode: i32) -> Option<u32> {
-    (episode > 0).then_some(episode as u32)
-}
-
-/// 播放时用来在种子 / 磁力里选文件的集号。
-fn playback_episode(meta: &PlaybackMeta) -> Option<u32> {
-    meta.source_episode.or_else(|| episode_number(meta.episode))
 }
 
 /// 候选资源在本地已有完整 BT 缓存时直接走本地，省掉一次 PikPak 取链。
@@ -1236,7 +1196,8 @@ impl qobject::Player {
     ) {
         self.as_mut().rust_mut().clear_auto();
         let torrent = torrent_url.to_string();
-        let source = magnet_for_infohash(&infohash.to_string()).unwrap_or_else(|| torrent.clone());
+        let source = source_plan::magnet_for_infohash(&infohash.to_string())
+            .unwrap_or_else(|| torrent.clone());
         let prefer_pikpak = prefer_pikpak && self.as_ref().rust().pikpak_enabled;
         let mut context = PlaybackContext::new(
             source.clone(),
@@ -2232,18 +2193,10 @@ impl qobject::Player {
                 if let Some(context) = rust.current.clone() {
                     let events =
                         std::mem::replace(&mut rust.bt_events, Arc::new(Mutex::new(Vec::new())));
+                    let mut media = context.meta.clone();
+                    media.source_kind = None;
                     let draft = DownloadDraft {
-                        source: context.meta.source.clone(),
-                        title: context.meta.title.clone(),
-                        subject_title: context.meta.subject_title.clone(),
-                        subject_id: context.meta.subject_id,
-                        episode: context.meta.episode,
-                        source_episode: context.meta.source_episode,
-                        episode_type: context.meta.episode_type,
-                        episode_id: context.meta.episode_id,
-                        episode_label: context.meta.episode_label.clone(),
-                        cover: context.meta.cover.clone(),
-                        subtitle: context.meta.subtitle.clone(),
+                        media,
                         file_name: rust.file_name.to_string(),
                     };
                     rust.bt_active = false;
@@ -2309,18 +2262,10 @@ impl qobject::Player {
             return None;
         };
         let events = std::mem::replace(&mut rust.bt_events, Arc::new(Mutex::new(Vec::new())));
+        let mut media = context.meta.clone();
+        media.source_kind = None;
         let draft = DownloadDraft {
-            source: context.meta.source.clone(),
-            title: context.meta.title.clone(),
-            subject_title: context.meta.subject_title.clone(),
-            subject_id: context.meta.subject_id,
-            episode: context.meta.episode,
-            source_episode: context.meta.source_episode,
-            episode_type: context.meta.episode_type,
-            episode_id: context.meta.episode_id,
-            episode_label: context.meta.episode_label.clone(),
-            cover: context.meta.cover.clone(),
-            subtitle: context.meta.subtitle.clone(),
+            media,
             file_name: rust.file_name.to_string(),
         };
         rust.bt_active = false;
@@ -2344,20 +2289,9 @@ impl qobject::Player {
             self.as_mut().notify();
             return;
         };
-        let mut context = PlaybackContext::new(
-            draft.source.clone(),
-            draft.title,
-            draft.subject_id,
-            draft.episode,
-            draft.episode_type,
-            draft.episode_id,
-            draft.subject_title,
-            draft.episode_label,
-            draft.cover,
-            draft.subtitle,
-        );
-        context.meta.source_episode = draft.source_episode;
-        self.as_mut().open_bt_with_context(draft.source, context);
+        let source = draft.media.source.clone();
+        let context = PlaybackContext { meta: draft.media };
+        self.as_mut().open_bt_with_context(source, context);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2464,7 +2398,7 @@ impl qobject::Player {
             return false;
         };
         if episode_id > 0 {
-            item.episode_id = episode_id;
+            item.media.episode_id = episode_id;
         }
         self.as_mut().rust_mut().clear_auto();
         self.as_mut().open_history_item(item);
@@ -2473,24 +2407,27 @@ impl qobject::Player {
 
     fn open_history_item(mut self: Pin<&mut Self>, item: HistoryItem) {
         let context = PlaybackContext::from_history(&item);
-        if item.source_kind == SourceKind::Local {
+        let source_kind = item.source_kind();
+        if source_kind == SourceKind::Local {
             self.as_mut()
-                .open_local(item.source, item.subtitle, Some(context));
-        } else if item.source_kind.resumes_with_pikpak() {
+                .open_local(item.media.source, item.media.subtitle, Some(context));
+        } else if source_kind.resumes_with_pikpak() {
             let local_complete = local_cache(
                 &BtConfig::from_env(),
-                &item.source,
-                item.source_episode.or_else(|| episode_number(item.episode)),
+                &item.media.source,
+                item.media.source_number(),
             )
             .is_complete();
             if local_complete {
-                self.as_mut().open_bt_with_context(item.source, context);
+                self.as_mut()
+                    .open_bt_with_context(item.media.source, context);
             } else {
                 self.as_mut()
-                    .open_playback_source(item.source, context, true);
+                    .open_playback_source(item.media.source, context, true);
             }
         } else {
-            self.as_mut().open_bt_with_context(item.source, context);
+            self.as_mut()
+                .open_bt_with_context(item.media.source, context);
         }
     }
 

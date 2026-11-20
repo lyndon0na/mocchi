@@ -7,6 +7,8 @@ use std::collections::HashSet;
 
 use ani_source::Release;
 
+use crate::media::EpisodeRef;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedSource {
     pub source: String,
@@ -43,7 +45,8 @@ pub fn from_releases(releases: &[Release], limit: usize) -> Vec<PlannedSource> {
                 prefer_pikpak: source.starts_with("magnet:") && !external,
                 source,
                 label: label(release),
-                episode: release.source_episode.or(release.episode),
+                episode: EpisodeRef::from_optional(release.episode, release.source_episode)
+                    .source_number(),
             })
         })
         .take(limit)
