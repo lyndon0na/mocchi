@@ -3,7 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 
 // 下载页：后台 BT 任务 + 已落盘资源的统一入口。
-// 播放器里的「后台下载本集」会把会话转交给 Rust 下载管理器，切页后继续。
+// 退出播放器时未完成的 BT 下载会自动转交给 Rust 下载管理器，切页后继续。
 Item {
     id: page
 
@@ -131,11 +131,11 @@ Item {
                     }
 
                     Repeater {
-                        model: page.activeItems
+                        model: page.activeItems.length
 
                         delegate: DownloadRow {
-                            required property var modelData
-                            item: modelData
+                            required property int index
+                            item: page.activeItems[index] || null
                             theme: page.theme
                             downloads: page.downloads
                             groups: page.groups
@@ -154,11 +154,11 @@ Item {
                     }
 
                     Repeater {
-                        model: page.finishedItems
+                        model: page.finishedItems.length
 
                         delegate: DownloadRow {
-                            required property var modelData
-                            item: modelData
+                            required property int index
+                            item: page.finishedItems[index] || null
                             theme: page.theme
                             downloads: page.downloads
                             groups: page.groups
@@ -217,7 +217,7 @@ Item {
                         Label {
                             anchors.horizontalCenter: parent.horizontalCenter
                             width: Math.min(parent.width, 420)
-                            text: "播放较慢的 BT 资源时，在播放器「更多」里选择「后台下载本集」，离开播放器后仍会继续。"
+                            text: "播放 BT 资源时直接离开播放器，未完成的下载会自动转入后台继续；也可以在「更多」里手动选择「后台下载本集」。"
                             color: theme.textMuted
                             font.pixelSize: theme.fontBody
                             horizontalAlignment: Text.AlignHCenter

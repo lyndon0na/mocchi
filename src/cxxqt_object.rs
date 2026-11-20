@@ -359,6 +359,11 @@ pub mod qobject {
         #[cxx_name = "backgroundDownload"]
         fn background_download(self: Pin<&mut Self>);
 
+        /// 退出播放器时调用：未完成的 BT 播放自动转后台下载，然后停止播放。
+        #[qinvokable]
+        #[cxx_name = "stopKeepDownloading"]
+        fn stop_keep_downloading(self: Pin<&mut Self>);
+
         /// 从下载页打开一条已完成/部分完成的资源；仍走 BT 本地缓存。
         #[qinvokable]
         #[cxx_name = "playDownload"]
@@ -2225,6 +2230,59 @@ impl qobject::Player {
         } else {
             self.as_mut().notify();
         }
+    }
+
+    pub fn stop_keep_downloading(mut self: Pin<&mut Self>) {
+        let transferred = self.as_mut().take_bt_for_download(true);
+        if let Some((session, events, draft)) = transferred {
+            let id = {
+                let mut manager = downloads::service()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                manager.transfer(session, events, draft)
+            };
+            eprintln!("[ani-qt] 退出播放器，已转入后台下载：{id}");
+        }
+        self.as_mut().stop();
+    }
+
+    /// 摘下仍在下载的 BT 会话交给后台任务；`require_selected` 为真时不转交
+    /// 还没确定文件的会话，避免在选集阶段退出时下错内容。
+    fn take_bt_for_download(
+        mut self: Pin<&mut Self>,
+        require_selected: bool,
+    ) -> Option<(BtSession, Arc<Mutex<Vec<BtEvent>>>, DownloadDraft)> {
+        let mut rust = self.as_mut().rust_mut();
+        if !rust.bt_active || rust.local_cache_complete {
+            return None;
+        }
+        if require_selected && rust.file_name.is_empty() {
+            return None;
+        }
+        let session = rust.bt.take()?;
+        let Some(context) = rust.current.clone() else {
+            rust.bt = Some(session);
+            return None;
+        };
+        let events = std::mem::replace(&mut rust.bt_events, Arc::new(Mutex::new(Vec::new())));
+        let draft = DownloadDraft {
+            source: context.meta.source.clone(),
+            title: context.meta.title.clone(),
+            subject_title: context.meta.subject_title.clone(),
+            subject_id: context.meta.subject_id,
+            episode: context.meta.episode,
+            episode_type: context.meta.episode_type,
+            episode_id: context.meta.episode_id,
+            episode_label: context.meta.episode_label.clone(),
+            cover: context.meta.cover.clone(),
+            subtitle: context.meta.subtitle.clone(),
+            file_name: rust.file_name.to_string(),
+        };
+        rust.bt_active = false;
+        rust.bt_subtitle_slot = None;
+        rust.bt_speed = 0;
+        rust.bt_note.clear();
+        Some((session, events, draft))
     }
 
     pub fn play_download(mut self: Pin<&mut Self>, id: QString) {

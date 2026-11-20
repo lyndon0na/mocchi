@@ -160,7 +160,7 @@ ApplicationWindow {
         interval: 90
         onTriggered: {
             if (!root.playerMode)
-                backend.stop()
+                backend.stopKeepDownloading()
         }
     }
 

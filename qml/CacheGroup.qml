@@ -168,10 +168,10 @@ Rectangle {
                     }
 
                     KFlatButton {
-                        Layout.preferredWidth: 74
+                        Layout.preferredWidth: 54
                         theme: group.theme
                         visible: !modelData.complete
-                        text: "后台下载"
+                        text: "继续"
                         onClicked: group.downloadRequested(modelData.source,
                                                            modelData.episode,
                                                            modelData.title,

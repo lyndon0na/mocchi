@@ -293,38 +293,41 @@ Rectangle {
             }
         }
 
-        ColumnLayout {
-            Layout.preferredWidth: 88
+        RowLayout {
             Layout.alignment: Qt.AlignVCenter
-            spacing: 2
+            spacing: row.theme.gapSm
 
             KFlatButton {
-                Layout.fillWidth: true
+                Layout.preferredWidth: 54
                 theme: row.theme
-                text: row.isActive() ? "取消" : "播放"
-                onClicked: {
-                    if (row.isActive())
-                        row.downloads.cancel(row.item.id)
-                    else
-                        row.playRequested(row.item.id)
-                }
+                text: "播放"
+                onClicked: row.playRequested(row.item.id)
             }
 
             KFlatButton {
-                Layout.fillWidth: true
+                Layout.preferredWidth: 54
                 theme: row.theme
-                visible: row.item && !row.isActive()
-                      && (row.item.status === "failed"
-                          || row.item.status === "interrupted"
-                          || row.item.status === "cancelled")
+                enabled: row.item !== null && !row.isActive()
+                         && (row.item.status === "failed"
+                             || row.item.status === "interrupted"
+                             || row.item.status === "cancelled")
+                visible: enabled
                 text: "继续"
                 onClicked: row.downloads.resume(row.item.id)
             }
 
             KFlatButton {
-                Layout.fillWidth: true
+                Layout.preferredWidth: 54
                 theme: row.theme
-                visible: row.item && !row.isActive()
+                visible: row.isActive()
+                text: "取消"
+                onClicked: row.downloads.cancel(row.item.id)
+            }
+
+            KFlatButton {
+                Layout.preferredWidth: 54
+                theme: row.theme
+                visible: row.item !== null && !row.isActive()
                 text: "删除"
                 onClicked: row.downloads.remove(row.item.id, true)
             }

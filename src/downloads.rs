@@ -442,7 +442,22 @@ impl Downloads {
                 .status
                 .rank()
                 .cmp(&right.record.status.rank())
-                .then_with(|| right.record.updated_at.cmp(&left.record.updated_at))
+                .then_with(|| {
+                    if left.record.status.active() && right.record.status.active() {
+                        // 活动任务每秒都会刷新 updated_at；用它排序会让列表随进度
+                        // 来回换位，进度条看起来在两条记录之间跳。
+                        left.record
+                            .created_at
+                            .cmp(&right.record.created_at)
+                            .then_with(|| left.record.id.cmp(&right.record.id))
+                    } else {
+                        right
+                            .record
+                            .updated_at
+                            .cmp(&left.record.updated_at)
+                            .then_with(|| left.record.id.cmp(&right.record.id))
+                    }
+                })
         });
         let views = tasks
             .into_iter()
