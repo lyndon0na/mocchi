@@ -1,20 +1,21 @@
 # ani-bt
 
 ani-qt 的按需 BT 资源：磁力或 `.torrent` URL → 选视频 → 只下需要的文件 →
-本地 HTTP Range 串流。
+本地 HTTP Range 串流，或只下载不串流。
 
 ```text
 磁力链接
   → 读取本地元数据缓存；没有才用 librqbit 解析磁力 / 下载 `.torrent`（paused）
   → 按集数自动选片；无法确定时发出候选列表等待选择
   → only_files = 视频 + 匹配字幕
-  → 本地 127.0.0.1 随机令牌 URL
-  → mpv 按 Range 请求，librqbit 按播放位置补 piece
+  → 播放模式：本地 127.0.0.1 随机令牌 URL → mpv 按 Range 请求
+  → 下载模式：不启动 HTTP 服务，下完选中文件后结束
 ```
 
 ## 行为边界
 
-- 只服务一个视频文件，不做任务列表、下载管理、RSS 或自动搜源。
+- 一次只服务一个视频文件；`Session::start_download` 可只下载不串流。
+  任务列表、持久化和续传由调用方管理，本 crate 不做 RSS 或自动搜源。
 - 只下载选中的视频与字幕；不会整包缓存，也不保证做种。
 - 解析成功后的 `.torrent` 元数据按 BTIH 缓存（URL 资源按地址），续播直接加载；
   `~/.cache/ani-qt/meta` 最多保留 256 条。手动选片会按信息哈希 + 集数记住文件序号。

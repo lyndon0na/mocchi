@@ -1,0 +1,230 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+// 下载页：后台 BT 任务 + 已落盘资源的统一入口。
+// 播放器里的「后台下载本集」会把会话转交给 Rust 下载管理器，切页后继续。
+Item {
+    id: page
+
+    property var downloads
+    property var backend
+    property var theme
+    property bool active: false
+    property var items: []
+    property var groups: []
+    property string lastJson: ""
+    property string lastLibraryJson: ""
+
+    signal playRequested(string id)
+    signal playerRequested()
+
+    readonly property var activeItems: page.items.filter(function (item) {
+        return item.status === "preparing" || item.status === "downloading"
+    })
+    readonly property var finishedItems: page.items.filter(function (item) {
+        return item.status !== "preparing" && item.status !== "downloading"
+    })
+
+    function parseItems(text) {
+        try {
+            var value = JSON.parse(text || "[]")
+            return Array.isArray(value) ? value : []
+        } catch (error) {
+            return []
+        }
+    }
+
+    function sync() {
+        var text = page.downloads ? page.downloads.json : "[]"
+        if (text !== page.lastJson) {
+            page.lastJson = text
+            page.items = page.parseItems(text)
+        }
+        var library = page.downloads ? page.downloads.libraryJson : "[]"
+        if (library !== page.lastLibraryJson) {
+            page.lastLibraryJson = library
+            page.groups = page.parseItems(library)
+        }
+    }
+
+    Connections {
+        target: page.downloads
+        function onChanged() {
+            page.sync()
+        }
+    }
+
+    Component.onCompleted: page.sync()
+
+    onActiveChanged: {
+        if (active && page.downloads) {
+            page.downloads.refresh()
+            page.sync()
+        }
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.leftMargin: theme.gapLg
+        anchors.rightMargin: theme.gapLg
+        anchors.topMargin: theme.gapLg
+        anchors.bottomMargin: theme.gapLg
+        spacing: theme.gapMd
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: theme.gapSm
+
+            ColumnLayout {
+                spacing: 2
+
+                Label {
+                    text: "下载"
+                    color: theme.textPrimary
+                    font.pixelSize: theme.fontDisplay
+                    font.bold: true
+                }
+
+                Label {
+                    text: "BT 后台任务与本地缓存"
+                    color: theme.textMuted
+                    font.pixelSize: theme.fontMeta
+                }
+            }
+
+            Item { Layout.fillWidth: true }
+
+            Label {
+                text: (page.downloads ? "后台 " + page.downloads.activeCount : "后台 0")
+                      + " · 缓存 " + page.groups.length + " 部"
+                color: theme.textSecondary
+                font.pixelSize: theme.fontMeta
+            }
+        }
+
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+
+            Flickable {
+                id: flick
+                anchors.fill: parent
+                clip: true
+                contentWidth: width
+                contentHeight: listColumn.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+
+                Column {
+                    id: listColumn
+                    width: flick.width
+                    spacing: theme.gapSm
+
+                    Label {
+                        visible: page.activeItems.length > 0
+                        text: "正在下载"
+                        color: theme.textSecondary
+                        font.pixelSize: theme.fontSection
+                        font.bold: true
+                        topPadding: 2
+                        bottomPadding: 2
+                    }
+
+                    Repeater {
+                        model: page.activeItems
+
+                        delegate: DownloadRow {
+                            required property var modelData
+                            item: modelData
+                            theme: page.theme
+                            downloads: page.downloads
+                            onPlayRequested: function (id) { page.playRequested(id) }
+                        }
+                    }
+
+                    Label {
+                        visible: page.finishedItems.length > 0
+                        text: "下载记录"
+                        color: theme.textSecondary
+                        font.pixelSize: theme.fontSection
+                        font.bold: true
+                        topPadding: page.activeItems.length > 0 ? 10 : 2
+                        bottomPadding: 2
+                    }
+
+                    Repeater {
+                        model: page.finishedItems
+
+                        delegate: DownloadRow {
+                            required property var modelData
+                            item: modelData
+                            theme: page.theme
+                            downloads: page.downloads
+                            onPlayRequested: function (id) { page.playRequested(id) }
+                        }
+                    }
+
+                    Label {
+                        visible: page.groups.length > 0
+                        text: "本地缓存 · 按番剧"
+                        color: theme.textSecondary
+                        font.pixelSize: theme.fontSection
+                        font.bold: true
+                        topPadding: 10
+                        bottomPadding: 2
+                    }
+
+                    Repeater {
+                        model: page.groups
+
+                        delegate: CacheGroup {
+                            required property var modelData
+                            item: modelData
+                            theme: page.theme
+                            downloads: page.downloads
+                            onPlayRequested: function (source, episode, title, subjectId,
+                                                       subjectTitle, episodeLabel, cover) {
+                                page.backend.playCached(source, episode, title, subjectId,
+                                                        subjectTitle, episodeLabel, cover)
+                                page.playerRequested()
+                            }
+                            onDownloadRequested: function (source, episode, title, subjectId,
+                                                           subjectTitle, episodeLabel, cover,
+                                                           fileName) {
+                                page.downloads.downloadCached(source, episode, title, subjectId,
+                                                              subjectTitle, episodeLabel, cover,
+                                                              fileName)
+                            }
+                        }
+                    }
+
+                    Column {
+                        width: parent.width
+                        topPadding: 64
+                        spacing: 8
+                        visible: page.items.length === 0 && page.groups.length === 0
+
+                        Label {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            text: "还没有下载任务或本地缓存"
+                            color: theme.textPrimary
+                            font.pixelSize: theme.fontSectionLarge
+                            font.bold: true
+                        }
+
+                        Label {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: Math.min(parent.width, 420)
+                            text: "播放较慢的 BT 资源时，在播放器「更多」里选择「后台下载本集」，离开播放器后仍会继续。"
+                            color: theme.textMuted
+                            font.pixelSize: theme.fontBody
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+}

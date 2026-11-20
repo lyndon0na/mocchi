@@ -610,7 +610,7 @@ Item {
 
                         Label {
                             Layout.fillWidth: true
-                            text: "缓存不会自动清理；需要时可删除 ~/.cache/ani-qt。"
+                            text: "缓存不会自动清理；可在下载页删除单集缓存，或直接删除 ~/.cache/ani-qt。"
                             color: theme.textMuted
                             font.pixelSize: theme.fontMeta
                             wrapMode: Text.Wrap

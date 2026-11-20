@@ -209,6 +209,10 @@ impl HistoryStore {
         Self { path, items }
     }
 
+    pub fn entries(&self) -> &[HistoryItem] {
+        &self.items
+    }
+
     #[cfg(test)]
     pub fn items(&self) -> &[HistoryItem] {
         &self.items

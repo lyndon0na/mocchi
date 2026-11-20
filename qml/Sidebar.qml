@@ -7,6 +7,7 @@ Rectangle {
 
     property var theme
     property int currentRoute: 0
+    property int activeDownloads: 0
     signal navigate(int index)
 
     function updateSelection(animate) {
@@ -92,6 +93,7 @@ Rectangle {
                 { label: "首页", route: 0, icon: "layout-grid" },
                 { label: "追番", route: 5, icon: "heart" },
                 { label: "探索", route: 1, icon: "compass" },
+                { label: "下载", route: 6, icon: "download" },
                 { label: "设置", route: 4, icon: "settings" }
             ]
 
@@ -138,6 +140,26 @@ Rectangle {
                             Behavior on color {
                                 ColorAnimation { duration: sidebar.theme.motionFast }
                             }
+                        }
+                    }
+
+                    Rectangle {
+                        visible: navButton.navRoute === 6 && sidebar.activeDownloads > 0
+                        anchors.right: parent.right
+                        anchors.rightMargin: sidebar.theme.gapMd
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.max(18, downloadCount.implicitWidth + 8)
+                        height: 18
+                        radius: height / 2
+                        color: sidebar.theme.accent
+
+                        Text {
+                            id: downloadCount
+                            anchors.centerIn: parent
+                            text: sidebar.activeDownloads
+                            color: sidebar.theme.accentForeground
+                            font.pixelSize: sidebar.theme.fontCaption
+                            font.bold: true
                         }
                     }
                 }

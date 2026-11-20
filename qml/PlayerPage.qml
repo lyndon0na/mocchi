@@ -22,6 +22,7 @@ Item {
     signal retrySearchRequested()
     signal chooseSourceRequested()
     signal sourceSearchRequested()
+    signal backgroundDownloadRequested()
     signal nextPlayRequested(var item)
     signal episodePlayRequested(var item)
 
@@ -2138,6 +2139,15 @@ Item {
             checkable: true
             checked: page.backend.anime4k === 3
             onTriggered: page.backend.setAnime4k(3)
+        }
+
+        PlayerMenuSeparator {}
+
+        PlayerMenuItem {
+            text: "后台下载本集"
+            icon.name: "download"
+            enabled: page.backend.btActive
+            onTriggered: page.backgroundDownloadRequested()
         }
 
         PlayerMenuSeparator {}
