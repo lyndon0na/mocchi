@@ -5,10 +5,18 @@
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use libmpv2::events::{Event, PropertyData};
 use libmpv2::{mpv_error, Error, Format, Mpv};
+use libmpv2_sys::{
+    mpv_format_MPV_FORMAT_DOUBLE, mpv_format_MPV_FORMAT_NODE,
+    mpv_format_MPV_FORMAT_NODE_ARRAY, mpv_format_MPV_FORMAT_NODE_MAP, mpv_free_node_contents,
+    mpv_get_property, mpv_node, mpv_node_list,
+};
+use std::ffi::CStr;
+use std::mem::MaybeUninit;
+use std::ptr;
 
 use super::{
     anime4k, color, conf, Anime4kMode, ChapterInfo, Control, Session, SessionSettings,
@@ -21,6 +29,8 @@ use crate::player::{PlaybackExtras, StartEvent};
 
 /// 事件循环最长阻塞时间；界面控制命令靠它及时生效。
 const EVENT_TIMEOUT: f64 = 0.05;
+/// 缓冲区间刷新间隔：mpv demuxer 的区间变化不必逐帧通知，200ms 足够跟手。
+const CACHE_RANGES_POLL: Duration = Duration::from_millis(200);
 
 // 启动参数共同描述一次会话，拆结构只会让调用点来回打包。
 #[allow(clippy::too_many_arguments)]
@@ -82,6 +92,7 @@ pub(super) fn run(
     );
     let mut guard = Some(guard);
     let mut ready = false;
+    let mut last_cache_ranges_poll = Instant::now();
     let mut failure: Option<String> = None;
     let mut reached_eof = false;
     let mut next_sub_id = 0u64;
@@ -193,6 +204,10 @@ pub(super) fn run(
                 }
             }
         }
+        if ready && last_cache_ranges_poll.elapsed() >= CACHE_RANGES_POLL {
+            last_cache_ranges_poll = Instant::now();
+            session.set_cache_ranges(read_cache_ranges(&mpv));
+        }
         match mpv.wait_event(EVENT_TIMEOUT) {
             None => {}
             Some(Ok(Event::FileLoaded)) => {
@@ -286,7 +301,6 @@ pub(super) fn run(
             Some(Ok(Event::EndFile(reason))) => {
                 if reason == libmpv2_sys::mpv_end_file_reason_MPV_END_FILE_REASON_EOF {
                     reached_eof = true;
-                    tracker.mark_reached_end();
                     break;
                 }
                 // 首次打不开多半是 CDN 还没准备好签名直链（403），
@@ -953,13 +967,128 @@ fn terminate(mpv: Mpv) {
     std::mem::forget(mpv);
 }
 
+/// 把 mpv `demuxer-cache-state` 的 seekable-ranges 里单个 double 字段读出。
+unsafe fn node_double(entry: *const mpv_node, key: &str) -> Option<f64> {
+    if entry.is_null() || unsafe { (*entry).format } != mpv_format_MPV_FORMAT_NODE_MAP {
+        return None;
+    }
+    let list = unsafe { (*entry).u.list };
+    if list.is_null() {
+        return None;
+    }
+    for index in 0..unsafe { (*list).num } as usize {
+        let key_ptr = unsafe { *(*list).keys.add(index) };
+        if key_ptr.is_null() || unsafe { CStr::from_ptr(key_ptr).to_str() } != Ok(key) {
+            continue;
+        }
+        let value = unsafe { (*list).values.add(index) };
+        if unsafe { (*value).format } == mpv_format_MPV_FORMAT_DOUBLE {
+            let seconds = unsafe { (*value).u.double_ };
+            if seconds.is_finite() {
+                return Some(seconds);
+            }
+        }
+    }
+    None
+}
+
+/// 从 mpv `demuxer-cache-state` 的 node 里提取可跳转缓冲区间（时间秒）。
+///
+/// mpv 官方把这些区间定义为网络进度条上"已下载"的区域，单位秒。用它们画
+/// 缓冲条天然适配可变码率，且对 PikPak / BT / 直链一视同仁。
+unsafe fn seekable_ranges(node: *const mpv_node) -> Vec<(f64, f64)> {
+    let mut ranges = Vec::new();
+    if node.is_null() || unsafe { (*node).format } != mpv_format_MPV_FORMAT_NODE_MAP {
+        return ranges;
+    }
+    let top = unsafe { (*node).u.list };
+    if top.is_null() {
+        return ranges;
+    }
+    for index in 0..unsafe { (*top).num } as usize {
+        let key_ptr = unsafe { *(*top).keys.add(index) };
+        if key_ptr.is_null() || unsafe { CStr::from_ptr(key_ptr).to_str() } != Ok("seekable-ranges")
+        {
+            continue;
+        }
+        let value = unsafe { (*top).values.add(index) };
+        if unsafe { (*value).format } != mpv_format_MPV_FORMAT_NODE_ARRAY {
+            continue;
+        }
+        let ranges_list: *const mpv_node_list = unsafe { (*value).u.list };
+        if ranges_list.is_null() {
+            continue;
+        }
+        for item in 0..unsafe { (*ranges_list).num } as usize {
+            let entry = unsafe { (*ranges_list).values.add(item) };
+            let (Some(start), Some(end)) = (
+                unsafe { node_double(entry, "start") },
+                unsafe { node_double(entry, "end") },
+            ) else {
+                continue;
+            };
+            if end > start {
+                ranges.push((start, end));
+            }
+        }
+        break;
+    }
+    merge_ranges(ranges)
+}
+
+/// 排序并合并重叠 / 相邻区间，避免进度条上半透明矩形叠加导致颜色深浅不一。
+/// mpv 的 seekable-ranges 顺序不定且可能重叠，这里统一整理成有序不重叠的段。
+fn merge_ranges(mut ranges: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    ranges.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut merged: Vec<(f64, f64)> = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges {
+        if let Some(last) = merged.last_mut() {
+            if start <= last.1 {
+                last.1 = last.1.max(end);
+                continue;
+            }
+        }
+        merged.push((start, end));
+    }
+    merged
+}
+
+/// 读取当前 mpv 会话的可跳转缓冲区间（时间秒）；失败或旧版本 mpv 返回空。
+fn read_cache_ranges(mpv: &Mpv) -> Vec<(f64, f64)> {
+    let mut storage = MaybeUninit::<mpv_node>::zeroed();
+    let status = unsafe {
+        mpv_get_property(
+            mpv.ctx.as_ptr(),
+            c"demuxer-cache-state".as_ptr(),
+            mpv_format_MPV_FORMAT_NODE,
+            storage.as_mut_ptr() as *mut _,
+        )
+    };
+    if status < 0 {
+        return Vec::new();
+    }
+    let mut node = unsafe { storage.assume_init() };
+    let ranges = unsafe { seekable_ranges(ptr::from_ref(&node)) };
+    unsafe { mpv_free_node_contents(ptr::from_mut(&mut node)) };
+    ranges
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         describe_error, failure_message, failure_reason, hint_from_log, is_retryable_load_error,
-        parse_gpu_backend, sanitize_log_line,
+        merge_ranges, parse_gpu_backend, sanitize_log_line,
     };
     use libmpv2::{mpv_error, Error};
+
+    #[test]
+    fn merge_ranges_sorts_and_coalesces_overlaps() {
+        let ranges = vec![(90.0, 100.0), (0.0, 10.0), (5.0, 15.0), (20.0, 30.0)];
+        assert_eq!(
+            merge_ranges(ranges),
+            vec![(0.0, 15.0), (20.0, 30.0), (90.0, 100.0)]
+        );
+    }
 
     #[test]
     fn gpu_backend_prefers_setting_and_env_override() {

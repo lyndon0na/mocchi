@@ -62,6 +62,9 @@ pub(crate) struct Session {
     tracks: Mutex<Vec<TrackInfo>>,
     /// 章节起点（秒），加载时读一次；进度条据此画刻度。
     chapters: Mutex<Vec<ChapterInfo>>,
+    /// 最近一次从 mpv demuxer 读到的可跳转缓冲区间（时间秒）。
+    /// 由 mpv 事件线程写入，界面 tick 线程读取，故用 Mutex。
+    cache_ranges: Mutex<Vec<(f64, f64)>>,
     /// 代理线程的失败原因；播放失败要把它带给界面，不能只打 stderr。
     proxy_error: Mutex<Option<String>>,
     /// mpv 的 Wayland 客户端已经发来第一个请求：这时恢复 `WAYLAND_SOCKET` 才安全。
@@ -278,6 +281,7 @@ impl Session {
             speed: Mutex::new(1.0),
             tracks: Mutex::new(Vec::new()),
             chapters: Mutex::new(Vec::new()),
+            cache_ranges: Mutex::new(Vec::new()),
             proxy_error: Mutex::new(None),
             wayland_connected: AtomicBool::new(false),
         }
@@ -423,6 +427,20 @@ impl Session {
 
     fn chapters(&self) -> Vec<ChapterInfo> {
         self.chapters
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn set_cache_ranges(&self, ranges: Vec<(f64, f64)>) {
+        *self
+            .cache_ranges
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = ranges;
+    }
+
+    fn cache_ranges(&self) -> Vec<(f64, f64)> {
+        self.cache_ranges
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
@@ -814,6 +832,46 @@ pub fn position() -> Option<f64> {
 
 pub fn duration() -> Option<f64> {
     current().and_then(|session| session.duration())
+}
+
+/// 当前会话已缓冲区间，归一化到 0..1 的 JSON（`[[start,end],...]`）。
+///
+/// 区间来自 mpv demuxer 的时间秒数，按总时长归一化，因此横轴为时间的进度条
+/// 可以精确对齐，且对 PikPak / BT / 直链一视同仁。没有会话或时长未知时返回空。
+pub fn cache_ranges_json() -> String {
+    let Some(session) = current() else {
+        return "[]".to_owned();
+    };
+    let Some(duration) = session.duration().filter(|value| *value > 0.0) else {
+        return "[]".to_owned();
+    };
+    cache_ranges_to_json(&session.cache_ranges(), duration)
+}
+
+/// 把时间秒区间按总时长归一化成 `[[start,end],...]` JSON（0..1）。
+fn cache_ranges_to_json(ranges: &[(f64, f64)], duration: f64) -> String {
+    let mut json = String::with_capacity(2 + ranges.len() * 20);
+    json.push('[');
+    let mut first = true;
+    for (start, end) in ranges {
+        let (start, end) = (*start / duration, *end / duration);
+        if !start.is_finite() || !end.is_finite() || end <= start {
+            continue;
+        }
+        let start = start.clamp(0.0, 1.0);
+        let end = end.clamp(0.0, 1.0);
+        if end <= start {
+            continue;
+        }
+        if !first {
+            json.push(',');
+        }
+        first = false;
+        use std::fmt::Write;
+        let _ = write!(json, "[{start:.6},{end:.6}]");
+    }
+    json.push(']');
+    json
 }
 
 /// 有新帧等着画（C++ 侧轮询用）。

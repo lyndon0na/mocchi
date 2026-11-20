@@ -56,6 +56,13 @@ pub enum Event {
         video_bytes: u64,
         subtitle_count: usize,
     },
+    /// 仅下载模式已经选出文件，不需要本地串流地址。
+    Downloading {
+        title: String,
+        file_name: String,
+        video_bytes: u64,
+        subtitle_count: usize,
+    },
     /// 外挂字幕已经落到本地缓存；`note` 是下载失败等非致命提示。
     Subtitles {
         paths: Vec<PathBuf>,
@@ -66,6 +73,8 @@ pub enum Event {
         bytes: u64,
         total_bytes: u64,
         bytes_per_second: u64,
+        /// 选中的视频与字幕都已下载完成。
+        finished: bool,
     },
     Failed(String),
     Stopped,
@@ -88,25 +97,159 @@ impl CacheState {
     }
 }
 
+/// 本地缓存里的一个视频文件，用于下载页按番剧分组展示。
+#[derive(Debug, Clone)]
+pub struct CachedResource {
+    /// 与 `cache_key(source)` 对应，用来和观看历史 / 下载任务对齐。
+    pub cache_key: String,
+    pub infohash: String,
+    pub torrent_name: String,
+    pub file_name: String,
+    pub file_path: PathBuf,
+    pub episode: Option<u32>,
+    pub total_bytes: u64,
+    pub downloaded_bytes: u64,
+    pub complete: bool,
+}
+
+/// 磁力 / 种子地址对应的元数据缓存键。
+pub fn cache_key(source: &str) -> String {
+    meta_key(source)
+}
+
 /// 检查某个资源在本地 BT 缓存里的完整程度。
 ///
-/// 只读缓存的 `.torrent` 元数据和目标文件已分配的磁盘块，不启动 BT、
+/// 只读缓存的 `.torrent` 元数据和目标文件实际落盘的数据区，不启动 BT、
 /// 不联网。续播用它优先复用完整缓存；部分缓存仍交给原来的播放方式决定。
 pub fn local_cache(config: &Config, source: &str, episode: Option<u32>) -> CacheState {
+    let Some((len, path)) = cached_video(config, source, episode) else {
+        return CacheState::Missing;
+    };
+    match stored_bytes(&path) {
+        Some(stored) if stored >= len => CacheState::Complete,
+        Some(stored) if stored > 0 => CacheState::Partial,
+        _ => CacheState::Missing,
+    }
+}
+
+/// 找出这个资源在当前集数下已经落盘的视频文件；只读元数据和目录，不联网。
+pub fn cached_file(config: &Config, source: &str, episode: Option<u32>) -> Option<PathBuf> {
+    cached_video(config, source, episode)
+        .map(|(_, path)| path)
+        .filter(|path| path.is_file())
+}
+
+/// 当前资源已落盘的数据区间，按文件长度归一化到 0..1。
+///
+/// 只读磁盘，不联网；返回空表示还没有可用的本地缓存。区间按字节位置归一化，
+/// 画到时间轴上只是近似（视频码率可能变化），但能如实反映下载了哪些部分。
+pub fn cached_ranges(config: &Config, source: &str, episode: Option<u32>) -> Vec<(f64, f64)> {
+    let Some((len, path)) = cached_video(config, source, episode) else {
+        return Vec::new();
+    };
+    if len == 0 {
+        return Vec::new();
+    }
+    let Some(ranges) = stored_ranges(&path, len) else {
+        return Vec::new();
+    };
+    ranges
+        .into_iter()
+        .filter_map(|(start, end)| {
+            let start = start as f64 / len as f64;
+            let end = end as f64 / len as f64;
+            (end > start).then_some((start.clamp(0.0, 1.0), end.clamp(0.0, 1.0)))
+        })
+        .collect()
+}
+
+/// 扫描元数据与下载目录，列出所有已经落盘的视频文件。
+///
+/// 只读磁盘，不联网；同一文件即使被不同来源的元数据引用也只返回一次。
+pub fn cached_resources(config: &Config) -> Vec<CachedResource> {
+    let Ok(entries) = fs::read_dir(&config.meta_dir) else {
+        return Vec::new();
+    };
+    let mut resources = Vec::new();
+    let mut seen = HashSet::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("torrent") {
+            continue;
+        }
+        let Some(key) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        let Some(bytes) = read_cached_torrent(&config.meta_dir, key) else {
+            continue;
+        };
+        let Ok(torrent) = librqbit::torrent_from_bytes(&bytes) else {
+            continue;
+        };
+        let infohash = torrent.info_hash.as_string();
+        let Ok(info) = torrent.info.data.validate() else {
+            continue;
+        };
+        let torrent_name = info
+            .name()
+            .map(|name| name.to_string())
+            .unwrap_or_else(|| key.to_owned());
+        let entries = info
+            .iter_file_details()
+            .enumerate()
+            .map(|(index, file)| Entry {
+                index,
+                path: file.filename.to_pathbuf(),
+                len: file.len,
+            })
+            .collect::<Vec<_>>();
+        for video in video_files(&entries) {
+            let direct = config.download_dir.join(&video.path);
+            let nested = info
+                .name()
+                .map(|name| config.download_dir.join(name.as_ref()).join(&video.path))
+                .unwrap_or_else(|| direct.clone());
+            let path = if nested.is_file() { nested } else { direct };
+            let Some(stored) = stored_bytes(&path) else {
+                continue;
+            };
+            if stored == 0 || !seen.insert(path.clone()) {
+                continue;
+            }
+            resources.push(CachedResource {
+                cache_key: key.to_owned(),
+                infohash: infohash.clone(),
+                torrent_name: torrent_name.clone(),
+                file_name: path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| video.path.to_string_lossy().into_owned()),
+                file_path: path,
+                episode: video.episode,
+                total_bytes: video.len,
+                downloaded_bytes: stored.min(video.len),
+                complete: stored >= video.len,
+            });
+        }
+    }
+    resources.sort_by(|left, right| {
+        left.torrent_name
+            .cmp(&right.torrent_name)
+            .then_with(|| left.episode.cmp(&right.episode))
+            .then_with(|| left.file_name.cmp(&right.file_name))
+    });
+    resources
+}
+
+fn cached_video(config: &Config, source: &str, episode: Option<u32>) -> Option<(u64, PathBuf)> {
     let source = source.trim();
     if source.is_empty() {
-        return CacheState::Missing;
+        return None;
     }
-    let Some(bytes) = read_cached_torrent(&config.meta_dir, &meta_key(source)) else {
-        return CacheState::Missing;
-    };
-    let Ok(torrent) = librqbit::torrent_from_bytes(&bytes) else {
-        return CacheState::Missing;
-    };
+    let bytes = read_cached_torrent(&config.meta_dir, &meta_key(source))?;
+    let torrent = librqbit::torrent_from_bytes(&bytes).ok()?;
     let infohash = torrent.info_hash.as_string();
-    let Ok(info) = torrent.info.data.validate() else {
-        return CacheState::Missing;
-    };
+    let info = torrent.info.data.validate().ok()?;
     let entries = info
         .iter_file_details()
         .enumerate()
@@ -121,9 +264,7 @@ pub fn local_cache(config: &Config, source: &str, episode: Option<u32>) -> Cache
         .and_then(|episode| read_cached_selection(&config.meta_dir, &infohash, episode))
         .and_then(|index| videos.iter().find(|video| video.index == index).cloned())
         .or_else(|| auto_video(&videos, episode));
-    let Some(video) = selected else {
-        return CacheState::Missing;
-    };
+    let video = selected?;
 
     let direct = config.download_dir.join(&video.path);
     let nested = info
@@ -131,11 +272,66 @@ pub fn local_cache(config: &Config, source: &str, episode: Option<u32>) -> Cache
         .map(|name| config.download_dir.join(name.as_ref()).join(&video.path))
         .unwrap_or_else(|| direct.clone());
     let path = if nested.is_file() { nested } else { direct };
-    match allocated_bytes(&path) {
-        Some(allocated) if allocated >= video.len => CacheState::Complete,
-        Some(allocated) if allocated > 0 => CacheState::Partial,
-        _ => CacheState::Missing,
+    Some((video.len, path))
+}
+
+/// 已写入数据的逻辑字节数（不含稀疏空洞）。
+///
+/// 下载库会先把文件 `set_len` 到完整长度，因此不能只看文件长度；而按磁盘块
+/// 统计又会被 btrfs/zfs 压缩和 reflink 干扰。用 SEEK_DATA/SEEK_HOLE 扫一遍
+/// 数据区，既能识别未完成的空洞，也不受压缩影响。
+#[cfg(unix)]
+fn stored_bytes(path: &Path) -> Option<u64> {
+    let len = fs::metadata(path).ok()?.len();
+    match stored_ranges(path, len) {
+        Some(ranges) => Some(ranges.iter().map(|(start, end)| end - start).sum::<u64>().min(len)),
+        None => allocated_bytes(path),
     }
+}
+
+#[cfg(unix)]
+fn stored_ranges(path: &Path, len: u64) -> Option<Vec<(u64, u64)>> {
+    use std::io;
+    use std::os::fd::AsRawFd;
+
+    let file = fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len().min(len);
+    if len == 0 {
+        return Some(Vec::new());
+    }
+    let fd = file.as_raw_fd();
+    let mut ranges: Vec<(u64, u64)> = Vec::new();
+    let mut offset = 0i64;
+    while offset < len as i64 {
+        // SAFETY: `fd` 在循环期间保持打开，lseek 不访问用户内存。
+        let data = unsafe { libc::lseek(fd, offset, libc::SEEK_DATA) };
+        if data < 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::ENXIO) {
+                break;
+            }
+            return None;
+        }
+        // SAFETY: 同上，`data` 是文件内的有效偏移。
+        let hole = unsafe { libc::lseek(fd, data, libc::SEEK_HOLE) };
+        if hole < 0 || hole <= data {
+            return None;
+        }
+        let start = data as u64;
+        let end = (hole as u64).min(len);
+        if end > start {
+            if let Some(last) = ranges.last_mut() {
+                if last.1 == start {
+                    last.1 = end;
+                    offset = hole;
+                    continue;
+                }
+            }
+            ranges.push((start, end));
+        }
+        offset = hole;
+    }
+    Some(ranges)
 }
 
 #[cfg(unix)]
@@ -147,8 +343,18 @@ fn allocated_bytes(path: &Path) -> Option<u64> {
 }
 
 #[cfg(not(unix))]
-fn allocated_bytes(path: &Path) -> Option<u64> {
+fn stored_bytes(path: &Path) -> Option<u64> {
     fs::metadata(path).ok().map(|metadata| metadata.len())
+}
+
+#[cfg(not(unix))]
+fn stored_ranges(path: &Path, len: u64) -> Option<Vec<(u64, u64)>> {
+    let actual = fs::metadata(path).ok()?.len().min(len);
+    Some(if actual == 0 {
+        Vec::new()
+    } else {
+        vec![(0, actual)]
+    })
 }
 
 /// BT 会话句柄。`stop` 只置位，不等后台线程收尾。
@@ -169,6 +375,26 @@ impl Session {
         episode: Option<u32>,
         notify: impl Fn(Event) + Send + Sync + 'static,
     ) -> Result<Self, String> {
+        Self::spawn(source, config, episode, notify, false)
+    }
+
+    /// 只把选中的视频与字幕下到本地，不启动 HTTP 串流服务。
+    pub fn start_download(
+        source: &str,
+        config: Config,
+        episode: Option<u32>,
+        notify: impl Fn(Event) + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        Self::spawn(source, config, episode, notify, true)
+    }
+
+    fn spawn(
+        source: &str,
+        config: Config,
+        episode: Option<u32>,
+        notify: impl Fn(Event) + Send + Sync + 'static,
+        download_only: bool,
+    ) -> Result<Self, String> {
         let source = source.trim().to_owned();
         let lower = source.to_ascii_lowercase();
         let is_magnet = lower.starts_with("magnet:?");
@@ -188,7 +414,17 @@ impl Session {
         let notify = Arc::new(notify);
         std::thread::Builder::new()
             .name("ani-qt-bt".to_owned())
-            .spawn(move || run(source, config, episode, thread_stop, thread_choice, notify))
+            .spawn(move || {
+                run(
+                    source,
+                    config,
+                    episode,
+                    thread_stop,
+                    thread_choice,
+                    notify,
+                    download_only,
+                )
+            })
             .map_err(|err| format!("无法启动 BT 后台线程：{err}"))?;
         Ok(Self { stop, choice })
     }
@@ -228,6 +464,7 @@ fn run(
     stop: Arc<StopToken>,
     choice: Arc<Choice>,
     notify: Arc<dyn Fn(Event) + Send + Sync>,
+    download_only: bool,
 ) {
     let result = run_inner(
         &source,
@@ -236,6 +473,7 @@ fn run(
         Arc::clone(&stop),
         Arc::clone(&choice),
         Arc::clone(&notify),
+        download_only,
     );
     if let Err(reason) = result {
         if !stop.is_stopped() {
@@ -252,6 +490,7 @@ fn run_inner(
     stop: Arc<StopToken>,
     choice: Arc<Choice>,
     notify: Arc<dyn Fn(Event) + Send + Sync>,
+    download_only: bool,
 ) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -429,26 +668,37 @@ fn run_inner(
                 .iter()
                 .map(|entry| entry.len)
                 .sum::<u64>();
-        let server = StreamServer::start(
-            Arc::clone(&handle),
-            selection.video.index,
-            video_bytes,
-            &selection.video.path,
-            Arc::clone(&stop),
-        )
-        .await?;
-        if stop.is_stopped() {
-            server.shutdown();
-            session.stop().await;
-            return Ok(());
+        let mut server = None;
+        if download_only {
+            notify(Event::Downloading {
+                title,
+                file_name,
+                video_bytes,
+                subtitle_count,
+            });
+        } else {
+            let stream_server = StreamServer::start(
+                Arc::clone(&handle),
+                selection.video.index,
+                video_bytes,
+                &selection.video.path,
+                Arc::clone(&stop),
+            )
+            .await?;
+            if stop.is_stopped() {
+                stream_server.shutdown();
+                session.stop().await;
+                return Ok(());
+            }
+            notify(Event::Streaming {
+                url: stream_server.url.clone(),
+                title,
+                file_name,
+                video_bytes,
+                subtitle_count,
+            });
+            server = Some(stream_server);
         }
-        notify(Event::Streaming {
-            url: server.url.clone(),
-            title,
-            file_name,
-            video_bytes,
-            subtitle_count,
-        });
 
         let (subtitle_tx, mut subtitle_rx) = tokio::sync::mpsc::unbounded_channel();
         let mut subtitles_done = selection.subtitles.is_empty();
@@ -482,11 +732,17 @@ fn run_inner(
                     let speed = stats.live.as_ref()
                         .map(|live| live.download_speed.as_bytes())
                         .unwrap_or(0);
+                    let finished = (stats.finished || stats.progress_bytes >= selected_bytes)
+                        && subtitles_done;
                     notify(Event::Progress {
                         bytes: stats.progress_bytes.min(selected_bytes),
                         total_bytes: selected_bytes,
                         bytes_per_second: speed,
+                        finished,
                     });
+                    if download_only && finished && subtitles_done {
+                        break;
+                    }
                 }
                 result = subtitle_rx.recv(), if !subtitles_done => {
                     match result {
@@ -507,7 +763,9 @@ fn run_inner(
             }
         }
 
-        server.shutdown();
+        if let Some(server) = server {
+            server.shutdown();
+        }
         session.stop().await;
         Ok(())
     });
@@ -862,11 +1120,28 @@ mod tests {
         let video = config.download_dir.join(name).join(relative);
         std::fs::create_dir_all(video.parent().unwrap()).unwrap();
 
-        std::fs::write(&video, vec![0x5au8; 1024]).unwrap();
+        {
+            use std::io::{Seek, SeekFrom, Write};
+
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(&video)
+                .unwrap();
+            file.set_len(64 * 1024).unwrap();
+            file.seek(SeekFrom::Start(0)).unwrap();
+            file.write_all(&vec![0x5au8; 1024]).unwrap();
+        }
         assert_eq!(local_cache(&config, source, Some(1)), CacheState::Partial);
+        let ranges = cached_ranges(&config, source, Some(1));
+        assert_eq!(ranges.len(), 1);
+        assert!(ranges[0].0.abs() < 1e-9);
+        assert!(ranges[0].1 > 0.0 && ranges[0].1 < 1.0);
 
         std::fs::write(&video, vec![0x5au8; 64 * 1024]).unwrap();
         assert_eq!(local_cache(&config, source, Some(1)), CacheState::Complete);
+        assert_eq!(cached_ranges(&config, source, Some(1)), vec![(0.0, 1.0)]);
     }
 
     #[test]
@@ -924,6 +1199,7 @@ mod tests {
                 Arc::new(move |event| {
                     let _ = tx.lock().unwrap().send(event);
                 }),
+                false,
             )
         });
 

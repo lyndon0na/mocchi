@@ -1,0 +1,1320 @@
+//! 后台下载任务：BT 会话脱离播放器生命周期，界面只负责显示与操作。
+//!
+//! 任务元数据写到 state 目录；进程退出时下载会停，下次启动显示为「已中断」，
+//! 可以在下载页继续。已下载的文件仍由 `ani-bt` 的缓存目录管理。
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use ani_bt::{
+    cache_key, cached_file, cached_resources, local_cache, Config as BtConfig, Event as BtEvent,
+    Session as BtSession,
+};
+use cxx_qt::CxxQtType;
+use cxx_qt_lib::QString;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+
+use crate::history::HistoryStore;
+
+const STORE_VERSION: u32 = 1;
+const SAVE_INTERVAL: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum DownloadStatus {
+    Preparing,
+    Downloading,
+    Complete,
+    Failed,
+    Cancelled,
+    Interrupted,
+}
+
+impl DownloadStatus {
+    fn active(self) -> bool {
+        matches!(self, Self::Preparing | Self::Downloading)
+    }
+
+    fn rank(self) -> u8 {
+        match self {
+            Self::Preparing | Self::Downloading => 0,
+            Self::Interrupted => 1,
+            Self::Failed => 2,
+            Self::Complete => 3,
+            Self::Cancelled => 4,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct TaskRecord {
+    id: String,
+    source: String,
+    title: String,
+    subject_title: String,
+    subject_id: i32,
+    episode: f64,
+    episode_type: i32,
+    episode_id: i32,
+    episode_label: String,
+    cover: String,
+    subtitle: String,
+    file_name: String,
+    bytes: u64,
+    total_bytes: u64,
+    bytes_per_second: u64,
+    status: DownloadStatus,
+    error: String,
+    note: String,
+    created_at: u64,
+    updated_at: u64,
+}
+
+/// 从播放器转交到下载管理器的一次任务。
+#[derive(Debug, Clone)]
+pub struct DownloadDraft {
+    pub source: String,
+    pub title: String,
+    pub subject_title: String,
+    pub subject_id: i32,
+    pub episode: f64,
+    pub episode_type: i32,
+    pub episode_id: i32,
+    pub episode_label: String,
+    pub cover: String,
+    pub subtitle: String,
+    pub file_name: String,
+}
+
+struct Task {
+    record: TaskRecord,
+    session: Option<BtSession>,
+    events: Arc<Mutex<Vec<BtEvent>>>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct StoreFile {
+    version: u32,
+    tasks: Vec<TaskRecord>,
+}
+
+#[derive(Clone)]
+struct CacheOwner {
+    source: String,
+    title: String,
+    subject_title: String,
+    subject_id: i32,
+    cover: String,
+}
+
+#[derive(Serialize)]
+struct CacheItemView {
+    id: String,
+    source: String,
+    title: String,
+    subject_id: i32,
+    subject_title: String,
+    episode: f64,
+    episode_label: String,
+    cover: String,
+    file_name: String,
+    file_path: String,
+    bytes: u64,
+    total_bytes: u64,
+    progress: f64,
+    complete: bool,
+}
+
+#[derive(Serialize)]
+struct CacheGroupView {
+    key: String,
+    title: String,
+    subject_id: i32,
+    cover: String,
+    total_bytes: u64,
+    items: Vec<CacheItemView>,
+}
+
+pub struct Downloads {
+    path: PathBuf,
+    tasks: Vec<Task>,
+    library_json: String,
+    cache_keys: HashSet<String>,
+    library_dirty: bool,
+    dirty: bool,
+    saved_at: Instant,
+}
+
+static SERVICE: OnceLock<Mutex<Downloads>> = OnceLock::new();
+
+pub fn service() -> &'static Mutex<Downloads> {
+    SERVICE.get_or_init(|| Mutex::new(Downloads::load()))
+}
+
+impl Downloads {
+    fn load() -> Self {
+        let path = default_path();
+        let mut tasks = fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<StoreFile>(&bytes).ok())
+            .filter(|file| file.version == STORE_VERSION)
+            .map(|file| {
+                file.tasks
+                    .into_iter()
+                    .map(|record| Task {
+                        record,
+                        session: None,
+                        events: Arc::new(Mutex::new(Vec::new())),
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+
+        let config = BtConfig::from_env();
+        for task in &mut tasks {
+            if !task.record.status.active() {
+                continue;
+            }
+            let complete = local_cache(
+                &config,
+                &task.record.source,
+                episode_number(task.record.episode),
+            )
+            .is_complete();
+            if complete {
+                task.record.status = DownloadStatus::Complete;
+                task.record.bytes_per_second = 0;
+                task.record.error.clear();
+                task.record.note = String::from("本地缓存完整");
+            } else {
+                task.record.status = DownloadStatus::Interrupted;
+                task.record.bytes_per_second = 0;
+                task.record.error = String::from("上次退出时下载未完成");
+            }
+        }
+
+        Self {
+            path,
+            tasks,
+            library_json: String::from("[]"),
+            cache_keys: HashSet::new(),
+            library_dirty: true,
+            dirty: false,
+            saved_at: Instant::now(),
+        }
+    }
+
+    /// 接手一个已经启动的播放会话；事件队列会一起转过来。
+    pub fn transfer(
+        &mut self,
+        session: BtSession,
+        events: Arc<Mutex<Vec<BtEvent>>>,
+        draft: DownloadDraft,
+    ) -> String {
+        let id = task_id(&draft.source, draft.episode);
+        let now = now_secs();
+        if let Some(task) = self.tasks.iter_mut().find(|task| task.record.id == id) {
+            if let Some(previous) = task.session.take() {
+                previous.stop();
+            }
+            task.session = Some(session);
+            task.events = events;
+            task.record.source = draft.source;
+            task.record.title = draft.title;
+            task.record.subject_title = draft.subject_title;
+            task.record.subject_id = draft.subject_id;
+            task.record.episode = draft.episode;
+            task.record.episode_type = draft.episode_type;
+            task.record.episode_id = draft.episode_id;
+            task.record.episode_label = draft.episode_label;
+            task.record.cover = draft.cover;
+            task.record.subtitle = draft.subtitle;
+            if !draft.file_name.is_empty() {
+                task.record.file_name = draft.file_name;
+            }
+            task.record.status = if task.record.file_name.is_empty() {
+                DownloadStatus::Preparing
+            } else {
+                DownloadStatus::Downloading
+            };
+            task.record.error.clear();
+            task.record.note.clear();
+            task.record.updated_at = now;
+        } else {
+            let status = if draft.file_name.is_empty() {
+                DownloadStatus::Preparing
+            } else {
+                DownloadStatus::Downloading
+            };
+            self.tasks.push(Task {
+                record: TaskRecord {
+                    id: id.clone(),
+                    source: draft.source,
+                    title: draft.title,
+                    subject_title: draft.subject_title,
+                    subject_id: draft.subject_id,
+                    episode: draft.episode,
+                    episode_type: draft.episode_type,
+                    episode_id: draft.episode_id,
+                    episode_label: draft.episode_label,
+                    cover: draft.cover,
+                    subtitle: draft.subtitle,
+                    file_name: draft.file_name,
+                    bytes: 0,
+                    total_bytes: 0,
+                    bytes_per_second: 0,
+                    status,
+                    error: String::new(),
+                    note: String::new(),
+                    created_at: now,
+                    updated_at: now,
+                },
+                session: Some(session),
+                events,
+            });
+        }
+        self.save_now();
+        id
+    }
+
+    /// 排空任务事件；返回界面是否需要重画。
+    pub fn tick(&mut self) -> bool {
+        let mut changed = false;
+        let mut completed = false;
+        for task in &mut self.tasks {
+            let events = {
+                let mut queue = task
+                    .events
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                std::mem::take(&mut *queue)
+            };
+            for event in events {
+                match event {
+                    BtEvent::Resolving => {
+                        if task.record.status.active() {
+                            task.record.status = DownloadStatus::Preparing;
+                            task.record.note = String::from("正在获取种子信息");
+                            changed = true;
+                        }
+                    }
+                    BtEvent::Candidates { videos, .. } => {
+                        let wanted = task.record.file_name.as_str();
+                        let selected = videos
+                            .iter()
+                            .find(|video| {
+                                !wanted.is_empty()
+                                    && video
+                                        .path
+                                        .file_name()
+                                        .is_some_and(|name| name.to_string_lossy() == wanted)
+                            })
+                            .map(|video| video.index);
+                        let chosen = selected.is_some_and(|index| {
+                            task.session
+                                .as_ref()
+                                .is_some_and(|session| session.choose_file(index).is_ok())
+                        });
+                        if chosen {
+                            task.record.status = DownloadStatus::Downloading;
+                            task.record.error.clear();
+                            task.record.note = String::from("正在准备下载");
+                        } else {
+                            if let Some(session) = task.session.take() {
+                                session.stop();
+                            }
+                            task.record.status = DownloadStatus::Failed;
+                            task.record.bytes_per_second = 0;
+                            task.record.error =
+                                String::from("种子里有多个视频，无法自动确定要下载哪一集");
+                        }
+                        task.record.updated_at = now_secs();
+                        changed = true;
+                    }
+                    BtEvent::Streaming {
+                        title,
+                        file_name,
+                        video_bytes,
+                        ..
+                    }
+                    | BtEvent::Downloading {
+                        title,
+                        file_name,
+                        video_bytes,
+                        ..
+                    } => {
+                        if !title.is_empty() {
+                            task.record.title = title;
+                        }
+                        if !file_name.is_empty() {
+                            task.record.file_name = file_name;
+                        }
+                        task.record.total_bytes = task.record.total_bytes.max(video_bytes);
+                        if task.record.status.active() {
+                            task.record.status = DownloadStatus::Downloading;
+                        }
+                        task.record.updated_at = now_secs();
+                        changed = true;
+                    }
+                    BtEvent::Progress {
+                        bytes,
+                        total_bytes,
+                        bytes_per_second,
+                        finished,
+                    } => {
+                        task.record.bytes = bytes;
+                        task.record.total_bytes = total_bytes;
+                        task.record.bytes_per_second = bytes_per_second;
+                        task.record.updated_at = now_secs();
+                        if finished {
+                            task.record.status = DownloadStatus::Complete;
+                            task.record.bytes_per_second = 0;
+                            task.record.note = String::from("下载完成");
+                            if let Some(session) = task.session.take() {
+                                session.stop();
+                            }
+                            completed = true;
+                        } else if task.record.status.active() {
+                            task.record.status = DownloadStatus::Downloading;
+                        }
+                        changed = true;
+                    }
+                    BtEvent::Subtitles { note, .. } => {
+                        if let Some(note) = note {
+                            task.record.note = note;
+                            changed = true;
+                        }
+                    }
+                    BtEvent::Failed(reason) => {
+                        if let Some(session) = task.session.take() {
+                            session.stop();
+                        }
+                        task.record.status = DownloadStatus::Failed;
+                        task.record.bytes_per_second = 0;
+                        task.record.error = reason;
+                        task.record.updated_at = now_secs();
+                        changed = true;
+                    }
+                    BtEvent::Stopped => {
+                        task.session = None;
+                        if task.record.status.active() {
+                            task.record.status = DownloadStatus::Interrupted;
+                            task.record.bytes_per_second = 0;
+                            task.record.error = String::from("下载已停止");
+                            task.record.updated_at = now_secs();
+                        }
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if completed {
+            self.library_dirty = true;
+            self.dirty = true;
+            self.save_now();
+        } else if changed {
+            self.dirty = true;
+        }
+        if self.dirty && self.saved_at.elapsed() >= SAVE_INTERVAL {
+            self.save_now();
+        }
+        changed
+    }
+
+    pub fn json(&self) -> String {
+        let mut tasks = self
+            .tasks
+            .iter()
+            .filter(|task| {
+                !(task.record.status == DownloadStatus::Complete
+                    && self
+                        .cache_keys
+                        .contains(&task_key(&task.record.source, task.record.episode)))
+            })
+            .collect::<Vec<_>>();
+        tasks.sort_by(|left, right| {
+            left.record
+                .status
+                .rank()
+                .cmp(&right.record.status.rank())
+                .then_with(|| {
+                    if left.record.status.active() && right.record.status.active() {
+                        // 活动任务每秒都会刷新 updated_at；用它排序会让列表随进度
+                        // 来回换位，进度条看起来在两条记录之间跳。
+                        left.record
+                            .created_at
+                            .cmp(&right.record.created_at)
+                            .then_with(|| left.record.id.cmp(&right.record.id))
+                    } else {
+                        right
+                            .record
+                            .updated_at
+                            .cmp(&left.record.updated_at)
+                            .then_with(|| left.record.id.cmp(&right.record.id))
+                    }
+                })
+        });
+        let views = tasks
+            .into_iter()
+            .map(|task| {
+                let record = &task.record;
+                let progress = if record.total_bytes == 0 {
+                    0.0
+                } else {
+                    (record.bytes as f64 / record.total_bytes as f64).clamp(0.0, 1.0)
+                };
+                serde_json::json!({
+                    "id": record.id,
+                    "title": record.title,
+                    "subject_title": record.subject_title,
+                    "episode": record.episode,
+                    "episode_label": record.episode_label,
+                    "cover": record.cover,
+                    "file_name": record.file_name,
+                    "bytes": record.bytes,
+                    "total_bytes": record.total_bytes,
+                    "bytes_per_second": record.bytes_per_second,
+                    "progress": progress,
+                    "status": record.status,
+                    "error": record.error,
+                    "note": record.note,
+                    "updated_at": record.updated_at,
+                })
+            })
+            .collect::<Vec<_>>();
+        serde_json::to_string(&views).unwrap_or_else(|_| "[]".to_owned())
+    }
+
+    pub fn active_count(&self) -> i32 {
+        self.tasks
+            .iter()
+            .filter(|task| task.record.status.active())
+            .count() as i32
+    }
+
+    pub fn total_count(&self) -> i32 {
+        self.tasks.len() as i32
+    }
+
+    /// 重新扫描本地缓存，并按观看历史 / 下载任务里的番剧信息分组。
+    pub fn refresh_library(&mut self) {
+        let config = BtConfig::from_env();
+        let resources = cached_resources(&config);
+        let mut owners = HashMap::<String, CacheOwner>::new();
+        for task in &self.tasks {
+            owners
+                .entry(cache_key(&task.record.source))
+                .or_insert_with(|| CacheOwner {
+                    source: task.record.source.clone(),
+                    title: task.record.title.clone(),
+                    subject_title: task.record.subject_title.clone(),
+                    subject_id: task.record.subject_id,
+                    cover: task.record.cover.clone(),
+                });
+        }
+        let history = HistoryStore::new();
+        for item in history.entries() {
+            owners
+                .entry(cache_key(&item.source))
+                .or_insert_with(|| CacheOwner {
+                    source: item.source.clone(),
+                    title: item.title.clone(),
+                    subject_title: item.subject_title.clone(),
+                    subject_id: item.subject_id,
+                    cover: item.cover.clone(),
+                });
+        }
+
+        // 同一部番的每一集通常是独立 magnet，source 无法串起来；再按去掉
+        // 字幕组 / 集数 / 画质后的文件名匹配一次，让 06、07 这类后补缓存
+        // 也能归到已有条目下面。
+        let mut subject_owners = HashMap::<String, CacheOwner>::new();
+        for resource in &resources {
+            let Some(owner) = owners.get(&resource.cache_key) else {
+                continue;
+            };
+            if owner.subject_id <= 0 {
+                continue;
+            }
+            let key = release_title_key(&resource.file_name);
+            if !key.is_empty() {
+                subject_owners.entry(key).or_insert_with(|| owner.clone());
+            }
+        }
+
+        let mut groups = HashMap::<String, CacheGroupView>::new();
+        let non_complete_keys = self
+            .tasks
+            .iter()
+            .filter(|task| task.record.status != DownloadStatus::Complete)
+            .map(|task| task_key(&task.record.source, task.record.episode))
+            .collect::<HashSet<_>>();
+        self.cache_keys.clear();
+        for resource in resources {
+            let item_key = resource_key(&resource.cache_key, resource.episode);
+            if non_complete_keys.contains(&item_key) {
+                continue;
+            }
+            let direct_owner = owners.get(&resource.cache_key);
+            let matched_owner = subject_owners.get(&release_title_key(&resource.file_name));
+            let owner = direct_owner
+                .filter(|owner| owner.subject_id > 0)
+                .or(matched_owner)
+                .or(direct_owner);
+            let source = direct_owner
+                .map(|owner| owner.source.clone())
+                .filter(|source| !source.is_empty())
+                .unwrap_or_else(|| format!("magnet:?xt=urn:btih:{}", resource.infohash));
+            let title = direct_owner
+                .map(|owner| owner.title.clone())
+                .filter(|title| !title.is_empty())
+                .unwrap_or_else(|| {
+                    matched_owner
+                        .map(|owner| owner.subject_title.clone())
+                        .filter(|title| !title.is_empty())
+                        .unwrap_or_else(|| resource.torrent_name.clone())
+                });
+            let subject_id = owner.map(|owner| owner.subject_id).unwrap_or(0);
+            let subject_title = owner
+                .map(|owner| owner.subject_title.clone())
+                .filter(|title| !title.is_empty())
+                .unwrap_or_else(|| title.clone());
+            let cover = owner.map(|owner| owner.cover.clone()).unwrap_or_default();
+            let group_key = if subject_id > 0 {
+                format!("subject:{subject_id}")
+            } else if subject_title != resource.torrent_name {
+                format!("title:{subject_title}")
+            } else {
+                format!("torrent:{}", resource.torrent_name)
+            };
+            let group_title = if subject_title.is_empty() {
+                resource.torrent_name.clone()
+            } else {
+                subject_title.clone()
+            };
+            let episode = resource.episode;
+            self.cache_keys.insert(item_key.clone());
+            let progress = if resource.total_bytes == 0 {
+                0.0
+            } else {
+                (resource.downloaded_bytes as f64 / resource.total_bytes as f64).clamp(0.0, 1.0)
+            };
+            let item = CacheItemView {
+                id: item_key,
+                source,
+                title: title.clone(),
+                subject_id,
+                subject_title: group_title.clone(),
+                episode: episode.map(f64::from).unwrap_or(0.0),
+                episode_label: episode
+                    .map(|episode| format!("第 {episode} 集"))
+                    .unwrap_or_else(|| resource.file_name.clone()),
+                cover: cover.clone(),
+                file_name: resource.file_name.clone(),
+                file_path: resource.file_path.to_string_lossy().into_owned(),
+                bytes: resource.downloaded_bytes,
+                total_bytes: resource.total_bytes,
+                progress,
+                complete: resource.complete,
+            };
+            let group = groups
+                .entry(group_key.clone())
+                .or_insert_with(|| CacheGroupView {
+                    key: group_key,
+                    title: group_title,
+                    subject_id,
+                    cover,
+                    total_bytes: 0,
+                    items: Vec::new(),
+                });
+            group.total_bytes = group.total_bytes.saturating_add(resource.downloaded_bytes);
+            group.items.push(item);
+        }
+
+        let mut groups = groups.into_values().collect::<Vec<_>>();
+        for group in &mut groups {
+            group.items.sort_by(|left, right| {
+                left.episode
+                    .partial_cmp(&right.episode)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| left.file_name.cmp(&right.file_name))
+            });
+        }
+        groups.sort_by(|left, right| left.title.cmp(&right.title));
+        self.library_json = serde_json::to_string(&groups).unwrap_or_else(|_| "[]".to_owned());
+        self.library_dirty = false;
+    }
+
+    pub fn library_json(&self) -> String {
+        self.library_json.clone()
+    }
+
+    pub fn remove_cached(&mut self, path: &str) {
+        let config = BtConfig::from_env();
+        let path = PathBuf::from(path);
+        if !path.starts_with(&config.download_dir) || !path.is_file() {
+            return;
+        }
+        let remove_tasks = self
+            .tasks
+            .iter()
+            .filter(|task| {
+                cached_file(
+                    &config,
+                    &task.record.source,
+                    episode_number(task.record.episode),
+                )
+                .is_some_and(|cached| cached == path)
+            })
+            .map(|task| task.record.id.clone())
+            .collect::<Vec<_>>();
+        if fs::remove_file(&path).is_err() {
+            return;
+        }
+        remove_empty_parents(&path, &config.download_dir);
+        if !remove_tasks.is_empty() {
+            self.tasks
+                .retain(|task| !remove_tasks.contains(&task.record.id));
+            self.save_now();
+        }
+        self.library_dirty = true;
+    }
+
+    pub fn cancel(&mut self, id: &str) {
+        let Some(task) = self.tasks.iter_mut().find(|task| task.record.id == id) else {
+            return;
+        };
+        if let Some(session) = task.session.take() {
+            session.stop();
+        }
+        if task.record.status.active() {
+            task.record.status = DownloadStatus::Cancelled;
+            task.record.error.clear();
+            task.record.note = String::from("已取消，已下载部分会保留");
+        }
+        task.record.bytes_per_second = 0;
+        task.record.updated_at = now_secs();
+        self.save_now();
+    }
+
+    pub fn resume(&mut self, id: &str) {
+        let Some(index) = self.tasks.iter().position(|task| task.record.id == id) else {
+            return;
+        };
+        if self.tasks[index].session.is_some() {
+            return;
+        }
+        let record = self.tasks[index].record.clone();
+        if record.source.trim().is_empty() {
+            self.tasks[index].record.status = DownloadStatus::Failed;
+            self.tasks[index].record.error = String::from("下载来源为空");
+            return;
+        }
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&events);
+        let session = BtSession::start_download(
+            &record.source,
+            BtConfig::from_env(),
+            episode_number(record.episode),
+            move |event| push_event(&sink, event),
+        );
+        match session {
+            Ok(session) => {
+                self.tasks[index].session = Some(session);
+                self.tasks[index].events = events;
+                self.tasks[index].record.status = DownloadStatus::Preparing;
+                self.tasks[index].record.error.clear();
+                self.tasks[index].record.note = String::from("正在准备下载");
+                self.tasks[index].record.updated_at = now_secs();
+            }
+            Err(reason) => {
+                self.tasks[index].record.status = DownloadStatus::Failed;
+                self.tasks[index].record.error = reason;
+                self.tasks[index].record.updated_at = now_secs();
+            }
+        }
+        self.save_now();
+    }
+
+    /// 从本地缓存扫描出的条目直接排队下载，不需要先打开播放器。
+    pub fn enqueue(&mut self, draft: DownloadDraft) -> String {
+        let id = task_id(&draft.source, draft.episode);
+        let now = now_secs();
+        let mut start = true;
+        if let Some(task) = self.tasks.iter_mut().find(|task| task.record.id == id) {
+            if task.record.status.active() || task.record.status == DownloadStatus::Complete {
+                start = false;
+            }
+            task.record.title = draft.title;
+            task.record.subject_title = draft.subject_title;
+            task.record.subject_id = draft.subject_id;
+            task.record.episode = draft.episode;
+            task.record.episode_type = draft.episode_type;
+            task.record.episode_id = draft.episode_id;
+            task.record.episode_label = draft.episode_label;
+            task.record.cover = draft.cover;
+            task.record.subtitle = draft.subtitle;
+            if !draft.file_name.is_empty() {
+                task.record.file_name = draft.file_name;
+            }
+            if start {
+                task.record.status = DownloadStatus::Preparing;
+                task.record.error.clear();
+                task.record.note = String::from("正在准备下载");
+                task.record.updated_at = now;
+            }
+        } else {
+            self.tasks.push(Task {
+                record: TaskRecord {
+                    id: id.clone(),
+                    source: draft.source,
+                    title: draft.title,
+                    subject_title: draft.subject_title,
+                    subject_id: draft.subject_id,
+                    episode: draft.episode,
+                    episode_type: draft.episode_type,
+                    episode_id: draft.episode_id,
+                    episode_label: draft.episode_label,
+                    cover: draft.cover,
+                    subtitle: draft.subtitle,
+                    file_name: draft.file_name,
+                    bytes: 0,
+                    total_bytes: 0,
+                    bytes_per_second: 0,
+                    status: DownloadStatus::Preparing,
+                    error: String::new(),
+                    note: String::from("正在准备下载"),
+                    created_at: now,
+                    updated_at: now,
+                },
+                session: None,
+                events: Arc::new(Mutex::new(Vec::new())),
+            });
+        }
+        self.library_dirty = true;
+        if start {
+            self.resume(&id);
+        } else {
+            self.save_now();
+        }
+        id
+    }
+
+    pub fn remove(&mut self, id: &str, delete_files: bool) {
+        let Some(index) = self.tasks.iter().position(|task| task.record.id == id) else {
+            return;
+        };
+        let task = self.tasks.remove(index);
+        if let Some(session) = task.session {
+            session.stop();
+        }
+        if delete_files {
+            let config = BtConfig::from_env();
+            if let Some(path) = cached_file(
+                &config,
+                &task.record.source,
+                episode_number(task.record.episode),
+            ) {
+                let _ = fs::remove_file(&path);
+                remove_empty_parents(&path, &config.download_dir);
+            }
+        }
+        self.library_dirty = true;
+        self.save_now();
+    }
+
+    pub fn draft(&self, id: &str) -> Option<DownloadDraft> {
+        self.tasks
+            .iter()
+            .find(|task| task.record.id == id)
+            .map(|task| DownloadDraft {
+                source: task.record.source.clone(),
+                title: task.record.title.clone(),
+                subject_title: task.record.subject_title.clone(),
+                subject_id: task.record.subject_id,
+                episode: task.record.episode,
+                episode_type: task.record.episode_type,
+                episode_id: task.record.episode_id,
+                episode_label: task.record.episode_label.clone(),
+                cover: task.record.cover.clone(),
+                subtitle: task.record.subtitle.clone(),
+                file_name: task.record.file_name.clone(),
+            })
+    }
+
+    pub fn shutdown(&mut self) {
+        for task in &mut self.tasks {
+            if let Some(session) = task.session.take() {
+                session.stop();
+            }
+            if task.record.status.active() {
+                task.record.status = DownloadStatus::Interrupted;
+                task.record.bytes_per_second = 0;
+                task.record.error = String::from("上次退出时下载未完成");
+            }
+        }
+        self.save_now();
+    }
+
+    fn save_now(&mut self) {
+        self.dirty = false;
+        self.saved_at = Instant::now();
+        let Some(parent) = self.path.parent() else {
+            return;
+        };
+        if fs::create_dir_all(parent).is_err() {
+            return;
+        }
+        let file = StoreFile {
+            version: STORE_VERSION,
+            tasks: self
+                .tasks
+                .iter()
+                .map(|task| task.record.clone())
+                .collect(),
+        };
+        let Ok(bytes) = serde_json::to_vec(&file) else {
+            return;
+        };
+        let temp = self
+            .path
+            .with_extension(format!("tmp-{}", std::process::id()));
+        if fs::write(&temp, bytes).is_err() {
+            let _ = fs::remove_file(&temp);
+            return;
+        }
+        set_private_file(&temp);
+        if fs::rename(&temp, &self.path).is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+    }
+}
+
+fn push_event(events: &Arc<Mutex<Vec<BtEvent>>>, event: BtEvent) {
+    if let Ok(mut queue) = events.lock() {
+        queue.push(event);
+    }
+}
+
+fn episode_number(episode: f64) -> Option<u32> {
+    if episode.is_finite() && episode >= 1.0 {
+        let value = episode.round();
+        if value <= f64::from(u32::MAX) {
+            return Some(value as u32);
+        }
+    }
+    None
+}
+
+fn task_id(source: &str, episode: f64) -> String {
+    format!(
+        "{:016x}",
+        fnv1a(format!("{source}\n{episode:.3}").as_bytes())
+    )
+}
+
+fn task_key(source: &str, episode: f64) -> String {
+    resource_key(&cache_key(source), episode_number(episode))
+}
+
+fn resource_key(cache_key: &str, episode: Option<u32>) -> String {
+    format!("{cache_key}:{}", episode.unwrap_or(0))
+}
+
+/// 去掉字幕组、集数、画质等发布信息，只留下可用于跨 magnet 归组的番剧名。
+fn release_title_key(name: &str) -> String {
+    static BRACKETS: OnceLock<Regex> = OnceLock::new();
+    static CHINESE_EPISODE: OnceLock<Regex> = OnceLock::new();
+    static SEASON_EPISODE: OnceLock<Regex> = OnceLock::new();
+    static TRAILING_EPISODE: OnceLock<Regex> = OnceLock::new();
+    static TRAILING_QUALITY: OnceLock<Regex> = OnceLock::new();
+
+    let base = name
+        .rsplit(|ch| ch == '/' || ch == '\\')
+        .next()
+        .unwrap_or(name);
+    let stem = match base.rsplit_once('.') {
+        Some((stem, extension))
+            if (2..=4).contains(&extension.len())
+                && extension.bytes().all(|byte| byte.is_ascii_alphanumeric()) =>
+        {
+            stem
+        }
+        _ => base,
+    };
+
+    let mut cleaned = BRACKETS
+        .get_or_init(|| Regex::new(r"\[[^\]]*\]").unwrap())
+        .replace_all(stem, " ")
+        .into_owned();
+    cleaned = CHINESE_EPISODE
+        .get_or_init(|| Regex::new(r"第\s*\d+(?:\.\d+)?\s*[集话話]").unwrap())
+        .replace_all(&cleaned, " ")
+        .into_owned();
+    cleaned = SEASON_EPISODE
+        .get_or_init(|| Regex::new(r"(?i)[._\s-]+s\d{1,2}e\d{1,4}(?:v\d)?").unwrap())
+        .replace_all(&cleaned, " ")
+        .into_owned();
+    cleaned = cleaned.replace('.', " ").replace('_', " ");
+    cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    cleaned = TRAILING_EPISODE
+        .get_or_init(|| Regex::new(r"(?i)[\s._-]+(?:e|ep|episode)?\s*\d{1,4}(?:v\d)?$").unwrap())
+        .replace(&cleaned, "")
+        .into_owned();
+    cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    cleaned = TRAILING_QUALITY
+        .get_or_init(|| {
+            Regex::new(
+                r"(?i)(?:[\s._-]+(?:hevc|avc|x26[45]|h26[45]|10bit|8bit|aac|flac|webrip|web-dl|bdrip|bluray|1080p|720p|2160p|4k))+$",
+            )
+            .unwrap()
+        })
+        .replace(&cleaned, "")
+        .into_owned();
+    cleaned
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn remove_empty_parents(path: &Path, root: &Path) {
+    let mut current = path.parent();
+    while let Some(dir) = current {
+        if dir == root || !dir.starts_with(root) {
+            break;
+        }
+        if fs::remove_dir(dir).is_err() {
+            break;
+        }
+        current = dir.parent();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::release_title_key;
+
+    #[test]
+    fn release_title_key_ignores_episode_and_release_tags() {
+        let first = release_title_key(
+            "[Sakurato] Onaji Zemi no Someya-san ga Sexy Joyuu Datta Hanashi. [06][HEVC-10bit 1080P AAC][CHS&CHT].mkv",
+        );
+        let second = release_title_key(
+            "[Sakurato] Onaji Zemi no Someya-san ga Sexy Joyuu Datta Hanashi. [04][HEVC-10bit 1080P AAC][CHS&CHT].mkv",
+        );
+        assert_eq!(first, second);
+        assert_eq!(
+            first,
+            "onaji zemi no someya-san ga sexy joyuu datta hanashi"
+        );
+    }
+
+    #[test]
+    fn release_title_key_handles_common_release_shapes() {
+        assert_eq!(
+            release_title_key(
+                "[LoliHouse] FX Senshi Kurumi-chan - 08 [WebRip 1080p HEVC-10bit AAC ASSx2].mkv"
+            ),
+            "fx senshi kurumi-chan"
+        );
+        assert_eq!(release_title_key("Show.S01E03.1080p.mkv"), "show");
+        assert_eq!(release_title_key("Show 第12话.mkv"), "show");
+        assert_eq!(release_title_key("Show EP07.mp4"), "show");
+    }
+}
+
+#[cfg(unix)]
+fn set_private_file(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+}
+
+#[cfg(not(unix))]
+fn set_private_file(_path: &Path) {}
+
+fn default_path() -> PathBuf {
+    if let Some(path) = std::env::var_os("ANI_DOWNLOADS_FILE") {
+        if !path.is_empty() {
+            return PathBuf::from(path);
+        }
+    }
+    let root = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .map(|home| home.join(".local").join("state"))
+        })
+        .unwrap_or_else(|| PathBuf::from(".ani-qt-state"));
+    root.join("ani-qt").join("downloads.json")
+}
+
+#[cxx_qt::bridge]
+pub mod qobject {
+    unsafe extern "C++" {
+        include!("cxx-qt-lib/qstring.h");
+        type QString = cxx_qt_lib::QString;
+    }
+
+    extern "RustQt" {
+        #[qobject]
+        #[qml_element]
+        #[qproperty(QString, json, READ, NOTIFY = changed)]
+        #[qproperty(QString, library_json, cxx_name = "libraryJson", READ, NOTIFY = changed)]
+        #[qproperty(i32, active_count, cxx_name = "activeCount", READ, NOTIFY = changed)]
+        #[qproperty(i32, total_count, cxx_name = "totalCount", READ, NOTIFY = changed)]
+        type Downloads = super::DownloadsRust;
+
+        #[qsignal]
+        fn changed(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        fn tick(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        fn refresh(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "refreshLibrary"]
+        fn refresh_library(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        fn cancel(self: Pin<&mut Self>, id: QString);
+
+        #[qinvokable]
+        fn resume(self: Pin<&mut Self>, id: QString);
+
+        #[qinvokable]
+        #[cxx_name = "downloadCached"]
+        fn download_cached(
+            self: Pin<&mut Self>,
+            source: QString,
+            episode: f64,
+            title: QString,
+            subject_id: i32,
+            subject_title: QString,
+            episode_label: QString,
+            cover: QString,
+            file_name: QString,
+        );
+
+        #[qinvokable]
+        fn remove(self: Pin<&mut Self>, id: QString, delete_files: bool);
+
+        #[qinvokable]
+        #[cxx_name = "removeCached"]
+        fn remove_cached(self: Pin<&mut Self>, path: QString);
+
+        #[qinvokable]
+        fn shutdown(self: &Self);
+    }
+}
+
+pub struct DownloadsRust {
+    json: QString,
+    library_json: QString,
+    active_count: i32,
+    total_count: i32,
+}
+
+impl Default for DownloadsRust {
+    fn default() -> Self {
+        let mut rust = Self {
+            json: QString::from("[]"),
+            library_json: QString::from("[]"),
+            active_count: 0,
+            total_count: 0,
+        };
+        rust.sync();
+        rust
+    }
+}
+
+impl DownloadsRust {
+    fn sync(&mut self) {
+        let (json, library_json, active_count, total_count) = {
+            let mut manager = service()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if manager.library_dirty {
+                manager.refresh_library();
+            }
+            (
+                manager.json(),
+                manager.library_json(),
+                manager.active_count(),
+                manager.total_count(),
+            )
+        };
+        if self.json.to_string() != json {
+            self.json = QString::from(json.as_str());
+        }
+        self.library_json = QString::from(library_json.as_str());
+        self.active_count = active_count;
+        self.total_count = total_count;
+    }
+}
+
+impl qobject::Downloads {
+    fn notify(mut self: Pin<&mut Self>) {
+        self.as_mut().changed();
+    }
+
+    fn sync_props(mut self: Pin<&mut Self>) {
+        let (json, library_json, active_count, total_count) = {
+            let mut manager = service()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if manager.library_dirty {
+                manager.refresh_library();
+            }
+            (
+                manager.json(),
+                manager.library_json(),
+                manager.active_count(),
+                manager.total_count(),
+            )
+        };
+        let mut rust = self.as_mut().rust_mut();
+        if rust.json.to_string() != json {
+            rust.json = QString::from(json.as_str());
+        }
+        rust.library_json = QString::from(library_json.as_str());
+        rust.active_count = active_count;
+        rust.total_count = total_count;
+    }
+
+    pub fn tick(mut self: Pin<&mut Self>) {
+        let changed = {
+            let mut manager = service()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            manager.tick()
+        };
+        self.as_mut().sync_props();
+        if changed {
+            self.as_mut().notify();
+        }
+    }
+
+    pub fn refresh(mut self: Pin<&mut Self>) {
+        {
+            let mut manager = service()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            manager.refresh_library();
+        }
+        self.as_mut().sync_props();
+        self.as_mut().notify();
+    }
+
+    pub fn refresh_library(mut self: Pin<&mut Self>) {
+        self.as_mut().refresh();
+    }
+
+    pub fn cancel(mut self: Pin<&mut Self>, id: QString) {
+        {
+            let mut manager = service()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            manager.cancel(&id.to_string());
+        }
+        self.as_mut().sync_props();
+        self.as_mut().notify();
+    }
+
+    pub fn resume(mut self: Pin<&mut Self>, id: QString) {
+        {
+            let mut manager = service()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            manager.resume(&id.to_string());
+        }
+        self.as_mut().sync_props();
+        self.as_mut().notify();
+    }
+
+    pub fn download_cached(
+        mut self: Pin<&mut Self>,
+        source: QString,
+        episode: f64,
+        title: QString,
+        subject_id: i32,
+        subject_title: QString,
+        episode_label: QString,
+        cover: QString,
+        file_name: QString,
+    ) {
+        {
+            let mut manager = service()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            manager.enqueue(DownloadDraft {
+                source: source.to_string(),
+                title: title.to_string(),
+                subject_title: subject_title.to_string(),
+                subject_id,
+                episode,
+                episode_type: 0,
+                episode_id: 0,
+                episode_label: episode_label.to_string(),
+                cover: cover.to_string(),
+                subtitle: String::new(),
+                file_name: file_name.to_string(),
+            });
+        }
+        self.as_mut().sync_props();
+        self.as_mut().notify();
+    }
+
+    pub fn remove(mut self: Pin<&mut Self>, id: QString, delete_files: bool) {
+        {
+            let mut manager = service()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            manager.remove(&id.to_string(), delete_files);
+        }
+        self.as_mut().sync_props();
+        self.as_mut().notify();
+    }
+
+    pub fn remove_cached(mut self: Pin<&mut Self>, path: QString) {
+        {
+            let mut manager = service()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            manager.remove_cached(&path.to_string());
+        }
+        self.as_mut().sync_props();
+        self.as_mut().notify();
+    }
+
+    pub fn shutdown(&self) {
+        if let Ok(mut manager) = service().lock() {
+            manager.shutdown();
+        }
+    }
+}

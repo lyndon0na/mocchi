@@ -37,7 +37,7 @@ Item {
     readonly property real homeContentWidth: Math.max(0,
         page.width - page.homeMargin * 2)
 
-    // 待看只留活跃的：未看不超过 2 集，或最近 10 天在本机播放过。
+    // 待看只留活跃的：未看不超过 2 集，或最近 10 天有动静。
     readonly property var pendingAll: {
         var list = []
         for (var i = 0; i < page.items.length; i++) {
@@ -597,11 +597,10 @@ Item {
                 ? "已看 " + watchedNow + " / " + total + " 集"
                 : "已看 " + watchedNow + " 集"
             status += unwatched > 0 ? " · 还有 " + unwatched + " 集" : " · 已追平"
-            // 本机播放过但没标记已看，也算最近在播放，不按积压处理。
-            var playedRecently = (playbackBySubject[update.subject_id] || 0)
-                >= now - 10 * 86400
-            // 落后 3 集以上且 10 天没动静的算积压，移到「继续」。
-            var tight = unwatched <= 2 || playedRecently
+            // 最近 10 天有新集播出、收藏进度更新或本机播放，都算活跃，
+            // 即使落后 3 集以上也留在待看；10 天没动静才算积压，移到「继续」。
+            var activeRecently = reactivatedAt >= now - 10 * 86400
+            var tight = unwatched <= 2 || activeRecently
 
             page.addTimelineEntry(timeline, update,
                                   update.upcoming_episode || 0,

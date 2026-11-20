@@ -7,8 +7,11 @@ use std::time::{Duration, Instant};
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::QString;
 
-use ani_bt::{local_cache, Config as BtConfig, Event as BtEvent, Session as BtSession};
+use ani_bt::{
+    cached_ranges, local_cache, Config as BtConfig, Event as BtEvent, Session as BtSession,
+};
 
+use crate::downloads::{self, DownloadDraft};
 use crate::history::{
     episode_key, is_finished, HistoryItem, HistoryStore, PlaybackMeta, SourceKind,
 };
@@ -72,6 +75,7 @@ pub mod qobject {
         #[qproperty(bool, auto_mark_watched, cxx_name = "autoMarkWatched", READ, NOTIFY = changed)]
         #[qproperty(bool, local_watch_uncollected, cxx_name = "localWatchUncollected", READ, NOTIFY = changed)]
         #[qproperty(bool, auto_play_next, cxx_name = "autoPlayNext", READ, NOTIFY = changed)]
+        #[qproperty(bool, pikpak_enabled, cxx_name = "pikpakEnabled", READ, NOTIFY = changed)]
         #[qproperty(bool, ended, READ, NOTIFY = changed)]
         #[qproperty(bool, bt_active, cxx_name = "btActive", READ, NOTIFY = changed)]
         #[qproperty(f64, bt_progress, cxx_name = "btProgress", READ, NOTIFY = changed)]
@@ -343,8 +347,41 @@ pub mod qobject {
         fn set_auto_play_next(self: Pin<&mut Self>, enabled: bool);
 
         #[qinvokable]
+        #[cxx_name = "setPikPakEnabled"]
+        fn set_pikpak_enabled(self: Pin<&mut Self>, enabled: bool);
+
+        #[qinvokable]
         #[cxx_name = "stop"]
         fn stop(self: Pin<&mut Self>);
+
+        /// 把当前 BT 播放会话转成后台下载任务，然后停止播放。
+        #[qinvokable]
+        #[cxx_name = "backgroundDownload"]
+        fn background_download(self: Pin<&mut Self>);
+
+        /// 退出播放器时调用：未完成的 BT 播放自动转后台下载，然后停止播放。
+        #[qinvokable]
+        #[cxx_name = "stopKeepDownloading"]
+        fn stop_keep_downloading(self: Pin<&mut Self>);
+
+        /// 从下载页打开一条已完成/部分完成的资源；仍走 BT 本地缓存。
+        #[qinvokable]
+        #[cxx_name = "playDownload"]
+        fn play_download(self: Pin<&mut Self>, id: QString);
+
+        /// 直接播放本地缓存扫描出来的资源；来源可以是历史里的种子地址。
+        #[qinvokable]
+        #[cxx_name = "playCached"]
+        fn play_cached(
+            self: Pin<&mut Self>,
+            source: QString,
+            episode: f64,
+            title: QString,
+            subject_id: i32,
+            subject_title: QString,
+            episode_label: QString,
+            cover: QString,
+        );
 
         #[qinvokable]
         #[cxx_name = "chooseBtFile"]
@@ -374,6 +411,11 @@ pub struct PlayerRust {
     duration: f64,
     buffering: bool,
     cache_ranges_json: QString,
+    /// 当前播放的文件已经完整落盘，缓存条直接画满。
+    local_cache_complete: bool,
+    /// BT 边下边播时，磁盘上真实已有数据的区间（按文件字节归一化）。
+    local_cache_ranges_json: QString,
+    local_cache_ranges_at: Instant,
     has_video: bool,
     error: QString,
     volume: i32,
@@ -390,6 +432,7 @@ pub struct PlayerRust {
     auto_mark_watched: bool,
     local_watch_uncollected: bool,
     auto_play_next: bool,
+    pikpak_enabled: bool,
     ended: bool,
     bt_active: bool,
     bt_progress: f64,
@@ -454,6 +497,11 @@ impl Default for PlayerRust {
             duration: 0.0,
             buffering: false,
             cache_ranges_json: QString::from("[]"),
+            local_cache_complete: false,
+            local_cache_ranges_json: QString::from("[]"),
+            local_cache_ranges_at: Instant::now()
+                .checked_sub(Duration::from_secs(2))
+                .unwrap_or_else(Instant::now),
             has_video: false,
             error: QString::default(),
             volume: saved.volume,
@@ -470,6 +518,7 @@ impl Default for PlayerRust {
             auto_mark_watched: saved.auto_mark_watched,
             local_watch_uncollected: saved.local_watch_uncollected,
             auto_play_next: saved.auto_play_next,
+            pikpak_enabled: saved.pikpak_enabled,
             ended: false,
             bt_active: false,
             bt_progress: 0.0,
@@ -641,7 +690,7 @@ fn episode_number(episode: f64) -> Option<u32> {
 
 /// 候选资源在本地已有完整 BT 缓存时直接走本地，省掉一次 PikPak 取链。
 ///
-/// 只读缓存的元数据和目标文件已分配的磁盘块，不联网。点集、自动回退和
+/// 只读缓存的元数据和目标文件已落盘的数据区，不联网。点集、自动回退和
 /// 手动换源都走这里，行为和续播保持同一套判断。
 fn has_complete_cache(source: &str, episode: f64) -> bool {
     local_cache(&BtConfig::from_env(), source, episode_number(episode)).is_complete()
@@ -721,6 +770,7 @@ impl PlayerRust {
             auto_mark_watched: self.auto_mark_watched,
             local_watch_uncollected: self.local_watch_uncollected,
             auto_play_next: self.auto_play_next,
+            pikpak_enabled: self.pikpak_enabled,
             sub_font_size: self.sub_font_size,
             sub_pos: self.sub_position,
             sub_color: self.sub_color.to_string(),
@@ -887,6 +937,11 @@ impl qobject::Player {
         rust.bt_subtitle_slot = None;
         rust.bt_speed = 0;
         rust.bt_note.clear();
+        rust.local_cache_complete = false;
+        rust.local_cache_ranges_json = QString::from("[]");
+        rust.local_cache_ranges_at = Instant::now()
+            .checked_sub(Duration::from_secs(2))
+            .unwrap_or_else(Instant::now);
         let events = std::mem::replace(&mut rust.bt_events, Arc::new(Mutex::new(Vec::new())));
         let locked = events.lock();
         if let Ok(mut queue) = locked {
@@ -985,6 +1040,7 @@ impl qobject::Player {
             let mut rust = self.as_mut().rust_mut();
             rust.embed_generation = rust.embed_generation.wrapping_add(1);
             rust.current = Some(context);
+            rust.local_cache_complete = true;
             rust.embed_generation
         };
         let events = Arc::clone(&self.events);
@@ -1085,6 +1141,7 @@ impl qobject::Player {
     pub fn open_magnet(mut self: Pin<&mut Self>, magnet: QString) {
         self.as_mut().rust_mut().clear_auto();
         let source = magnet.to_string();
+        let prefer_pikpak = self.as_ref().rust().pikpak_enabled && is_magnet(&source);
         let mut context = PlaybackContext::new(
             source.clone(),
             "磁力播放".to_owned(),
@@ -1097,8 +1154,13 @@ impl qobject::Player {
             String::new(),
             String::new(),
         );
-        context.meta.source_kind = Some(SourceKind::PikPak);
-        self.as_mut().open_playback_source(source, context, true);
+        context.meta.source_kind = Some(if prefer_pikpak {
+            SourceKind::PikPak
+        } else {
+            SourceKind::from_source(&source)
+        });
+        self.as_mut()
+            .open_playback_source(source, context, prefer_pikpak);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1116,6 +1178,7 @@ impl qobject::Player {
     ) {
         self.as_mut().rust_mut().clear_auto();
         let source = magnet.to_string();
+        let prefer_pikpak = self.as_ref().rust().pikpak_enabled && is_magnet(&source);
         let mut context = PlaybackContext::new(
             source.clone(),
             normal_title(title),
@@ -1128,8 +1191,13 @@ impl qobject::Player {
             cover.to_string(),
             String::new(),
         );
-        context.meta.source_kind = Some(SourceKind::PikPak);
-        self.as_mut().open_playback_source(source, context, true);
+        context.meta.source_kind = Some(if prefer_pikpak {
+            SourceKind::PikPak
+        } else {
+            SourceKind::from_source(&source)
+        });
+        self.as_mut()
+            .open_playback_source(source, context, prefer_pikpak);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1150,6 +1218,7 @@ impl qobject::Player {
         self.as_mut().rust_mut().clear_auto();
         let torrent = torrent_url.to_string();
         let source = magnet_for_infohash(&infohash.to_string()).unwrap_or_else(|| torrent.clone());
+        let prefer_pikpak = prefer_pikpak && self.as_ref().rust().pikpak_enabled;
         let mut context = PlaybackContext::new(
             source.clone(),
             normal_title(title),
@@ -1223,7 +1292,8 @@ impl qobject::Player {
         let cached_index = candidates.iter().position(|candidate| {
             candidate.prefer_pikpak && has_complete_cache(&candidate.source, episode)
         });
-        let probe_indices = if cached_index.is_some() {
+        let pikpak_enabled = self.as_ref().rust().pikpak_enabled;
+        let probe_indices = if !pikpak_enabled || cached_index.is_some() {
             Vec::new()
         } else {
             candidates
@@ -1289,6 +1359,7 @@ impl qobject::Player {
             rust.resolve_status = QString::from("正在检查 PikPak 缓存…");
             rust.resolve_deadline = None;
             rust.playback_source = "PikPak".to_owned();
+            rust.local_cache_complete = false;
             rust.title = QString::from(display_title.as_str());
             rust.file_name = QString::default();
             rust.context_subject_id = subject_id;
@@ -1581,6 +1652,7 @@ impl qobject::Player {
         prefer_pikpak: bool,
     ) {
         let source = source.trim().to_owned();
+        let prefer_pikpak = prefer_pikpak && self.as_ref().rust().pikpak_enabled;
         if source.is_empty() {
             self.as_mut().rust_mut().error = QString::from("没有种子地址");
             self.as_mut().notify();
@@ -1641,6 +1713,7 @@ impl qobject::Player {
                 }
             }
             rust.playback_source = "PikPak".to_owned();
+            rust.local_cache_complete = false;
             rust.title = QString::from(title.as_str());
             rust.file_name = QString::default();
             rust.context_subject_id = subject_id;
@@ -1730,10 +1803,13 @@ impl qobject::Player {
         let episode_id = context.meta.episode_id;
         let episode_label = context.meta.episode_label.clone();
         let episode_hint = episode_number(context.meta.episode);
+        let local_cache_complete =
+            local_cache(&BtConfig::from_env(), &source, episode_hint).is_complete();
         {
             let mut rust = self.as_mut().rust_mut();
             rust.embed_generation = rust.embed_generation.wrapping_add(1);
             rust.current = Some(context);
+            rust.local_cache_complete = local_cache_complete;
         }
 
         let mut config = BtConfig::from_env();
@@ -2059,6 +2135,18 @@ impl qobject::Player {
         self.as_mut().notify();
     }
 
+    pub fn set_pikpak_enabled(mut self: Pin<&mut Self>, enabled: bool) {
+        {
+            let mut rust = self.as_mut().rust_mut();
+            if rust.pikpak_enabled == enabled {
+                return;
+            }
+            rust.pikpak_enabled = enabled;
+            rust.save_prefs();
+        }
+        self.as_mut().notify();
+    }
+
     pub fn stop(mut self: Pin<&mut Self>) {
         let finished = {
             let mut rust = self.as_mut().rust_mut();
@@ -2087,6 +2175,170 @@ impl qobject::Player {
             self.as_mut().notify_watched(&meta);
         }
         self.as_mut().notify();
+    }
+
+    pub fn background_download(mut self: Pin<&mut Self>) {
+        let transferred = {
+            let mut rust = self.as_mut().rust_mut();
+            if !rust.bt_active {
+                rust.error = QString::from("当前不是 BT 播放，无法转入后台下载");
+                None
+            } else if let Some(session) = rust.bt.take() {
+                if let Some(context) = rust.current.clone() {
+                    let events = std::mem::replace(
+                        &mut rust.bt_events,
+                        Arc::new(Mutex::new(Vec::new())),
+                    );
+                    let draft = DownloadDraft {
+                        source: context.meta.source.clone(),
+                        title: context.meta.title.clone(),
+                        subject_title: context.meta.subject_title.clone(),
+                        subject_id: context.meta.subject_id,
+                        episode: context.meta.episode,
+                        episode_type: context.meta.episode_type,
+                        episode_id: context.meta.episode_id,
+                        episode_label: context.meta.episode_label.clone(),
+                        cover: context.meta.cover.clone(),
+                        subtitle: context.meta.subtitle.clone(),
+                        file_name: rust.file_name.to_string(),
+                    };
+                    rust.bt_active = false;
+                    rust.bt_subtitle_slot = None;
+                    rust.bt_speed = 0;
+                    rust.bt_note.clear();
+                    Some((session, events, draft))
+                } else {
+                    rust.bt = Some(session);
+                    rust.error = QString::from("当前没有可下载的播放上下文");
+                    None
+                }
+            } else {
+                rust.error = QString::from("BT 会话已经结束");
+                None
+            }
+        };
+
+        if let Some((session, events, draft)) = transferred {
+            let id = {
+                let mut manager = downloads::service()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                manager.transfer(session, events, draft)
+            };
+            eprintln!("[ani-qt] 已转入后台下载：{id}");
+            self.as_mut().stop();
+        } else {
+            self.as_mut().notify();
+        }
+    }
+
+    pub fn stop_keep_downloading(mut self: Pin<&mut Self>) {
+        let transferred = self.as_mut().take_bt_for_download(true);
+        if let Some((session, events, draft)) = transferred {
+            let id = {
+                let mut manager = downloads::service()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                manager.transfer(session, events, draft)
+            };
+            eprintln!("[ani-qt] 退出播放器，已转入后台下载：{id}");
+        }
+        self.as_mut().stop();
+    }
+
+    /// 摘下仍在下载的 BT 会话交给后台任务；`require_selected` 为真时不转交
+    /// 还没确定文件的会话，避免在选集阶段退出时下错内容。
+    fn take_bt_for_download(
+        mut self: Pin<&mut Self>,
+        require_selected: bool,
+    ) -> Option<(BtSession, Arc<Mutex<Vec<BtEvent>>>, DownloadDraft)> {
+        let mut rust = self.as_mut().rust_mut();
+        if !rust.bt_active || rust.local_cache_complete {
+            return None;
+        }
+        if require_selected && rust.file_name.is_empty() {
+            return None;
+        }
+        let session = rust.bt.take()?;
+        let Some(context) = rust.current.clone() else {
+            rust.bt = Some(session);
+            return None;
+        };
+        let events = std::mem::replace(&mut rust.bt_events, Arc::new(Mutex::new(Vec::new())));
+        let draft = DownloadDraft {
+            source: context.meta.source.clone(),
+            title: context.meta.title.clone(),
+            subject_title: context.meta.subject_title.clone(),
+            subject_id: context.meta.subject_id,
+            episode: context.meta.episode,
+            episode_type: context.meta.episode_type,
+            episode_id: context.meta.episode_id,
+            episode_label: context.meta.episode_label.clone(),
+            cover: context.meta.cover.clone(),
+            subtitle: context.meta.subtitle.clone(),
+            file_name: rust.file_name.to_string(),
+        };
+        rust.bt_active = false;
+        rust.bt_subtitle_slot = None;
+        rust.bt_speed = 0;
+        rust.bt_note.clear();
+        Some((session, events, draft))
+    }
+
+    pub fn play_download(mut self: Pin<&mut Self>, id: QString) {
+        let draft = {
+            let manager = downloads::service()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            manager.draft(&id.to_string())
+        };
+        let Some(draft) = draft else {
+            let mut rust = self.as_mut().rust_mut();
+            rust.error = QString::from("这条下载记录已经不存在");
+            drop(rust);
+            self.as_mut().notify();
+            return;
+        };
+        let context = PlaybackContext::new(
+            draft.source.clone(),
+            draft.title,
+            draft.subject_id,
+            draft.episode,
+            draft.episode_type,
+            draft.episode_id,
+            draft.subject_title,
+            draft.episode_label,
+            draft.cover,
+            draft.subtitle,
+        );
+        self.as_mut().open_bt_with_context(draft.source, context);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn play_cached(
+        mut self: Pin<&mut Self>,
+        source: QString,
+        episode: f64,
+        title: QString,
+        subject_id: i32,
+        subject_title: QString,
+        episode_label: QString,
+        cover: QString,
+    ) {
+        let source = source.to_string();
+        let context = PlaybackContext::new(
+            source.clone(),
+            title.to_string(),
+            subject_id,
+            episode,
+            0,
+            0,
+            subject_title.to_string(),
+            episode_label.to_string(),
+            cover.to_string(),
+            String::new(),
+        );
+        self.as_mut().open_bt_with_context(source, context);
     }
 
     pub fn choose_bt_file(mut self: Pin<&mut Self>, index: i32) {
@@ -2450,6 +2702,10 @@ impl qobject::Player {
                     }
                     changed = true;
                 }
+                BtEvent::Downloading { file_name, .. } => {
+                    rust.file_name = QString::from(file_name.as_str());
+                    changed = true;
+                }
                 BtEvent::Subtitles { paths, note } => {
                     let count = paths.len();
                     if count > 0 {
@@ -2473,12 +2729,16 @@ impl qobject::Player {
                     bytes,
                     total_bytes,
                     bytes_per_second,
+                    finished,
                 } => {
                     rust.bt_progress = if total_bytes > 0 {
                         (bytes as f64 / total_bytes as f64).clamp(0.0, 1.0)
                     } else {
                         0.0
                     };
+                    if finished {
+                        rust.local_cache_complete = true;
+                    }
                     rust.bt_speed = bytes_per_second;
                     rust.bt_status = QString::from(
                         bt_status_text(rust.bt_progress, rust.bt_speed, &rust.bt_note).as_str(),
@@ -2714,6 +2974,7 @@ impl qobject::Player {
                             rust.buffering = true;
                             rust.ended = false;
                             rust.playback_source = "PikPak".to_owned();
+                            rust.local_cache_complete = false;
                             rust.status = QString::from("PikPak 播放中");
                             rust.error = QString::default();
                         }
@@ -2812,17 +3073,26 @@ impl qobject::Player {
                 StartEvent::Stopped { progress, end } => {
                     let meta = rust.current.as_ref().map(|context| context.meta.clone());
                     let mut finished = false;
+                    let mut natural_end = false;
                     if let Some(progress) = progress {
-                        finished = end == EndReason::Eof
-                            || is_finished(progress.seconds, progress.duration);
+                        finished = is_finished(progress.seconds, progress.duration);
+                        natural_end = end == EndReason::Eof && finished;
+                        if end == EndReason::Eof && !finished {
+                            eprintln!(
+                                "[ani-qt] 忽略提前 EOF：{} / {} 秒，不标记已看或连播",
+                                progress.seconds, progress.duration
+                            );
+                        }
                         rust.record_progress(progress.seconds, progress.duration, finished);
+                    } else if end == EndReason::Eof {
+                        eprintln!("[ani-qt] 忽略没有播放进度的 EOF");
                     }
                     if finished {
                         if let Some(meta) = meta.clone() {
                             watched_events.push(meta);
                         }
                     }
-                    if end == EndReason::Eof {
+                    if natural_end {
                         if let Some(meta) = meta {
                             ended_events.push(meta);
                         }
@@ -2838,9 +3108,15 @@ impl qobject::Player {
                     rust.bt_picker_json = QString::default();
                     rust.bt_picker_hint = 0.0;
                     rust.bt_picker_visible = false;
-                    rust.ended = end == EndReason::Eof;
+                    rust.ended = natural_end;
                     rust.current = None;
-                    rust.status = QString::from("已停止");
+                    rust.status = QString::from(if natural_end {
+                        "播放结束"
+                    } else if end == EndReason::Eof {
+                        "播放中断：片源提前结束"
+                    } else {
+                        "已停止"
+                    });
                     changed = true;
                 }
                 StartEvent::Progress { progress } => {
@@ -2948,14 +3224,54 @@ impl qobject::Player {
             changed = true;
         }
 
-        if let Some(proxy) = rust.pikpak_proxy.as_ref() {
-            let cache_ranges = proxy.cached_ranges_json();
-            if rust.cache_ranges_json.to_string() != cache_ranges {
-                rust.cache_ranges_json = QString::from(cache_ranges.as_str());
-                changed = true;
-            }
-        } else if rust.cache_ranges_json.to_string() != "[]" {
-            rust.cache_ranges_json = QString::from("[]");
+        // 缓存条优先反映本地磁盘：完整缓存 / 本地文件画满，BT 边下边播画
+        // 已经落盘的数据区间；PikPak 与尚未落盘的部分退回 mpv 时间缓冲。
+        if rust.has_video
+            && rust.bt_active
+            && !rust.local_cache_complete
+            && rust.local_cache_ranges_at.elapsed() >= Duration::from_secs(1)
+        {
+            rust.local_cache_ranges_at = Instant::now();
+            let ranges = rust
+                .current
+                .as_ref()
+                .map(|context| {
+                    cached_ranges(
+                        &BtConfig::from_env(),
+                        &context.meta.source,
+                        episode_number(context.meta.episode),
+                    )
+                })
+                .unwrap_or_default();
+            rust.local_cache_ranges_json = QString::from(
+                serde_json::to_string(&ranges)
+                    .unwrap_or_else(|_| "[]".to_owned())
+                    .as_str(),
+            );
+        }
+        let mpv_ranges = if rust.has_video {
+            embed::cache_ranges_json()
+        } else {
+            String::new()
+        };
+        let local_ranges = if rust.has_video && rust.bt_active && !rust.local_cache_complete {
+            rust.local_cache_ranges_json.to_string()
+        } else {
+            String::new()
+        };
+        let cache_ranges = if rust.has_video && rust.local_cache_complete {
+            "[[0,1]]".to_owned()
+        } else if local_ranges != "[]" && !local_ranges.is_empty() {
+            local_ranges
+        } else if mpv_ranges != "[]" && !mpv_ranges.is_empty() {
+            mpv_ranges
+        } else if let Some(proxy) = rust.pikpak_proxy.as_ref() {
+            proxy.cached_ranges_json()
+        } else {
+            "[]".to_owned()
+        };
+        if rust.cache_ranges_json.to_string() != cache_ranges {
+            rust.cache_ranges_json = QString::from(cache_ranges.as_str());
             changed = true;
         }
 
@@ -2967,7 +3283,11 @@ impl qobject::Player {
             let volume = embed::volume();
             let muted = embed::muted();
             let speed = embed::speed();
-            let ended = embed::eof_reached();
+            let ended = embed::eof_reached()
+                && is_finished(
+                    position.max(0.0).floor() as u64,
+                    duration.max(0.0).floor() as u64,
+                );
             if (rust.position - position).abs() > 0.001 {
                 rust.position = position;
                 changed = true;

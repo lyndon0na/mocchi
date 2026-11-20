@@ -18,11 +18,12 @@ ApplicationWindow {
         case 2: return "番剧详情"
         case 4: return "设置"
         case 5: return "追番"
+        case 6: return "下载"
         default: return "播放器"
         }
     }
-    title: root.playerMode && backend.title.length > 0
-        ? backend.title + " · ani-qt"
+    title: root.playerMode && playerPage && playerPage.displayTitle.length > 0
+        ? playerPage.displayTitle + " · ani-qt"
         : "ani-qt · " + root.sectionTitle
     // 视频是 Qt 窗口下面的原生 wl_subsurface；窗口始终保持透明，
     // 非播放页由下面这层 QML 背景负责不透明，避免退出播放时切换
@@ -60,15 +61,24 @@ ApplicationWindow {
         id: pikpak
     }
 
-    // 0 首页 / 1 探索 / 2 详情 / 3 播放器 / 4 设置 / 5 追番
+    Downloads {
+        id: downloads
+    }
+
+    // 0 首页 / 1 探索 / 2 详情 / 3 播放器 / 4 设置 / 5 追番 / 6 下载
     property int route: 0
     property int previousRoute: 0
     property int detailReturnRoute: 0
     readonly property bool playerMode: route === 3
-    // StackLayout 不含播放器页：设置页固定在第 4 个位置，追番页紧随其后。
-    readonly property int sectionIndex: route === 4
-        ? 3
-        : (route === 5 ? 4 : Math.min(route, 2))
+    // StackLayout 不含播放器页：设置、追番、下载依次排在详情页之后。
+    readonly property int sectionIndex: {
+        switch (route) {
+        case 4: return 3
+        case 5: return 4
+        case 6: return 5
+        default: return Math.min(route, 2)
+        }
+    }
     property int pageSlide: 0
     property int pageLift: theme.motionPageLift
     property real pageFadeFrom: 0
@@ -150,7 +160,7 @@ ApplicationWindow {
         interval: 90
         onTriggered: {
             if (!root.playerMode)
-                backend.stop()
+                backend.stopKeepDownloading()
         }
     }
 
@@ -200,6 +210,7 @@ ApplicationWindow {
                 visible: root.route !== 2
                 theme: theme
                 currentRoute: root.route
+                activeDownloads: downloads.activeCount
                 onNavigate: function (index) { root.navigate(index) }
             }
 
@@ -285,6 +296,19 @@ ApplicationWindow {
                         onOpenSubject: function (id) { root.openSubject(id) }
                         onLoginRequested: loginDialog.open()
                     }
+
+                    DownloadsPage {
+                        id: downloadsPage
+                        downloads: downloads
+                        backend: backend
+                        theme: theme
+                        active: root.route === 6
+                        onPlayRequested: function (id) {
+                            backend.playDownload(id)
+                            root.enterPlayer()
+                        }
+                        onPlayerRequested: root.enterPlayer()
+                    }
                 }
             }
         }
@@ -309,6 +333,10 @@ ApplicationWindow {
         onRetrySearchRequested: subjectPage.retryEpisodePlay()
         onChooseSourceRequested: subjectPage.openEpisodeSourceDialog()
         onSourceSearchRequested: subjectPage.loadEpisodeSources()
+        onBackgroundDownloadRequested: {
+            backend.backgroundDownload()
+            root.navigate(6)
+        }
         onNextPlayRequested: function (item) { subjectPage.playNextEpisode(item) }
         onEpisodePlayRequested: function (item) { subjectPage.playNextEpisode(item) }
     }
@@ -354,11 +382,13 @@ ApplicationWindow {
             bangumi.tick()
             source.tick()
             pikpak.tick()
+            downloads.tick()
         }
     }
 
     onClosing: function (close) {
         backend.shutdown()
+        downloads.shutdown()
         bangumi.shutdown()
         source.shutdown()
         pikpak.shutdown()

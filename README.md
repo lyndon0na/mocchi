@@ -20,6 +20,7 @@ crate（M3）、BT 按需串流（M4）、设置页 / PikPak 账号会话（M5-1
 - 字幕样式（字号、位置、文字颜色、描边粗细 / 颜色）实时预览并记住
 - 进度条章节刻度、章节悬停提示与音量 / 轨道 OSD
 - 播放器控制条图标全部自绘，不依赖系统图标主题
+- 音量 / 倍速 / 音轨 / 字幕 / 换源 / 更多菜单支持悬停延时展开，移出自动收起
 - 全屏、快捷键、控制条自动隐藏、播完停在最后一帧并可重播
 - Bangumi 番剧探索 / 搜索、我的收藏 / 在看、详情与剧集列表
 - 探索页首屏是近四个月的热门番剧流，末尾接今日放送；右上角搜索框回车或点
@@ -40,6 +41,9 @@ crate（M3）、BT 按需串流（M4）、设置页 / PikPak 账号会话（M5-1
 - 详情页可改收藏分类、打 1–10 分或清除评分、写短评，同样乐观更新、失败回滚
 - 粘贴磁力链接或选集候选项，优先走 PikPak 秒传取链，失败自动回退 BT
 - BT 合集按当前集自动选片；手动磁力或找不到对应集时列出集数供选择
+- 退出播放器时，未完成的 BT 播放会自动转入后台下载；也可在播放器「更多」里
+  手动转入。下载页显示进度与速度，下载中的任务也可直接播放，并把已有缓存按
+  番剧归类。支持取消、继续、后台补齐和删除缓存，不再需要挂着播放器
 - 播放位置每 5 秒与退出时保存；再次打开同一集会从上次位置继续
 - 音量、静音与倍速会记住上次选择，重启后恢复
 - 内置 Anime4K v4.0.1 超分（A 高画质 / B 均衡 / C 轻量），可在设置或
@@ -55,11 +59,14 @@ crate（M3）、BT 按需串流（M4）、设置页 / PikPak 账号会话（M5-1
   「选集」，右上可直接跳转看全部，并按宽度显示 8 / 12 / 15 / 20 / 24 条；
   首页字号阶梯为 26 / 16 / 14 / 12，区块间距 34、卡片间距 16；本机播放仍
   收纳本地视频、磁力与秒传记录
-- 已完结但最近补过进度、且只差 1–2 集的条目仍留在待看；积压更多的进入继续
+- 待看只留未看不超过 2 集、或最近 10 天有动静（新集播出、补过进度或本机
+  播放）的条目；已完结但最近 10 天补过进度的条目仍留在待看，长期没动静且
+  积压的进入继续
 - 卡片网格按窗口宽度自适应列数并拉伸铺满，放大窗口时右侧不留白
 - 设置页集中管理 Bangumi 与 PikPak 账号
 - PikPak 支持账号保存、人机验证与按需恢复；令牌与密码只写入系统钥匙串
 - 保存账号后令牌失效会自动重新登录；清空账号即停止使用 PikPak
+- 设置页可关闭 PikPak 秒传开关，关闭后磁力与选集直接走 BT，账号仍保留
 - 界面配色跟随系统浅色 / 深色模式，运行中切换即时生效
 - KDE Plasma Wayland 真机验证过；X11 未支持
 
@@ -91,10 +98,31 @@ Mikan 和 Nyaa 的公开 RSS，合并去重后按集数 / 字幕 / 分辨率排�
 Fedora：
 
 ```sh
-sudo dnf install rust cargo mpv-devel wayland-devel pkgconf-pkg-config \
-    qt6-qtbase-devel qt6-qtdeclarative-devel qqc2-desktop-style
+sudo dnf install rust cargo gcc gcc-c++ cmake mpv-devel wayland-devel \
+    pkgconf-pkg-config qt6-qtbase-devel qt6-qtdeclarative-devel \
+    kf6-qqc2-desktop-style
 cargo build
 ```
+
+Fedora 45 起 QQC2 Desktop Style 的包名是 `kf6-qqc2-desktop-style`（旧名
+`qqc2-desktop-style` 是 Qt5 版，装了会在运行时报 `module "org.kde.desktop" is not installed`）。
+
+在 Toolbx 容器里构建时，依赖只需装一次；如果容器内 `sudo` 要求密码，可以从主机以
+容器 root 安装：`podman exec -u root fedora-toolbox-45 dnf install ...`，然后用
+`toolbox run -c fedora-toolbox-45 -- cargo build` 构建/运行。
+
+播放器还需要完整编解码器。Fedora 官方的 `ffmpeg-free` 在构建时禁用了
+`h264,hevc,vc1,vvc` 解码器，直接播放这些格式会黑屏并报
+`Failed to initialize a decoder for codec 'hevc'`。启用 RPM Fusion 并安装完整
+`ffmpeg-libs`（会替换掉 `ffmpeg-free*`，`mpv-libs` 不受影响）：
+
+```sh
+sudo dnf install https://download1.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm \
+                 https://download1.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-$(rpm -E %fedora).noarch.rpm
+sudo dnf install --allowerasing ffmpeg-libs
+```
+
+Toolbx 里同样可用 `podman exec -u root <容器名> dnf install ...` 完成，不需要密码。
 
 运行：
 
@@ -148,6 +176,8 @@ cargo test -p ani-source
 - `ANI_HISTORY_FILE`：覆盖观看历史文件（默认
   `$XDG_STATE_HOME/ani-qt/playback.json`，未设置 `XDG_STATE_HOME` 时为
   `~/.local/state/ani-qt/playback.json`）
+- `ANI_DOWNLOADS_FILE`：覆盖后台下载任务文件（默认
+  `$XDG_STATE_HOME/ani-qt/downloads.json`）
 
 ### Bangumi 登录
 
@@ -179,7 +209,8 @@ AniList `Page(search, type: ANIME)` 搜索。搜索会把「第二季 / Season 2
 规范化标题、开始年份和集数打分，低于阈值就不采用。映射表和整季
 `Media.airingSchedule`（每页 50 集，自动翻页）都缓存在 `ANI_CACHE_DIR`（默认
 `~/.cache/ani-qt/bangumi/v1`）下：映射表 24 小时刷新一次，失败后保留旧表并
-退避 6 小时；AniList 只在换季、新增集数或失败退避到期时重新查询。
+退避 6 小时；映射只在换季时重新校验，排期在新增集数或失败退避到期时重新
+查询。
 `airingAt` 转成本机时区显示；没有可靠时刻的番仍按 Bangumi 日期判断
 （`airdate <= 今天` 算已播），不会因为 AniList 缺数据晚一天。
 
@@ -204,7 +235,8 @@ AniList `Page(search, type: ANIME)` 搜索。搜索会把「第二季 / Season 2
   避免密码错误时反复请求；网络 / 钥匙串暂时失败则留到下次需要时再试。
 - 自动重登碰到人机验证时，设置页（或其他页面的登录框）可以只粘贴验证令牌，
   密码留空即使用已保存的密码。
-- 想停止使用 PikPak 时清空账号输入框：会同时删除会话与保存的账号密码；
+- 只想暂停秒传时关闭「使用 PikPak 秒传取链」开关，账号与会话都会保留；
+  想彻底停止使用 PikPak 时清空账号输入框：会同时删除会话与保存的账号密码；
   没有单独的「清除」或「退出登录」按钮。
 - 设备 id 首次生成后写入 `$XDG_STATE_HOME/ani-qt/pikpak/device-id`，权限
   `0600`；删除后重新生成可能重新触发人机验证。
@@ -216,7 +248,7 @@ AniList `Page(search, type: ANIME)` 搜索。搜索会把「第二季 / Season 2
 
 ### PikPak 优先与 BT 回退
 
-磁力播放和番剧选集都先尝试 PikPak：
+「使用 PikPak 秒传取链」开关开启时，磁力播放和番剧选集都先尝试 PikPak：
 
 1. 解析磁力文件清单，按当前集数和文件大小选视频；批量合集优先匹配当前集。
 2. 在根目录找到或创建 `tmp`，把选中的视频秒传进去；`tmp` 里已有同名文件时
@@ -229,6 +261,9 @@ PikPak 没有缓存 / 没有 GCID、没有可用播放档位、人机验证、�
 
 PikPak 只取视频直链，不带种子里分外挂字幕。因此选集候选声明为
 `EXTERNAL` 时直接走 BT，避免静默丢字幕；手动磁力仍优先 PikPak。
+
+关闭开关后不会恢复 PikPak 会话，也不会发起缓存探测或取链；磁力、选集与上次
+用 PikPak 播放过的续播记录都直接走 BT。
 
 ### BT 播放
 
@@ -248,7 +283,13 @@ M4 的行为边界：
   播放器会列出可选的集数、文件名和大小；点选后只下载并播放这一集，字幕也
   跟随该视频重新匹配。取消选择会停止本次播放。
 - 只有一个视频的种子仍直接播放，不额外弹窗。
-- 只下载选中的视频与匹配字幕，不会整包缓存，也不做下载管理。
+- 只下载选中的视频与匹配字幕，不会整包缓存；离开播放器时未完成的 BT 播放会
+  自动转成后台下载（也可在「更多」里手动转入），任务在下载页查看和续传。
+  下载页也会扫描 `bt/` 与 `meta/`，按观看历史把旧缓存归到对应番剧；尾部缺片
+  的条目可直接后台补齐。
+- 播放器的缓存条表示本地缓存范围：本地文件或完整 BT 缓存直接画满；BT
+  边下边播按磁盘上实际落盘的数据区间显示；PikPak 流式播放显示代理/mpv
+  的真实缓冲区间。
 - 字幕按同名文件、集数、目录和 `ANI_SUB_LANG` 排序；`signs` / `song` /
   `forced` 会排在完整对话字幕之后。
 - 首次解析成功后会把 `.torrent` 元数据写到 `~/.cache/ani-qt/meta`，续播直接
@@ -340,6 +381,8 @@ M4 的行为边界：
   上次的资源与播放方式，不再重新搜源；只有旧资源不可用时才退回搜索。
 - 少于 5 秒不建记录；进度达到 90% 或自然播完会标成完成，10 分钟以上的视频
   还会在最后 100 秒兜底；完成后不再出现在「继续观看」里，也不会自动跳到片尾。
+- 播放器报告 EOF 但实际进度还没达到完成阈值时按「片源提前结束」处理，
+  不标记已看、不连播，避免缓存不完整或断流被误判成播完。
 - 自然播完后默认 5 秒倒计时连播下一集（设置 →「播放器」可关闭）；只有详情页
   能定位到同一条目的下一篇时才生效，下一集未播出或已经是最后一集时停在「播放结束」。
 - 「继续观看」卡片右侧悬停可移除；历史文件权限为 `0600`，路径和来源不会
@@ -372,7 +415,8 @@ install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/io.ani
 
 - **PikPak 只做秒传取链**：磁力 → `resource/list` 拿 GCID → 秒传到根目录 `tmp` → `file_detail` 拿播放直链 → 交给播放器。
   不做网盘浏览、离线任务、下载管理、任务轮询、配额页，也不深度整合。
-- **BT 用 librqbit**：按 piece 优先级只下需要的片段，本地 HTTP 流交给同一个 mpv。
+- **BT 用 librqbit**：播放时按需串流；退出播放器时自动转后台，只下选中的
+  视频与字幕，下载任务与播放器生命周期分离，下载页负责进度、续传和删除缓存。
 - v1 先手动磁力，RSS 自动搜源后置。
 
 ## 路线

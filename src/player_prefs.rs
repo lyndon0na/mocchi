@@ -54,6 +54,9 @@ pub struct PlayerPrefs {
     pub local_watch_uncollected: bool,
     #[serde(default = "default_true")]
     pub auto_play_next: bool,
+    /// 是否优先使用 PikPak 秒传取链；关闭后磁力一律走 BT。
+    #[serde(default = "default_true")]
+    pub pikpak_enabled: bool,
     #[serde(default = "default_sub_font_size")]
     pub sub_font_size: i32,
     #[serde(default = "default_sub_pos")]
@@ -82,6 +85,7 @@ impl Default for PlayerPrefs {
             auto_mark_watched: true,
             local_watch_uncollected: true,
             auto_play_next: true,
+            pikpak_enabled: true,
             sub_font_size: default_sub_font_size(),
             sub_pos: default_sub_pos(),
             sub_color: default_sub_color(),
@@ -235,6 +239,7 @@ mod tests {
                 auto_mark_watched: false,
                 local_watch_uncollected: false,
                 auto_play_next: false,
+                pikpak_enabled: false,
                 sub_font_size: 1,
                 sub_pos: 999,
                 sub_color: "not-a-color".to_owned(),
@@ -252,6 +257,7 @@ mod tests {
         assert!(!reloaded.prefs().auto_mark_watched);
         assert!(!reloaded.prefs().local_watch_uncollected);
         assert!(!reloaded.prefs().auto_play_next);
+        assert!(!reloaded.prefs().pikpak_enabled);
         assert_eq!(
             reloaded.prefs().sub_font_size,
             i32::from(settings::SUB_FONT_SIZE_MIN)
@@ -320,6 +326,7 @@ mod tests {
         assert!(prefs.auto_mark_watched);
         assert!(prefs.local_watch_uncollected);
         assert!(prefs.auto_play_next);
+        assert!(prefs.pikpak_enabled);
         let _ = fs::remove_dir_all(&dir);
     }
 }

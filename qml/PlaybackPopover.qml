@@ -15,6 +15,8 @@ Popup {
     property alias headerItems: headerColumn.data
     property alias footerItems: footerColumn.data
 
+    signal hoverChanged(bool hovered)
+
     width: popupWidth
     height: Math.min(bodyHeight + topPadding + bottomPadding, maxPopupHeight)
     padding: 6
@@ -39,6 +41,10 @@ Popup {
 
     contentItem: Item {
         id: content
+
+        HoverHandler {
+            onHoveredChanged: popover.hoverChanged(hovered)
+        }
 
         Column {
             id: headerColumn

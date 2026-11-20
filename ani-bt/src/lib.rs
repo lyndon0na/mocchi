@@ -7,7 +7,8 @@
 //! 边界：
 //! - 只服务一个视频文件，不做网盘式的任务列表；
 //! - 只下载选中的视频与匹配字幕，不做整包下载；
-//! - 不做 RSS、自动搜源、做种策略和下载管理。
+//! - 不做 RSS、自动搜源、做种策略和任务管理；`Session::start_download`
+//!   只负责把选中的文件下完，生命周期仍由调用方持有。
 
 mod config;
 pub mod range;
@@ -16,7 +17,10 @@ mod server;
 mod session;
 
 pub use config::{default_subtitle_tags, Config};
-pub use session::{local_cache, CacheState, Event, Session, StopToken};
+pub use session::{
+    cache_key, cached_file, cached_ranges, cached_resources, local_cache, CacheState,
+    CachedResource, Event, Session, StopToken,
+};
 
 /// 种子里的一个文件。
 #[derive(Debug, Clone, PartialEq, Eq)]

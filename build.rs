@@ -45,6 +45,9 @@ const QML_FILES: &[&str] = &[
     "qml/ErrorBanner.qml",
     "qml/SettingsPage.qml",
     "qml/PikPakLoginDialog.qml",
+    "qml/DownloadsPage.qml",
+    "qml/DownloadRow.qml",
+    "qml/CacheGroup.qml",
 ];
 
 const CPP_FILES: &[&str] = &[
@@ -106,6 +109,7 @@ fn main() {
             "src/bangumi_bridge.rs",
             "src/source_bridge.rs",
             "src/pikpak_bridge.rs",
+            "src/downloads.rs",
         ])
         .qt_module("Quick")
         .qt_module("Qml")

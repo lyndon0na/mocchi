@@ -223,6 +223,23 @@ Item {
                             lineHeight: 1.4
                         }
 
+                        KSwitch {
+                            Layout.fillWidth: true
+                            theme: page.theme
+                            text: "使用 PikPak 秒传取链"
+                            checked: page.backend ? page.backend.pikpakEnabled : true
+                            onToggled: if (page.backend)
+                                page.backend.setPikPakEnabled(checked)
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: "关闭后磁力与选集直接走 BT，已保存的 PikPak 账号仍会保留。"
+                            color: theme.textMuted
+                            font.pixelSize: theme.fontMeta
+                            wrapMode: Text.Wrap
+                        }
+
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: theme.gapMd
@@ -610,7 +627,7 @@ Item {
 
                         Label {
                             Layout.fillWidth: true
-                            text: "缓存不会自动清理；需要时可删除 ~/.cache/ani-qt。"
+                            text: "缓存不会自动清理；可在下载页删除单集缓存，或直接删除 ~/.cache/ani-qt。"
                             color: theme.textMuted
                             font.pixelSize: theme.fontMeta
                             wrapMode: Text.Wrap

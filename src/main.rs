@@ -1,6 +1,7 @@
 mod bangumi;
 mod bangumi_bridge;
 mod cxxqt_object;
+mod downloads;
 mod history;
 mod home_hidden;
 mod pikpak;
