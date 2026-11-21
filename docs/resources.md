@@ -10,9 +10,10 @@
 
 - 上次的资源打不开（文件被删、取链或 BT 明确报错）时，自动退回普通搜源，不会
   卡在「打开失败」。
-- 本篇并行查询 AniBT、AnimeGarden、动漫花园、Mikan、Nyaa：AniBT 用公开 API
+- 本篇并行查询 AniBT、AnimeGarden、Mikan、动漫花园、Nyaa：AniBT 用公开 API
   按 Bangumi ID 查字幕组资源，AnimeGarden 用公开 RSS 按 Bangumi ID 取动漫花园 /
-  萌番组的聚合结果；动漫花园、Mikan、Nyaa 用公开 RSS 按番剧标题搜索。标题按
+  萌番组的聚合结果，Mikan 用 bangumi-data 映射出 Mikan ID 后取整季 RSS；动漫花园、
+  Mikan、Nyaa 也并行按番剧标题搜索作为兜底。标题按
   Bangumi 显示标题、原名、中文名、infobox 别名的顺序，最多 6 个，Nyaa 先试
   罗马音 / 英文标题。每站会尝试全部别名并合并结果，先找单集，没有再回退到
   包含该集的合集。

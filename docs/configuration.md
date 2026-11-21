@@ -110,6 +110,7 @@ cargo test -p ani-bt
   优先，自动档认不出系统语言时回退到这里）
 - `ANI_SOURCE_ANIBT_BASE`：覆盖 AniBT 地址（测试时指向本地 mock）
 - `ANI_SOURCE_ANIMEGARDEN_BASE`：覆盖 AnimeGarden 聚合站地址
+- `ANI_SOURCE_BANGUMI_DATA_URL`：覆盖 bangumi-data 映射表地址（mikan ID 映射）
 - `ANI_SOURCE_DMHY_BASE`：覆盖动漫花园地址
 - `ANI_SOURCE_MIKAN_BASE`：覆盖 Mikan 地址
 - `ANI_SOURCE_NYAA_BASE`：覆盖 Nyaa 地址

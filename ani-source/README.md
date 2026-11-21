@@ -7,6 +7,7 @@ Bangumi subject id + 集数 + 备用标题
   → 并行查询
       AniBT       /api/anime/groups?bgmId=…（按 ID 查字幕组与资源）
       AnimeGarden /feed.xml?subject=…（按 ID 聚合动漫花园 / 萌番组）
+      Mikan       /RSS/Bangumi?bangumiId=…（按 ID 取整季，ID 来自 bangumi-data）
       动漫花园    /topics/rss/rss.xml?keyword=…
       Mikan       /RSS/Search?searchstr=…
       Nyaa        /?page=rss&q=…&c=1_0
@@ -19,8 +20,11 @@ Bangumi subject id + 集数 + 备用标题
 
 - 只读公开 API / RSS，不需要账号、API Key 或 token。
 - 只返回候选，不下载、不解析视频；播放由 `ani-bt` 或 PikPak 负责。
-- AniBT 与 AnimeGarden 有 Bangumi ID 映射；动漫花园、Mikan、Nyaa 只能按标题
-  搜索，集数从标题解析。
+- AniBT、AnimeGarden 与 Mikan by-id 有 Bangumi ID 映射；动漫花园、Mikan、Nyaa
+  的直连只能按标题搜索，集数从标题解析。
+- Mikan by-id 的 ID 来自 bangumi-data 的 `sites` 数组，后台加载后缓存到
+  `ANI_CACHE_DIR/source/bangumi-data-mikan.json`；映射未就绪或无对应 ID 时返回空，
+  由并行的 Mikan 按标题搜索兜底。
 - AniBT 以 `/api/anime/groups?bgmId=…` 为主入口，内部 `animeId` 由服务端映射，
   客户端不需要先做一层 ID 转换；一次请求拿回各字幕组最近资源后在本地按集筛选。
 - AnimeGarden 的 `feed.xml?subject=…` 已由服务端按 subject 归好并补全 tracker，
@@ -63,6 +67,7 @@ note 里说明哪些站点超时。直接调用单个 provider 时仍使用 prov
 
 - `ANI_SOURCE_ANIBT_BASE`（默认 `https://anibt.net`）
 - `ANI_SOURCE_ANIMEGARDEN_BASE`（默认 `https://api.animes.garden`）
+- `ANI_SOURCE_BANGUMI_DATA_URL`（默认 `https://unpkg.com/bangumi-data@0.3/dist/data.json`）
 - `ANI_SOURCE_DMHY_BASE`（默认 `https://share.dmhy.org`）
 - `ANI_SOURCE_MIKAN_BASE`（默认 `https://mikanani.me`）
 - `ANI_SOURCE_NYAA_BASE`（默认 `https://nyaa.si`）

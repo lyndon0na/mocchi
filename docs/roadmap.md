@@ -19,7 +19,7 @@
 
 ## 后续迭代（已完成）
 
-- 多站资源：AniBT + AnimeGarden + 动漫花园 + Mikan + Nyaa 聚合，候选标注来源并
+- 多站资源：AniBT + AnimeGarden + Mikan + 动漫花园 + Nyaa 聚合，候选标注来源并
   按集数 / 字幕 / 分辨率排序；搜源标题补充 Bangumi 别名与 AniList 缓存标题
   （已完成）
 - 自动选源：前 2 条 PikPak 缓存探测、完整本地缓存优先、快速失败单次自动回退、

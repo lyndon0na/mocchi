@@ -47,6 +47,14 @@ impl Site {
     }
 }
 
+pub(crate) fn mikan_base() -> String {
+    let base = std::env::var("ANI_SOURCE_MIKAN_BASE")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "https://mikanani.me".to_owned());
+    base
+}
+
 #[derive(Debug, Clone)]
 pub struct SiteConfig {
     pub base: String,
@@ -350,7 +358,7 @@ fn empty(note: &str) -> SearchOutcome {
     }
 }
 
-fn release_from_item(site: Site, item: RawItem) -> Option<Release> {
+pub(crate) fn release_from_item(site: Site, item: RawItem) -> Option<Release> {
     if item.title.trim().is_empty() {
         return None;
     }
