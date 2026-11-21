@@ -46,6 +46,107 @@ pub(crate) fn season_matches(title: &str, expected: u32) -> bool {
     parse_season(title).is_none_or(|season| season == expected)
 }
 
+/// 候选标题是否指向查询中的任一标题。
+///
+/// 先去掉季数标记，再按字母 / 数字切词做连续词组匹配；匹配还必须从字幕组、
+/// 斜杠等标题分隔处开始，而不是落在更长的标题中间。这样「日常」不会命中
+/// 「女仆小姐的贪吃日常」或 `... no Nichijou`，但仍能命中
+/// `[7³ACG] 日常/Nichijou S01` 和 `Maid-san wa Taberu Dake`。
+pub(crate) fn matches_titles<'a>(
+    release_title: &str,
+    titles: impl IntoIterator<Item = &'a str>,
+) -> bool {
+    let release_text = normalize_title(release_title);
+    let release = title_tokens(&release_text);
+    if release.is_empty() {
+        return false;
+    }
+
+    titles.into_iter().any(|title| {
+        let query_text = normalize_title(title);
+        let query = title_tokens(&query_text);
+        !query.is_empty() && contains_phrase(&release, &query, &release_text)
+    })
+}
+
+fn normalize_title(text: &str) -> String {
+    strip_season_markers(text).to_lowercase()
+}
+
+struct Token {
+    text: String,
+    start: usize,
+}
+
+fn title_tokens(text: &str) -> Vec<Token> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut start = 0;
+    for (index, character) in text.char_indices() {
+        if character.is_alphanumeric() {
+            if current.is_empty() {
+                start = index;
+            }
+            current.push(character);
+        } else if !current.is_empty() {
+            tokens.push(Token {
+                text: std::mem::take(&mut current),
+                start,
+            });
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(Token {
+            text: current,
+            start,
+        });
+    }
+    tokens
+}
+
+fn strip_season_markers(text: &str) -> String {
+    let mut text = text.to_owned();
+    for pattern in season_markers() {
+        text = pattern.replace_all(&text, " ").into_owned();
+    }
+    text
+}
+
+fn contains_phrase(haystack: &[Token], needle: &[Token], text: &str) -> bool {
+    haystack.len() >= needle.len()
+        && haystack.windows(needle.len()).any(|window| {
+            window
+                .iter()
+                .map(|token| token.text.as_str())
+                .eq(needle.iter().map(|token| token.text.as_str()))
+                && is_title_start(text, window[0].start)
+        })
+}
+
+fn is_title_start(text: &str, start: usize) -> bool {
+    text[..start]
+        .chars()
+        .rev()
+        .find(|character| !character.is_whitespace())
+        .is_none_or(|character| !character.is_alphanumeric())
+}
+
+fn season_markers() -> &'static [Regex] {
+    static VALUE: OnceLock<Vec<Regex>> = OnceLock::new();
+    VALUE.get_or_init(|| {
+        vec![
+            Regex::new(r"(?i)\b(?:season|cour)\s*\d{1,2}\b").expect("season N"),
+            Regex::new(r"(?i)\b\d{1,2}(?:st|nd|rd|th)\s+season\b").expect("ordinal season"),
+            Regex::new(r"(?i)\bS\d{1,2}\b").expect("Sxx"),
+            Regex::new(r"第\s*[0-9一二三四五六七八九十百零〇两]+\s*[季期]").expect("第N季"),
+            Regex::new(r"(?i)\b(?:the\s+)?final\s+season\b").expect("final season"),
+            Regex::new(r"(?:最终|最終|完结|完結)\s*(?:季|篇|編)").expect("最终季"),
+            Regex::new(r"(?i)\bpart\s*\d{1,2}\b").expect("Part N"),
+            Regex::new(r"第\s*[0-9一二三四五六七八九十百零〇两]+\s*[部章]").expect("第N部"),
+        ]
+    })
+}
+
 /// 推断查询标题对应的季数。
 ///
 /// 标题明确写了季数时以它为准；没有写季数时，只有标题看不出续作 / 分部
@@ -534,6 +635,46 @@ mod tests {
         assert!(season_matches("Kusuriya no Hitorigoto - 08", 3));
         assert!(!season_matches("Kusuriya no Hitorigoto S2 - 08", 3));
         assert!(!season_matches("药屋少女的呢喃 第二季", 3));
+    }
+
+    #[test]
+    fn title_matching_requires_a_whole_title_not_a_substring() {
+        assert!(matches_titles(
+            "[7³ACG] 日常/Nichijou S01 | 01-26+SPx1 [简繁字幕]",
+            ["日常"]
+        ));
+        assert!(matches_titles(
+            "[LoliHouse] Maid-san wa Taberu dake - 01 [WebRip 1080p]",
+            ["Maid-san wa Taberu Dake"]
+        ));
+        assert!(!matches_titles(
+            "[LoliHouse] 女仆小姐的贪吃日常 / Maid-san wa Taberu dake - 01",
+            ["日常"]
+        ));
+        assert!(!matches_titles(
+            "[7³ACG] 29岁单身中坚冒险家的日常 | 01-12 [BDRip 1080p]",
+            ["日常"]
+        ));
+        assert!(!matches_titles(
+            "[LoliHouse] 29岁单身中坚冒险家的日常 / 29-sai Dokushin Chuuken Boukensha no Nichijou - 01",
+            ["日常", "Nichijou"]
+        ));
+    }
+
+    #[test]
+    fn title_matching_ignores_season_markers() {
+        assert!(matches_titles(
+            "[DBD-Raws][Kusuriya no Hitorigoto 第三季][08][1080P]",
+            ["Kusuriya no Hitorigoto 3rd Season"]
+        ));
+        assert!(matches_titles(
+            "[Group] Boku no Kokoro no Yabai Yatsu 2nd Season - 02",
+            ["Boku no Kokoro no Yabai Yatsu"]
+        ));
+        assert!(matches_titles(
+            "[Group] Kusuriya no Hitorigoto S3 - 08",
+            ["Kusuriya no Hitorigoto 最终季"]
+        ));
     }
 
     #[test]

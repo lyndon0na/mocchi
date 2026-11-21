@@ -237,17 +237,67 @@ fn mikan_search_parses_episode_link_and_size() {
 }
 
 #[test]
+fn mikan_search_rejects_other_anime_with_a_shared_title_word() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/RSS/Search")
+            .query_param("searchstr", "日常");
+        then.status(200).body(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+<channel><title>Mikan Project</title>
+<item>
+<guid isPermaLink="false">1111111111111111111111111111111111111111</guid>
+<link>https://mikanani.me/Home/Episode/1111111111111111111111111111111111111111</link>
+<title>[LoliHouse] 女仆小姐的贪吃日常 / Maid-san wa Taberu dake - 01 [WebRip 1080p]</title>
+<description>test</description>
+<torrent xmlns="https://mikanani.me/0.1/">
+<contentLength>600000000</contentLength>
+<pubDate>2026-11-20T23:42:00</pubDate>
+</torrent>
+<enclosure type="application/x-bittorrent" length="600000000" url="https://mikanani.me/Download/20261120/1111111111111111111111111111111111111111.torrent" />
+</item>
+<item>
+<guid isPermaLink="false">2222222222222222222222222222222222222222</guid>
+<link>https://mikanani.me/Home/Episode/2222222222222222222222222222222222222222</link>
+<title>[7³ACG] 日常/Nichijou S01 | 01-26+SPx1 [简繁字幕] BDrip 1080p</title>
+<description>test</description>
+<torrent xmlns="https://mikanani.me/0.1/">
+<contentLength>12000000000</contentLength>
+<pubDate>2026-11-19T23:42:00</pubDate>
+</torrent>
+<enclosure type="application/x-bittorrent" length="12000000000" url="https://mikanani.me/Download/20261119/2222222222222222222222222222222222222222.torrent" />
+</item>
+</channel>
+</rss>"#,
+        );
+    });
+
+    let outcome = site(&server, Site::Mikan)
+        .search(&query("日常", 1))
+        .expect("搜索应成功");
+
+    assert_eq!(outcome.releases.len(), 1);
+    assert_eq!(
+        outcome.releases[0].infohash,
+        "2222222222222222222222222222222222222222"
+    );
+    assert!(outcome.note.expect("note").contains("合集"));
+}
+
+#[test]
 fn filters_candidates_from_other_explicit_seasons() {
     let server = MockServer::start();
     let feed = server.mock(|when, then| {
         when.method(GET)
             .path("/RSS/Search")
-            .query_param("searchstr", "药屋少女的呢喃 第三季");
+            .query_param("searchstr", "Kusuriya no Hitorigoto 第三季");
         then.status(200).body(season_feed(true, true));
     });
 
     let outcome = site(&server, Site::Mikan)
-        .search(&query("药屋少女的呢喃 第三季", 8))
+        .search(&query("Kusuriya no Hitorigoto 第三季", 8))
         .expect("搜索应成功");
     feed.assert();
 
@@ -264,12 +314,12 @@ fn reports_when_only_other_seasons_are_available() {
     server.mock(|when, then| {
         when.method(GET)
             .path("/RSS/Search")
-            .query_param("searchstr", "药屋少女的呢喃 第三季");
+            .query_param("searchstr", "Kusuriya no Hitorigoto 第三季");
         then.status(200).body(season_feed(true, false));
     });
 
     let outcome = site(&server, Site::Mikan)
-        .search(&query("药屋少女的呢喃 第三季", 8))
+        .search(&query("Kusuriya no Hitorigoto 第三季", 8))
         .expect("搜索应成功");
 
     assert!(outcome.releases.is_empty());
@@ -350,12 +400,16 @@ fn accepts_both_continuous_and_local_episode_numbers() {
     server.mock(|when, then| {
         when.method(GET)
             .path("/RSS/Search")
-            .query_param("searchstr", "药屋少女的呢喃 第三季");
+            .query_param("searchstr", "Kusuriya no Hitorigoto 第三季");
         then.status(200).body(episode_numbering_feed());
     });
 
     let outcome = site(&server, Site::Mikan)
-        .search(&query_with_alternate("药屋少女的呢喃 第三季", 55, 3))
+        .search(&query_with_alternate(
+            "Kusuriya no Hitorigoto 第三季",
+            55,
+            3,
+        ))
         .expect("搜索应成功");
 
     assert_eq!(outcome.releases.len(), 2);
@@ -379,12 +433,16 @@ fn batches_record_the_episode_number_they_actually_cover() {
     server.mock(|when, then| {
         when.method(GET)
             .path("/RSS/Search")
-            .query_param("searchstr", "药屋少女的呢喃 第三季");
+            .query_param("searchstr", "Kusuriya no Hitorigoto 第三季");
         then.status(200).body(episode_numbering_feed());
     });
 
     let outcome = site(&server, Site::Mikan)
-        .search(&query_with_alternate("药屋少女的呢喃 第三季", 58, 6))
+        .search(&query_with_alternate(
+            "Kusuriya no Hitorigoto 第三季",
+            58,
+            6,
+        ))
         .expect("搜索应成功");
 
     assert_eq!(outcome.releases.len(), 2);
@@ -409,14 +467,14 @@ fn nyaa_search_parses_info_hash_size_and_episode() {
         when.method(GET)
             .path("/")
             .query_param("page", "rss")
-            .query_param("q", "葬送的芙莉莲")
+            .query_param("q", "Sousou no Frieren")
             .query_param("c", "1_0")
             .query_param("f", "0");
         then.status(200).body(nyaa_feed());
     });
 
     let outcome = site(&server, Site::Nyaa)
-        .search(&query("葬送的芙莉莲", 38))
+        .search(&query("Sousou no Frieren", 38))
         .expect("搜索应成功");
     feed.assert();
 

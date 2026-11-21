@@ -151,11 +151,16 @@ impl Provider for RssSite {
         let mut first_error = None;
         let mut any_success = false;
         let mut season_filtered = false;
-        for title in ordered_titles(self.site, titles) {
+        for title in ordered_titles(self.site, &titles) {
             let releases = match self.fetch(title) {
                 Ok(releases) => {
                     any_success = true;
                     releases
+                        .into_iter()
+                        .filter(|release| {
+                            title::matches_titles(&release.title, titles.iter().copied())
+                        })
+                        .collect()
                 }
                 Err(error) => {
                     if first_error.is_none() {
@@ -246,11 +251,11 @@ fn filter_season(releases: Vec<Release>, season: u32, episodes: &[u32]) -> (Vec<
 }
 
 /// Nyaa 的索引以罗马音 / 英文为主，先试拉丁字母标题，避免中文标题白跑一次。
-fn ordered_titles(site: Site, titles: Vec<&str>) -> Vec<&str> {
+fn ordered_titles<'a>(site: Site, titles: &[&'a str]) -> Vec<&'a str> {
     if site != Site::Nyaa {
-        return titles;
+        return titles.to_vec();
     }
-    let mut titles = titles;
+    let mut titles = titles.to_vec();
     titles.sort_by_key(|title| !title.chars().any(|ch| ch.is_ascii_alphabetic()));
     titles
 }
@@ -356,7 +361,7 @@ fn http_url(value: &str) -> Option<String> {
     (value.starts_with("http://") || value.starts_with("https://")).then(|| value.to_owned())
 }
 
-fn infohash_from_magnet(link: &str) -> Option<String> {
+pub(crate) fn infohash_from_magnet(link: &str) -> Option<String> {
     let link = link.trim();
     let query = link.strip_prefix("magnet:?")?;
     for part in query.split('&') {
@@ -473,11 +478,11 @@ mod tests {
     fn nyaa_tries_latin_titles_first_without_reordering_other_sites() {
         let titles = vec!["葬送的芙莉莲", "Sousou no Frieren", "葬送のフリーレン"];
         assert_eq!(
-            ordered_titles(Site::Nyaa, titles.clone()),
+            ordered_titles(Site::Nyaa, &titles),
             vec!["Sousou no Frieren", "葬送的芙莉莲", "葬送のフリーレン"]
         );
         assert_eq!(
-            ordered_titles(Site::Dmhy, titles),
+            ordered_titles(Site::Dmhy, &titles),
             vec!["葬送的芙莉莲", "Sousou no Frieren", "葬送のフリーレン"]
         );
     }
