@@ -1,6 +1,7 @@
 //! 并行查询多个公开资源站，合并、去重并统一排序。
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use crate::anibt::AniBt;
 use crate::rank::rank_for_episodes;
@@ -9,9 +10,11 @@ use crate::site::RssSite;
 use crate::{Provider, SearchOutcome, SourceError, SourceQuery};
 
 const MERGED_LIMIT: usize = 120;
+const SEARCH_BUDGET: Duration = Duration::from_secs(20);
 
 pub struct Sources {
     providers: Vec<(&'static str, Box<dyn Provider>)>,
+    budget: Duration,
 }
 
 impl Sources {
@@ -23,16 +26,21 @@ impl Sources {
                 ("Mikan", Box::new(RssSite::mikan())),
                 ("Nyaa", Box::new(RssSite::nyaa())),
             ],
+            budget: SEARCH_BUDGET,
         }
     }
 }
 
 impl Provider for Sources {
     fn search(&self, query: &SourceQuery) -> Result<SearchOutcome, SourceError> {
+        let deadline = Instant::now() + self.budget;
         let results = std::thread::scope(|scope| {
             let mut handles = Vec::new();
             for (name, provider) in &self.providers {
-                handles.push((*name, scope.spawn(move || provider.search(query))));
+                handles.push((
+                    *name,
+                    scope.spawn(move || provider.search_with_deadline(query, deadline)),
+                ));
             }
             handles
                 .into_iter()
@@ -43,6 +51,7 @@ impl Provider for Sources {
         let mut releases = Vec::new();
         let mut notes = Vec::new();
         let mut failed = Vec::new();
+        let mut timed_out = Vec::new();
         let mut first_error = None;
         let mut success_count = 0;
 
@@ -60,10 +69,14 @@ impl Provider for Sources {
                     releases.extend(outcome.releases);
                 }
                 Ok(Err(error)) => {
+                    if matches!(error, SourceError::Timeout) {
+                        timed_out.push(name);
+                    } else {
+                        failed.push(name);
+                    }
                     if first_error.is_none() {
                         first_error = Some(error);
                     }
-                    failed.push(name);
                 }
                 Err(_) => {
                     if first_error.is_none() {
@@ -105,6 +118,12 @@ impl Provider for Sources {
             notes.push(format!(
                 "{} 搜索失败，已显示其他站点结果",
                 failed.join("、")
+            ));
+        }
+        if !timed_out.is_empty() {
+            notes.push(format!(
+                "{} 搜索超时，已显示其他站点结果",
+                timed_out.join("、")
             ));
         }
         if releases.is_empty() && !notes.iter().any(|note| note.contains("没有找到本集资源"))
@@ -270,7 +289,10 @@ mod tests {
     }
 
     fn sources(providers: Vec<(&'static str, Box<dyn Provider>)>) -> Sources {
-        Sources { providers }
+        Sources {
+            providers,
+            budget: SEARCH_BUDGET,
+        }
     }
 
     fn query() -> SourceQuery {
@@ -339,6 +361,25 @@ mod tests {
 
         assert_eq!(outcome.releases.len(), 1);
         assert!(outcome.note.expect("note").contains("B 搜索失败"));
+    }
+
+    #[test]
+    fn keeps_results_and_marks_timed_out_sites() {
+        let outcome = sources(vec![
+            (
+                "A",
+                Box::new(Fake(Ok(SearchOutcome {
+                    releases: vec![release("0123456789abcdef0123456789abcdef01234567", "Show")],
+                    note: None,
+                }))),
+            ),
+            ("B", Box::new(Fake(Err(SourceError::Timeout)))),
+        ])
+        .search(&query())
+        .expect("search");
+
+        assert_eq!(outcome.releases.len(), 1);
+        assert!(outcome.note.expect("note").contains("B 搜索超时"));
     }
 
     #[test]

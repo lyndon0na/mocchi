@@ -48,60 +48,224 @@ pub(crate) fn season_matches(title: &str, expected: u32) -> bool {
 
 /// 候选标题是否指向查询中的任一标题。
 ///
-/// 先去掉季数标记，再按字母 / 数字切词做连续词组匹配；匹配还必须从字幕组、
-/// 斜杠等标题分隔处开始，而不是落在更长的标题中间。这样「日常」不会命中
-/// 「女仆小姐的贪吃日常」或 `... no Nichijou`，但仍能命中
-/// `[7³ACG] 日常/Nichijou S01` 和 `Maid-san wa Taberu Dake`。
+/// 先把标题按别名分隔符拆段，剔除开头的字幕组与元数据方括号，再去掉季数
+/// 和集数尾巴，最后要求某个别名与查询标题的词组完全一致。这样
+/// `[Naruto-Kun.Hu] Spy X Family`、`Naruto Shippuden` 都不会被 `Naruto`
+/// 命中，同时仍能匹配 `日常/Nichijou`、`葬送的芙莉莲 / Sousou no Frieren`
+/// 这类多别名标题。
 pub(crate) fn matches_titles<'a>(
     release_title: &str,
     titles: impl IntoIterator<Item = &'a str>,
 ) -> bool {
-    let release_text = normalize_title(release_title);
-    let release = title_tokens(&release_text);
-    if release.is_empty() {
+    let candidates = candidate_titles(release_title);
+    if candidates.is_empty() {
         return false;
     }
-
     titles.into_iter().any(|title| {
-        let query_text = normalize_title(title);
-        let query = title_tokens(&query_text);
-        !query.is_empty() && contains_phrase(&release, &query, &release_text)
+        let queries = query_titles(title);
+        queries
+            .iter()
+            .any(|query| candidates.iter().any(|candidate| candidate == query))
     })
 }
 
-fn normalize_title(text: &str) -> String {
-    strip_season_markers(text).to_lowercase()
+fn candidate_titles(title: &str) -> Vec<Vec<String>> {
+    let normalized = normalize_brackets(title);
+    let (rest, removed_group) = strip_leading_group(&normalized);
+    let mut candidates = split_title_segments(&rest, true);
+    if candidates.is_empty() && removed_group {
+        // 没有字幕组、标题本身就在方括号里的发布，例如 `[Anime][03]`。
+        candidates = split_title_segments(&normalized, true);
+    }
+    candidates
 }
 
-struct Token {
-    text: String,
-    start: usize,
+fn query_titles(title: &str) -> Vec<Vec<String>> {
+    split_title_segments(&normalize_brackets(title), false)
 }
 
-fn title_tokens(text: &str) -> Vec<Token> {
+fn normalize_brackets(text: &str) -> String {
+    text.replace('【', "[").replace('】', "]")
+}
+
+/// 去掉标题开头的字幕组和元数据方括号。
+fn strip_leading_group(text: &str) -> (String, bool) {
+    let mut rest = text.trim_start();
+    let mut removed = false;
+    while let Some(after) = rest.strip_prefix('[') {
+        let Some(end) = after.find(']') else {
+            break;
+        };
+        let inner = after[..end].trim();
+        if !inner.is_empty() && !is_metadata_label(inner) {
+            if removed {
+                break;
+            }
+            removed = true;
+            rest = after[end + 1..].trim_start();
+            continue;
+        }
+        rest = after[end + 1..].trim_start();
+    }
+    (rest.to_owned(), removed)
+}
+
+fn split_title_segments(text: &str, relaxed_slash: bool) -> Vec<Vec<String>> {
+    let mut segments = Vec::new();
+    let mut current = String::new();
+    for (index, character) in text.char_indices() {
+        if matches!(character, '|' | '｜' | '[' | ']' | '(' | ')' | '（' | '）') {
+            push_segment(&mut segments, &mut current);
+            continue;
+        }
+        if matches!(character, '/' | '／')
+            && (slash_separates_titles(text, index)
+                || (relaxed_slash && relaxed_slash_separates_titles(text, index)))
+        {
+            push_segment(&mut segments, &mut current);
+            continue;
+        }
+        current.push(character);
+    }
+    push_segment(&mut segments, &mut current);
+    segments
+}
+
+fn push_segment(segments: &mut Vec<Vec<String>>, current: &mut String) {
+    if let Some(tokens) = segment_tokens(current) {
+        segments.push(tokens);
+    }
+    current.clear();
+}
+
+/// `/` 既可能是别名分隔符，也可能是标题的一部分（如 `Fate/Zero`）。
+fn slash_separates_titles(text: &str, index: usize) -> bool {
+    let Some(slash) = text[index..].chars().next() else {
+        return false;
+    };
+    let after_start = index + slash.len_utf8();
+    let before_char = text[..index].chars().next_back();
+    let after_char = text[after_start..].chars().next();
+    if before_char.is_some_and(char::is_whitespace) || after_char.is_some_and(char::is_whitespace) {
+        return true;
+    }
+    let before = text[..index]
+        .chars()
+        .rev()
+        .find(|character| !character.is_whitespace());
+    let after = text[after_start..]
+        .chars()
+        .find(|character| !character.is_whitespace());
+    matches!((before, after), (Some(before), Some(after)) if is_cjk(before) != is_cjk(after))
+}
+
+/// 发布标题里常见 `火影忍者/Naruto/NARUTO`、`K-On!!/K-ON!` 这类别名列表；
+/// 它们可能没有空格，两侧也都是拉丁字母。只对确实像别名列表的斜杠放宽。
+fn relaxed_slash_separates_titles(text: &str, index: usize) -> bool {
+    if slash_separates_titles(text, index) {
+        return true;
+    }
+    let Some(slash) = text[index..].chars().next() else {
+        return false;
+    };
+    let after_start = index + slash.len_utf8();
+    if text
+        .chars()
+        .filter(|character| matches!(character, '/' | '／'))
+        .count()
+        >= 2
+    {
+        return true;
+    }
+    let before = title_tokens(strip_episode_tail(text[..index].trim()));
+    let after = title_tokens(strip_episode_tail(text[after_start..].trim()));
+    !before.is_empty() && before == after
+}
+
+fn is_cjk(character: char) -> bool {
+    matches!(
+        character as u32,
+        0x3040..=0x30ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0xac00..=0xd7af
+    )
+}
+
+fn segment_tokens(segment: &str) -> Option<Vec<String>> {
+    let segment = segment.trim();
+    if segment.is_empty() {
+        return None;
+    }
+    let segment = strip_episode_tail(segment);
+    let segment = strip_season_markers(segment);
+    let tokens = title_tokens(&segment);
+    if tokens.is_empty() || is_metadata_segment(&segment, &tokens) {
+        return None;
+    }
+    Some(tokens)
+}
+
+fn title_tokens(text: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
-    let mut start = 0;
-    for (index, character) in text.char_indices() {
+    for character in text.chars() {
         if character.is_alphanumeric() {
-            if current.is_empty() {
-                start = index;
-            }
             current.push(character);
         } else if !current.is_empty() {
-            tokens.push(Token {
-                text: std::mem::take(&mut current),
-                start,
-            });
+            tokens.push(std::mem::take(&mut current).to_lowercase());
         }
     }
     if !current.is_empty() {
-        tokens.push(Token {
-            text: current,
-            start,
-        });
+        tokens.push(current.to_lowercase());
     }
     tokens
+}
+
+fn strip_episode_tail(text: &str) -> &str {
+    let starts = [
+        regex_sxxexx().find(text).map(|value| value.start()),
+        regex_chinese_episode()
+            .find(text)
+            .map(|value| value.start()),
+        regex_chinese_range().find(text).map(|value| value.start()),
+        regex_leading_zero_range()
+            .find(text)
+            .map(|value| value.start()),
+        regex_dash_episode().find(text).map(|value| value.start()),
+    ];
+    let end = starts.into_iter().flatten().min().unwrap_or(text.len());
+    &text[..end]
+}
+
+fn is_metadata_segment(text: &str, tokens: &[String]) -> bool {
+    if looks_like_metadata(text) {
+        return true;
+    }
+    let trimmed = text.trim();
+    if trimmed
+        .chars()
+        .all(|character| character.is_ascii_digit() || matches!(character, '-' | '+' | ' ' | '.'))
+    {
+        return true;
+    }
+    if parse_bracket_episode(trimmed).is_some() {
+        return true;
+    }
+    const METADATA: &[&str] = &[
+        "tv", "web", "bd", "dvd", "ova", "oad", "sp", "sps", "end", "fin", "complete", "batch",
+        "multisub", "multi", "sub", "subs", "mkv", "mp4", "avi", "webm", "movie", "special",
+    ];
+    tokens.iter().all(|token| {
+        METADATA.contains(&token.as_str())
+            || token.chars().all(|character| character.is_ascii_digit())
+            || (token.starts_with('v')
+                && token[1..]
+                    .chars()
+                    .all(|character| character.is_ascii_digit()))
+    })
+}
+
+fn is_metadata_label(text: &str) -> bool {
+    let tokens = title_tokens(text);
+    is_metadata_segment(text, &tokens)
 }
 
 fn strip_season_markers(text: &str) -> String {
@@ -110,25 +274,6 @@ fn strip_season_markers(text: &str) -> String {
         text = pattern.replace_all(&text, " ").into_owned();
     }
     text
-}
-
-fn contains_phrase(haystack: &[Token], needle: &[Token], text: &str) -> bool {
-    haystack.len() >= needle.len()
-        && haystack.windows(needle.len()).any(|window| {
-            window
-                .iter()
-                .map(|token| token.text.as_str())
-                .eq(needle.iter().map(|token| token.text.as_str()))
-                && is_title_start(text, window[0].start)
-        })
-}
-
-fn is_title_start(text: &str, start: usize) -> bool {
-    text[..start]
-        .chars()
-        .rev()
-        .find(|character| !character.is_whitespace())
-        .is_none_or(|character| !character.is_alphanumeric())
 }
 
 fn season_markers() -> &'static [Regex] {
@@ -182,22 +327,7 @@ pub(crate) fn parse_episode(title: &str) -> (Option<u32>, String) {
         }
     }
 
-    if let Some(captures) = regex_chinese_episode().captures(title) {
-        if let Some(episode) = capture_number(&captures, 1) {
-            return (Some(episode), episode.to_string());
-        }
-    }
-
-    if let Some(captures) = regex_chinese_range().captures(title) {
-        if let (Some(start), Some(end)) =
-            (capture_number(&captures, 1), capture_number(&captures, 2))
-        {
-            if let Some((episode, key)) = range_key(start, end, None) {
-                return (Some(episode), key);
-            }
-        }
-    }
-
+    // 先看方括号里的发布集号，避免标题正文里的「第 1 话」抢先命中。
     for bracket in bracket_contents(title) {
         let content = bracket
             .trim()
@@ -206,6 +336,23 @@ pub(crate) fn parse_episode(title: &str) -> (Option<u32>, String) {
             .trim();
         if let Some((episode, key)) = parse_bracket_episode(content) {
             return (Some(episode), key);
+        }
+    }
+
+    if let Some(captures) = regex_chinese_episode().captures(title) {
+        if let Some(episode) = capture_episode_number(&captures, 1) {
+            return (Some(episode), episode.to_string());
+        }
+    }
+
+    if let Some(captures) = regex_chinese_range().captures(title) {
+        if let (Some(start), Some(end)) = (
+            capture_episode_number(&captures, 1),
+            capture_episode_number(&captures, 2),
+        ) {
+            if let Some((episode, key)) = range_key(start, end, None) {
+                return (Some(episode), key);
+            }
         }
     }
 
@@ -243,9 +390,15 @@ fn parse_bracket_episode(content: &str) -> Option<(u32, String)> {
         return Some((episode, episode.to_string()));
     }
 
+    if let Some(episode) = parse_chinese_number(content) {
+        if !is_year(episode) {
+            return Some((episode, episode.to_string()));
+        }
+    }
+
     if let Some(captures) = regex_bracket_range().captures(content) {
-        let start = capture_number(&captures, 1)?;
-        let end = capture_number(&captures, 2)?;
+        let start = capture_episode_number(&captures, 1)?;
+        let end = capture_episode_number(&captures, 2)?;
         let special = capture_number(&captures, 3);
         return range_key(start, end, special);
     }
@@ -303,6 +456,12 @@ fn capture_number(captures: &regex::Captures<'_>, index: usize) -> Option<u32> {
     captures
         .get(index)
         .and_then(|value| value.as_str().parse().ok())
+}
+
+fn capture_episode_number(captures: &regex::Captures<'_>, index: usize) -> Option<u32> {
+    captures
+        .get(index)
+        .and_then(|value| parse_chinese_number(value.as_str()))
 }
 
 fn is_year(value: u32) -> bool {
@@ -550,12 +709,17 @@ fn has_unparsed_season_hint(title: &str) -> bool {
 
 fn regex_chinese_episode() -> &'static Regex {
     static VALUE: OnceLock<Regex> = OnceLock::new();
-    VALUE.get_or_init(|| Regex::new(r"第\s*(\d{1,4})\s*[话話集]").expect("第N话"))
+    VALUE.get_or_init(|| {
+        Regex::new(r"第\s*([0-9一二三四五六七八九十百零〇两]+)\s*[话話集]").expect("第N话")
+    })
 }
 
 fn regex_chinese_range() -> &'static Regex {
     static VALUE: OnceLock<Regex> = OnceLock::new();
-    VALUE.get_or_init(|| Regex::new(r"第\s*(\d{1,4})\s*-\s*(\d{1,4})\s*[话話集]").expect("第N-M话"))
+    VALUE.get_or_init(|| {
+        Regex::new(r"第\s*([0-9一二三四五六七八九十百零〇两]+)\s*-\s*([0-9一二三四五六七八九十百零〇两]+)\s*[话話集]")
+            .expect("第N-M话")
+    })
 }
 
 fn regex_brackets() -> &'static Regex {
@@ -571,8 +735,10 @@ fn regex_bracket_exact() -> &'static Regex {
 fn regex_bracket_range() -> &'static Regex {
     static VALUE: OnceLock<Regex> = OnceLock::new();
     VALUE.get_or_init(|| {
-        Regex::new(r"^(\d{1,4})\s*-\s*(\d{1,4})(?:\s*\+\s*SP\s*x?\s*(\d+))?$")
-            .expect("bracket range")
+        Regex::new(
+            r"^([0-9一二三四五六七八九十百零〇两]+)\s*-\s*([0-9一二三四五六七八九十百零〇两]+)(?:\s*\([^)]*\))?(?:\s*\+\s*SP\s*x?\s*(\d+))?$",
+        )
+        .expect("bracket range")
     })
 }
 
@@ -601,10 +767,18 @@ mod tests {
             ("[Group] Anime - 03 [1080p]", 3, "3"),
             ("[Group] Anime [03][1080p][CHS]", 3, "3"),
             ("[Group] Anime 第03话 [1080p]", 3, "3"),
+            ("[Group] Anime 第三话 [1080p]", 3, "3"),
+            ("[Group] Anime 第十一话 [1080p]", 11, "11"),
             ("[Group] Anime S01E03 [1080p]", 3, "3"),
             ("[Group] Anime [01-12][1080p]", 1, "1-12"),
             ("[Group] Anime 01-28+SPx11 [1080p]", 1, "1-28+SPx11"),
             ("[Group] Anime 第29-38话 [1080p]", 29, "29-38"),
+            (
+                "[Group] Anime [494-495(714-715)] 第1話 [1080p]",
+                494,
+                "494-495",
+            ),
+            ("[Group] Anime [第三话][1080p]", 3, "3"),
         ] {
             let (found_episode, found_key) = parse_episode(title);
             assert_eq!(found_episode, Some(episode), "{title}");
@@ -658,6 +832,41 @@ mod tests {
         assert!(!matches_titles(
             "[LoliHouse] 29岁单身中坚冒险家的日常 / 29-sai Dokushin Chuuken Boukensha no Nichijou - 01",
             ["日常", "Nichijou"]
+        ));
+        assert!(!matches_titles(
+            "[Naruto-Kun.Hu] Spy X Family 3 - 01 [1080p]",
+            ["Naruto"]
+        ));
+        assert!(!matches_titles(
+            "[Group] Naruto Shippuden - 01 [1080p]",
+            ["Naruto"]
+        ));
+        assert!(!matches_titles(
+            "[BYYM][博人传 -火影忍者新时代- / Boruto -Naruto Next Generations-][2017][01][Web-Dl 4K]",
+            ["Naruto"]
+        ));
+        assert!(matches_titles("[Group][Naruto][01][1080p]", ["Naruto"]));
+        assert!(matches_titles("[Naruto][01][1080p]", ["Naruto"]));
+        assert!(matches_titles(
+            "[DBD-Raws][火影忍者/Naruto/NARUTO -ナルト-][001-220TV全集+OVA+特典映像][1080P]",
+            ["Naruto"]
+        ));
+        assert!(matches_titles(
+            "[Group] K-On!!/K-ON! - 01 [1080p]",
+            ["K-On!!"]
+        ));
+    }
+
+    #[test]
+    fn title_matching_keeps_slashes_inside_a_title() {
+        assert!(matches_titles(
+            "[Group] Fate/Zero - 01 [1080p]",
+            ["Fate/Zero"]
+        ));
+        assert!(!matches_titles("[Group] Fate/Zero - 01 [1080p]", ["Fate"]));
+        assert!(matches_titles(
+            "[Group] Frieren: Beyond Journey's End - 03 [1080p]",
+            ["Frieren: Beyond Journey's End"]
         ));
     }
 

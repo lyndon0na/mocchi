@@ -153,13 +153,15 @@ QML 搜索 / 探索 / 详情 / 追番
 SubjectPage 选定集数
   → Source.search(subjectId, episode, titlesJson)
   → ani-source 并行查询 AniBT / 动漫花园 / Mikan / Nyaa
-  → 每站先找单集，空则找合集；按信息哈希去重
+  → 每站尝试全部标题别名并合并，先找单集，空则找合集；按信息哈希去重
   → 按集数、字幕、分辨率、大小、发布时间排序
   → releasesJson 回投 QML
 ```
 
 `Source` worker 内还有 10 分钟、最多 64 条的内存缓存。标题会补充 Bangumi
-别名与 AniList 缓存标题，但最多尝试 6 个标题。
+别名与 AniList 缓存标题，但最多尝试 6 个标题。`ani-source` 会给整轮搜索
+20 秒预算，超时返回其它站点已拿到的结果；候选标题会剔除字幕组 / 元数据后做
+完整别名匹配。
 
 ### 5.3 从选集到开播
 

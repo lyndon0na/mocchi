@@ -1,5 +1,5 @@
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::Deserialize;
@@ -113,6 +113,13 @@ struct AnimeGroupRelease {
 
 pub trait Provider: Send + Sync {
     fn search(&self, query: &SourceQuery) -> Result<SearchOutcome, SourceError>;
+    fn search_with_deadline(
+        &self,
+        query: &SourceQuery,
+        _deadline: Instant,
+    ) -> Result<SearchOutcome, SourceError> {
+        self.search(query)
+    }
     fn magnet(&self, release: &Release) -> Result<String, SourceError>;
 }
 
@@ -138,15 +145,16 @@ impl AniBt {
         &self.config
     }
 
-    fn fetch_anime(&self, bgm_id: i32) -> Result<Vec<Release>, SourceError> {
+    fn fetch_anime(&self, bgm_id: i32, deadline: Instant) -> Result<Vec<Release>, SourceError> {
         // 公开 API 直接以 Bangumi subject id 查询，内部 animeId 由服务端映射。
         // 一次取回各字幕组的最近资源后在本地按集筛选，避免按集重复请求。
         let base = self.config.base.trim_end_matches('/');
-        let body = http::get_text(
-            self.agent
-                .get(&format!("{base}/api/anime/groups"))
-                .query("bgmId", bgm_id.to_string()),
-        )?;
+        let request = self
+            .agent
+            .get(&format!("{base}/api/anime/groups"))
+            .query("bgmId", bgm_id.to_string());
+        let request = http::with_deadline(request, self.config.timeout, deadline)?;
+        let body = http::get_text(request)?;
         parse_groups(&body, base, bgm_id)
     }
 
@@ -154,6 +162,7 @@ impl AniBt {
         &self,
         title: &str,
         episode: Option<u32>,
+        deadline: Instant,
     ) -> Result<Vec<Release>, SourceError> {
         // 全站磁力 RSS 的 limit 默认就是 100，显式传 limit=100 可能被 308。
         let base = self.config.base.trim_end_matches('/');
@@ -164,6 +173,7 @@ impl AniBt {
         if let Some(episode) = episode {
             request = request.query("episode", episode.to_string());
         }
+        let request = http::with_deadline(request, self.config.timeout, deadline)?;
         let body = http::get_text(request)?;
         parse_feed(&body)
     }
@@ -171,13 +181,15 @@ impl AniBt {
     fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, SourceError> {
         http::get_bytes(self.agent.get(url))
     }
-}
 
-impl Provider for AniBt {
-    fn search(&self, query: &SourceQuery) -> Result<SearchOutcome, SourceError> {
+    fn search_inner(
+        &self,
+        query: &SourceQuery,
+        deadline: Instant,
+    ) -> Result<SearchOutcome, SourceError> {
         let episodes = query.episodes();
         if query.bgm_id > 0 {
-            let all = match self.fetch_anime(query.bgm_id) {
+            let all = match self.fetch_anime(query.bgm_id, deadline) {
                 Ok(all) => Some(all),
                 // AniBT 未收录、隐藏或标记 NSFW 的番剧返回 404；继续按标题兜底。
                 Err(SourceError::Http { status: 404 }) => None,
@@ -214,34 +226,151 @@ impl Provider for AniBt {
         }
 
         let season = crate::title::query_season(query.titles.iter().map(String::as_str));
+        let mut releases = Vec::new();
+        let mut first_error = None;
+        let mut any_success = false;
+        let mut timed_out = false;
         for title in query.titles.iter().filter(|title| !title.trim().is_empty()) {
+            if deadline.saturating_duration_since(Instant::now()).is_zero() {
+                timed_out = true;
+                break;
+            }
             let mut found = Vec::new();
-            for episode in &episodes {
-                found.extend(self.fetch_magnets(title, Some(*episode))?);
+            let mut title_success = false;
+            let mut title_timed_out = false;
+            let mut title_error = None;
+
+            if episodes.is_empty() {
+                match self.fetch_magnets(title, None, deadline) {
+                    Ok(items) => {
+                        title_success = true;
+                        found = items;
+                    }
+                    Err(error) => title_error = Some(error),
+                }
+            } else {
+                for episode in &episodes {
+                    match self.fetch_magnets(title, Some(*episode), deadline) {
+                        Ok(items) => {
+                            title_success = true;
+                            found.extend(items);
+                        }
+                        Err(error) => {
+                            title_timed_out = matches!(error, SourceError::Timeout);
+                            title_error = Some(error);
+                            break;
+                        }
+                    }
+                }
+                if found.is_empty() && !title_timed_out {
+                    match self.fetch_magnets(title, None, deadline) {
+                        Ok(items) => {
+                            title_success = true;
+                            found = filter_episodes(&items, &episodes);
+                        }
+                        Err(error) => {
+                            title_timed_out = matches!(error, SourceError::Timeout);
+                            if title_error.is_none() {
+                                title_error = Some(error);
+                            }
+                        }
+                    }
+                }
             }
-            dedupe(&mut found);
-            if found.is_empty() && !episodes.is_empty() {
-                let all = self.fetch_magnets(title, None)?;
-                found = filter_episodes(&all, &episodes);
-            } else if episodes.is_empty() {
-                found = self.fetch_magnets(title, None)?;
+
+            any_success |= title_success;
+            releases.extend(found);
+            timed_out |= title_timed_out;
+            if let Some(error) = title_error {
+                let fatal = matches!(
+                    &error,
+                    SourceError::Timeout | SourceError::RateLimited { .. }
+                );
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+                if fatal {
+                    break;
+                }
             }
-            found = retain_matches(found, query);
-            let found = retain_season(found, season, query.bgm_id);
-            if !found.is_empty() {
+            if timed_out {
+                break;
+            }
+        }
+
+        dedupe(&mut releases);
+        let mut releases = retain_matches(releases, query);
+        releases = retain_season(releases, season, query.bgm_id);
+
+        if episodes.is_empty() {
+            if !releases.is_empty() {
                 return Ok(finish(
-                    found,
+                    releases,
+                    &[],
+                    query,
+                    search_note(&["按番剧标题搜索"], timed_out),
+                ));
+            }
+        } else {
+            let exact: Vec<Release> = releases
+                .iter()
+                .filter(|release| {
+                    !release.is_batch()
+                        && release
+                            .episode
+                            .is_some_and(|episode| episodes.contains(&episode))
+                })
+                .cloned()
+                .collect();
+            if !exact.is_empty() {
+                return Ok(finish(
+                    exact,
                     &episodes,
                     query,
-                    Some("按番剧标题搜索".to_owned()),
+                    search_note(&["按番剧标题搜索"], timed_out),
+                ));
+            }
+            let covering = filter_episodes(&releases, &episodes);
+            if !covering.is_empty() {
+                return Ok(finish(
+                    covering,
+                    &episodes,
+                    query,
+                    search_note(
+                        &["按番剧标题搜索", "没有单集发布，显示包含本集的合集"],
+                        timed_out,
+                    ),
                 ));
             }
         }
 
-        Ok(SearchOutcome {
-            releases: Vec::new(),
-            note: Some("没有找到本集资源".to_owned()),
-        })
+        if any_success || timed_out {
+            let note = if timed_out {
+                "资源搜索超时，显示部分结果"
+            } else {
+                "没有找到本集资源"
+            };
+            return Ok(SearchOutcome {
+                releases: Vec::new(),
+                note: Some(note.to_owned()),
+            });
+        }
+
+        Err(first_error.unwrap_or(SourceError::Timeout))
+    }
+}
+
+impl Provider for AniBt {
+    fn search(&self, query: &SourceQuery) -> Result<SearchOutcome, SourceError> {
+        self.search_inner(query, Instant::now() + Duration::from_secs(120))
+    }
+
+    fn search_with_deadline(
+        &self,
+        query: &SourceQuery,
+        deadline: Instant,
+    ) -> Result<SearchOutcome, SourceError> {
+        self.search_inner(query, deadline)
     }
 
     fn magnet(&self, release: &Release) -> Result<String, SourceError> {
@@ -475,4 +604,20 @@ fn finish(
     }
     rank_for_episodes(&mut releases, episodes);
     SearchOutcome { releases, note }
+}
+
+fn search_note(parts: &[&str], timed_out: bool) -> Option<String> {
+    let mut note = parts
+        .iter()
+        .filter(|part| !part.is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join("；");
+    if timed_out {
+        if !note.is_empty() {
+            note.push('；');
+        }
+        note.push_str("资源搜索超时，显示部分结果");
+    }
+    (!note.is_empty()).then_some(note)
 }

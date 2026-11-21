@@ -452,6 +452,53 @@ fn title_fallback_rejects_other_anime_with_a_shared_title_word() {
 }
 
 #[test]
+fn title_fallback_continues_after_one_alias_fails() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/api/anime/groups")
+            .query_param("bgmId", "9912");
+        then.status(200).body(anime_json(9912, "Naruto", &[]));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/rss/magnets.xml")
+            .query_param("q", "First");
+        then.status(500);
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/rss/magnets.xml")
+            .query_param("q", "Second")
+            .query_param("episode", "1");
+        then.status(200).body(feed(&[unbound_item(
+            "2222222222222222222222222222222222222222",
+            "Second",
+            "1",
+            "1",
+            "INTERNAL",
+            "1080p",
+        )]));
+    });
+
+    let outcome = provider(&server)
+        .search(&SourceQuery {
+            bgm_id: 9912,
+            episode: Some(1),
+            alternate_episode: None,
+            titles: vec!["First".to_owned(), "Second".to_owned()],
+        })
+        .expect("一个别名失败后应继续尝试下一个");
+
+    assert_eq!(outcome.releases.len(), 1);
+    assert_eq!(
+        outcome.releases[0].infohash,
+        "2222222222222222222222222222222222222222"
+    );
+    assert!(outcome.note.expect("note").contains("按番剧标题搜索"));
+}
+
+#[test]
 fn queries_both_episode_numberings_when_they_differ() {
     let server = MockServer::start();
     let groups = server.mock(|when, then| {

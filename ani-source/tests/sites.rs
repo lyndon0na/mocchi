@@ -179,6 +179,34 @@ fn episode_numbering_feed() -> String {
     )
 }
 
+fn feed_with_items(items: &[(&str, &str)]) -> String {
+    let body = items
+        .iter()
+        .map(|(infohash, title)| {
+            format!(
+                r#"<item>
+<guid isPermaLink="false">{infohash}</guid>
+<link>https://mikanani.me/Home/Episode/{infohash}</link>
+<title>{title}</title>
+<description>test</description>
+<torrent xmlns="https://mikanani.me/0.1/">
+<contentLength>600000000</contentLength>
+<pubDate>2026-11-20T23:42:00</pubDate>
+</torrent>
+<enclosure type="application/x-bittorrent" length="600000000" url="https://mikanani.me/Download/20261120/{infohash}.torrent" />
+</item>"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("");
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+<channel><title>Mikan Project</title>{body}</channel>
+</rss>"#
+    )
+}
+
 #[test]
 fn dmhy_search_parses_magnet_and_falls_back_to_batch() {
     let server = MockServer::start();
@@ -489,4 +517,80 @@ fn nyaa_search_parses_info_hash_size_and_episode() {
     assert!(release.tags.iter().any(|tag| tag == "WebRip"));
     assert!(release.torrent_url.ends_with(".torrent"));
     assert!(outcome.note.is_none());
+}
+
+#[test]
+fn searches_every_title_alias_and_merges_the_results() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/RSS/Search")
+            .query_param("searchstr", "Alias One");
+        then.status(200).body(feed_with_items(&[(
+            "1111111111111111111111111111111111111111",
+            "[Group] Alias One - 01 [1080p]",
+        )]));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/RSS/Search")
+            .query_param("searchstr", "Alias Two");
+        then.status(200).body(feed_with_items(&[(
+            "2222222222222222222222222222222222222222",
+            "[Group] Alias Two - 01 [1080p]",
+        )]));
+    });
+
+    let outcome = site(&server, Site::Mikan)
+        .search(&SourceQuery {
+            bgm_id: 0,
+            episode: Some(1),
+            alternate_episode: None,
+            titles: vec!["Alias One".to_owned(), "Alias Two".to_owned()],
+        })
+        .expect("搜索应成功");
+
+    assert_eq!(outcome.releases.len(), 2);
+    assert!(outcome
+        .releases
+        .iter()
+        .any(|release| release.infohash == "1111111111111111111111111111111111111111"));
+    assert!(outcome
+        .releases
+        .iter()
+        .any(|release| release.infohash == "2222222222222222222222222222222222222222"));
+}
+
+#[test]
+fn rejects_group_name_and_sequel_prefix_false_positives() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/RSS/Search")
+            .query_param("searchstr", "Naruto");
+        then.status(200).body(feed_with_items(&[
+            (
+                "1111111111111111111111111111111111111111",
+                "[Naruto-Kun.Hu] Spy X Family 3 - 01 [1080p]",
+            ),
+            (
+                "2222222222222222222222222222222222222222",
+                "[Group] Naruto Shippuden - 01 [1080p]",
+            ),
+            (
+                "3333333333333333333333333333333333333333",
+                "[Group] Naruto - 01 [1080p]",
+            ),
+        ]));
+    });
+
+    let outcome = site(&server, Site::Mikan)
+        .search(&query("Naruto", 1))
+        .expect("搜索应成功");
+
+    assert_eq!(outcome.releases.len(), 1);
+    assert_eq!(
+        outcome.releases[0].infohash,
+        "3333333333333333333333333333333333333333"
+    );
 }

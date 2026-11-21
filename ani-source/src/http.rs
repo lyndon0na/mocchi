@@ -1,6 +1,24 @@
 //! 公开 RSS / 种子下载共用的 HTTP 状态处理。
 
+use std::time::{Duration, Instant};
+
 use crate::SourceError;
+
+/// 把单次请求的超时限制在本轮搜索剩余预算内。
+pub(crate) fn with_deadline(
+    request: ureq::RequestBuilder<ureq::typestate::WithoutBody>,
+    configured: Duration,
+    deadline: Instant,
+) -> Result<ureq::RequestBuilder<ureq::typestate::WithoutBody>, SourceError> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(SourceError::Timeout);
+    }
+    Ok(request
+        .config()
+        .timeout_global(Some(configured.min(remaining)))
+        .build())
+}
 
 pub(crate) fn get_text(
     request: ureq::RequestBuilder<ureq::typestate::WithoutBody>,
@@ -42,4 +60,20 @@ fn check_status(response: &mut ureq::http::Response<ureq::Body>) -> Result<(), S
         return Err(SourceError::Http { status });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expired_deadline_returns_timeout() {
+        let request = ureq::get("http://127.0.0.1:9/");
+        let result = with_deadline(
+            request,
+            Duration::from_secs(1),
+            Instant::now() - Duration::from_secs(1),
+        );
+        assert!(matches!(result, Err(SourceError::Timeout)));
+    }
 }

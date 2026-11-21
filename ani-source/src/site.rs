@@ -3,7 +3,7 @@
 //! 这三站都只能按标题搜索，集数由本地解析标题得到。每站先找单集，
 //! 没有单集时再找包含目标集的合集。
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::feed::{self, RawItem};
 use crate::http;
@@ -106,7 +106,7 @@ impl RssSite {
         &self.config
     }
 
-    fn fetch(&self, title: &str) -> Result<Vec<Release>, SourceError> {
+    fn fetch(&self, title: &str, deadline: Instant) -> Result<Vec<Release>, SourceError> {
         let base = self.config.base.trim_end_matches('/');
         let url = match self.site {
             Site::Dmhy => format!("{base}/topics/rss/rss.xml"),
@@ -123,6 +123,7 @@ impl RssSite {
                 .query("c", "1_0")
                 .query("f", "0"),
         };
+        let request = http::with_deadline(request, self.config.timeout, deadline)?;
         let body = http::get_text(request)?;
         let releases = feed::parse_items(&body)?
             .into_iter()
@@ -134,6 +135,28 @@ impl RssSite {
 
 impl Provider for RssSite {
     fn search(&self, query: &SourceQuery) -> Result<SearchOutcome, SourceError> {
+        self.search_inner(query, Instant::now() + Duration::from_secs(120))
+    }
+
+    fn search_with_deadline(
+        &self,
+        query: &SourceQuery,
+        deadline: Instant,
+    ) -> Result<SearchOutcome, SourceError> {
+        self.search_inner(query, deadline)
+    }
+
+    fn magnet(&self, release: &Release) -> Result<String, SourceError> {
+        crate::magnet::for_release(release)
+    }
+}
+
+impl RssSite {
+    fn search_inner(
+        &self,
+        query: &SourceQuery,
+        deadline: Instant,
+    ) -> Result<SearchOutcome, SourceError> {
         let titles: Vec<&str> = query
             .titles
             .iter()
@@ -151,8 +174,16 @@ impl Provider for RssSite {
         let mut first_error = None;
         let mut any_success = false;
         let mut season_filtered = false;
+        let mut timed_out = false;
+        let mut releases = Vec::new();
+        let mut exact = Vec::new();
+        let mut covering = Vec::new();
         for title in ordered_titles(self.site, &titles) {
-            let releases = match self.fetch(title) {
+            if deadline.saturating_duration_since(Instant::now()).is_zero() {
+                timed_out = true;
+                break;
+            }
+            let found = match self.fetch(title, deadline) {
                 Ok(releases) => {
                     any_success = true;
                     releases
@@ -163,65 +194,104 @@ impl Provider for RssSite {
                         .collect()
                 }
                 Err(error) => {
+                    let fatal = matches!(
+                        &error,
+                        SourceError::Timeout | SourceError::RateLimited { .. }
+                    );
+                    timed_out |= matches!(&error, SourceError::Timeout);
                     if first_error.is_none() {
                         first_error = Some(error);
+                    }
+                    if fatal {
+                        break;
                     }
                     continue;
                 }
             };
-            let releases = match season {
+            let found = match season {
                 Some(season) => {
-                    let (releases, skipped) = filter_season(releases, season, &episodes);
+                    let (found, skipped) = filter_season(found, season, &episodes);
                     season_filtered |= skipped;
-                    releases
+                    found
                 }
-                None => releases,
+                None => found,
             };
 
             if episodes.is_empty() {
-                if !releases.is_empty() {
-                    return Ok(finish(releases, &[], query, None));
-                }
+                releases.extend(found);
                 continue;
             }
 
-            let exact: Vec<Release> = releases
-                .iter()
-                .filter(|release| episodes.iter().any(|episode| is_exact(release, *episode)))
-                .cloned()
-                .collect();
-            if !exact.is_empty() {
-                return Ok(finish(exact, &episodes, query, None));
-            }
-
-            let covering: Vec<Release> = releases
-                .iter()
-                .filter(|release| episode_covers_any(&release.episode_key, &episodes))
-                .cloned()
-                .collect();
-            if !covering.is_empty() {
-                return Ok(finish(
-                    covering,
-                    &episodes,
-                    query,
-                    Some("没有单集发布，显示包含本集的合集".to_owned()),
-                ));
-            }
+            exact.extend(
+                found
+                    .iter()
+                    .filter(|release| episodes.iter().any(|episode| is_exact(release, *episode)))
+                    .cloned(),
+            );
+            covering.extend(
+                found
+                    .iter()
+                    .filter(|release| episode_covers_any(&release.episode_key, &episodes))
+                    .cloned(),
+            );
         }
 
+        dedupe_releases(&mut releases);
+        dedupe_releases(&mut exact);
+        dedupe_releases(&mut covering);
+
+        if episodes.is_empty() {
+            if !releases.is_empty() {
+                return Ok(finish(releases, &[], query, timeout_note(None, timed_out)));
+            }
+        } else if !exact.is_empty() {
+            return Ok(finish(
+                exact,
+                &episodes,
+                query,
+                timeout_note(None, timed_out),
+            ));
+        } else if !covering.is_empty() {
+            return Ok(finish(
+                covering,
+                &episodes,
+                query,
+                timeout_note(Some("没有单集发布，显示包含本集的合集"), timed_out),
+            ));
+        }
+
+        if timed_out {
+            return Ok(empty("资源搜索超时，显示部分结果"));
+        }
         if any_success {
-            Ok(empty(if season_filtered {
+            return Ok(empty(if season_filtered {
                 "没有找到本集资源（已过滤其它季数）"
             } else {
                 "没有找到本集资源"
-            }))
-        } else {
-            Err(first_error.unwrap_or_else(|| SourceError::Network("资源搜索失败".to_owned())))
+            }));
         }
+        Err(first_error.unwrap_or_else(|| SourceError::Network("资源搜索失败".to_owned())))
     }
+}
 
-    fn magnet(&self, release: &Release) -> Result<String, SourceError> {
-        crate::magnet::for_release(release)
+fn dedupe_releases(releases: &mut Vec<Release>) {
+    let mut seen = std::collections::HashSet::new();
+    releases.retain(|release| {
+        let key = if release.infohash.is_empty() {
+            release.release_id.clone()
+        } else {
+            release.infohash.clone()
+        };
+        key.is_empty() || seen.insert(key)
+    });
+}
+
+fn timeout_note(base: Option<&str>, timed_out: bool) -> Option<String> {
+    match (base, timed_out) {
+        (Some(base), true) => Some(format!("{base}；资源搜索超时，显示部分结果")),
+        (Some(base), false) => Some(base.to_owned()),
+        (None, true) => Some("资源搜索超时，显示部分结果".to_owned()),
+        (None, false) => None,
     }
 }
 
