@@ -280,6 +280,7 @@ fn episode_patterns() -> &'static [Regex] {
             r"(?i)(?:^|[^a-z0-9])s\d{1,2}e(\d{1,4})(?:[^0-9]|$)",
             r"第\s*(\d{1,4})\s*[话話集]",
             r"(?i)(?:^|[^a-z0-9])ep?(?:isode)?[\s._-]*(\d{1,4})(?:[^0-9]|$)",
+            r"\[(\d{1,4})(?:v\d+)?\]",
             r"(?:^|[^a-z0-9])-\s*(\d{1,4})(?:v\d)?(?:[\s._\-\[]|$)",
             r"(?:^|[\s._\-\[])(\d{1,4})(?:v\d)?(?:[\s._\-\]]|$)",
         ]
@@ -495,6 +496,12 @@ mod tests {
         );
         assert_eq!(episode_number(Path::new("Show 第12话.mkv")), Some(12));
         assert_eq!(episode_number(Path::new("Show EP07.mp4")), Some(7));
+        assert_eq!(
+            episode_number(Path::new(
+                "[GM-Team][国漫][仙剑奇侠传三][Sword and Fairy 3][2026][13][HEVC][GB][4K].mp4"
+            )),
+            Some(13)
+        );
         assert_eq!(episode_number(Path::new("Show 2023 1080p.mkv")), None);
         assert_eq!(episode_number(Path::new("Show x265 10bit.mkv")), None);
     }

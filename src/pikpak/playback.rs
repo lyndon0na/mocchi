@@ -755,7 +755,7 @@ fn no_link_reason(detail: &FileInfo) -> String {
     }
 }
 
-/// 从磁力清单里选视频：优先当前集，其次最大文件；同级优先已缓存文件。
+/// 从磁力清单里选视频：优先当前集；没有集号上下文或只有一个视频时才退回最大文件。
 fn select_video(listing: &MagnetListing, episode: Option<u32>) -> Result<&MagnetFile, String> {
     let mut videos: Vec<&MagnetFile> = listing
         .files
@@ -778,6 +778,8 @@ fn select_video(listing: &MagnetListing, episode: Option<u32>) -> Result<&Magnet
             .collect();
         if !matching.is_empty() {
             videos = matching;
+        } else if videos.len() > 1 {
+            return Err(format!("磁力里没有第 {episode} 集的视频文件"));
         }
     }
 
@@ -856,6 +858,7 @@ fn episode_patterns() -> &'static [Regex] {
             r"(?i)(?:^|[^a-z0-9])s\d{1,2}e(\d{1,4})(?:[^0-9]|$)",
             r"第\s*(\d{1,4})\s*[话話集]",
             r"(?i)(?:^|[^a-z0-9])ep?(?:isode)?[\s._-]*(\d{1,4})(?:[^0-9]|$)",
+            r"\[(\d{1,4})(?:v\d+)?\]",
             r"(?:^|[^a-z0-9])-\s*(\d{1,4})(?:v\d)?(?:[\s._\-\[]|$)",
             r"(?:^|[\s._\-\[])(\d{1,4})(?:v\d)?(?:[\s._\-\]]|$)",
         ]
@@ -932,6 +935,47 @@ mod tests {
         assert_eq!(
             select_video(&listing, Some(2)).expect("episode").name,
             "Show - 02.mkv"
+        );
+    }
+
+    #[test]
+    fn bracket_episode_is_not_shadowed_by_the_title_number() {
+        let listing = listing(vec![
+            file(
+                "[GM-Team][国漫][仙剑奇侠传三][Sword and Fairy 3][2026][12][HEVC][GB][4K].mp4",
+                900,
+                None,
+            ),
+            file(
+                "[GM-Team][国漫][仙剑奇侠传三][Sword and Fairy 3][2026][13][HEVC][GB][4K].mp4",
+                947,
+                None,
+            ),
+        ]);
+        assert_eq!(
+            select_video(&listing, Some(12)).expect("episode").name,
+            "[GM-Team][国漫][仙剑奇侠传三][Sword and Fairy 3][2026][12][HEVC][GB][4K].mp4"
+        );
+    }
+
+    #[test]
+    fn a_missing_episode_does_not_fall_back_to_another_file() {
+        let listing = listing(vec![
+            file("Show - 01.mkv", 900, Some("a")),
+            file("Show - 02.mkv", 400, Some("b")),
+        ]);
+        assert_eq!(
+            select_video(&listing, Some(3)).unwrap_err(),
+            "磁力里没有第 3 集的视频文件"
+        );
+    }
+
+    #[test]
+    fn a_single_video_plays_when_the_episode_cannot_be_parsed() {
+        let listing = listing(vec![file("Show/movie.mkv", 900, Some("a"))]);
+        assert_eq!(
+            select_video(&listing, Some(3)).expect("video").name,
+            "Show/movie.mkv"
         );
     }
 
