@@ -36,6 +36,54 @@ impl SourceKind {
     }
 }
 
+/// 运行时选择哪条播放路线；与落盘用的 `SourceKind` 分开。
+///
+/// `SourceKind` 同时记录资源协议和上次实际路线，供续播判断；真正开播前
+/// 再把它解析成路线，避免各入口重复传 `prefer_pikpak` 布尔值并自行兜底。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaybackRoute {
+    Local,
+    Bt,
+    PikPak,
+}
+
+impl PlaybackRoute {
+    /// 根据资源地址和用户是否偏好 PikPak 选择路线；非磁力永远不走 PikPak。
+    pub fn choose(source: &str, prefer_pikpak: bool) -> Self {
+        if SourceKind::from_source(source) == SourceKind::Local {
+            Self::Local
+        } else if prefer_pikpak && is_magnet(source) {
+            Self::PikPak
+        } else {
+            Self::Bt
+        }
+    }
+
+    /// 开播前兜底：关闭 PikPak 或资源不是合法磁力时退回 BT。
+    pub fn normalized(self, source: &str, pikpak_enabled: bool) -> Self {
+        if self == Self::PikPak && (!pikpak_enabled || !is_magnet(source)) {
+            Self::Bt
+        } else {
+            self
+        }
+    }
+
+    /// 这次播放实际写回历史 / 下载的来源类型。
+    pub fn source_kind(self, source: &str) -> SourceKind {
+        match self {
+            Self::Local => SourceKind::Local,
+            Self::PikPak => SourceKind::PikPak,
+            Self::Bt => SourceKind::from_source(source),
+        }
+    }
+}
+
+/// 磁力链接至少要带 `xt=urn:btih:` 才能交给 PikPak / BT 解析。
+pub fn is_magnet(source: &str) -> bool {
+    let lower = source.trim().to_ascii_lowercase();
+    lower.starts_with("magnet:?") && lower.contains("xt=urn:btih:")
+}
+
 /// 一集在 Bangumi 与资源文件里的两套编号。
 ///
 /// 续作可能使用跨季连续的 Bangumi 集号，而种子 / 磁力里的文件按本季
@@ -192,6 +240,60 @@ mod tests {
         magnet.source_kind = Some(SourceKind::PikPak);
         assert_eq!(magnet.key(), key);
         assert!(key.starts_with("magnet:"));
+    }
+
+    #[test]
+    fn playback_route_prefers_pikpak_only_for_magnets() {
+        let magnet = "magnet:?xt=urn:btih:abc";
+        assert_eq!(PlaybackRoute::choose(magnet, true), PlaybackRoute::PikPak);
+        assert_eq!(PlaybackRoute::choose(magnet, false), PlaybackRoute::Bt);
+        assert_eq!(
+            PlaybackRoute::choose("https://example.com/a.torrent", true),
+            PlaybackRoute::Bt
+        );
+        assert_eq!(
+            PlaybackRoute::choose("/tmp/a.mkv", true),
+            PlaybackRoute::Local
+        );
+        assert_eq!(
+            PlaybackRoute::choose("magnet:?dn=no-hash", true),
+            PlaybackRoute::Bt
+        );
+    }
+
+    #[test]
+    fn disabled_pikpak_falls_back_to_bt() {
+        let magnet = "magnet:?xt=urn:btih:abc";
+        assert_eq!(
+            PlaybackRoute::PikPak.normalized(magnet, false),
+            PlaybackRoute::Bt
+        );
+        assert_eq!(
+            PlaybackRoute::PikPak.normalized(magnet, true),
+            PlaybackRoute::PikPak
+        );
+        assert_eq!(
+            PlaybackRoute::PikPak.normalized("https://example.com/a.torrent", true),
+            PlaybackRoute::Bt
+        );
+    }
+
+    #[test]
+    fn playback_route_maps_to_persisted_source_kind() {
+        let magnet = "magnet:?xt=urn:btih:abc";
+        assert_eq!(
+            PlaybackRoute::PikPak.source_kind(magnet),
+            SourceKind::PikPak
+        );
+        assert_eq!(PlaybackRoute::Bt.source_kind(magnet), SourceKind::Magnet);
+        assert_eq!(
+            PlaybackRoute::Bt.source_kind("https://example.com/a.torrent"),
+            SourceKind::Torrent
+        );
+        assert_eq!(
+            PlaybackRoute::Local.source_kind("/tmp/a.mkv"),
+            SourceKind::Local
+        );
     }
 
     #[test]

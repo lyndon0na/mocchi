@@ -14,7 +14,8 @@ use ani_bt::{
 use crate::downloads::{self, DownloadDraft};
 use crate::history::{is_finished, HistoryItem, HistoryStore};
 use crate::media::{
-    episode_key, episode_number, playback_episode, source_episode_hint, PlaybackMeta, SourceKind,
+    episode_key, episode_number, is_magnet, playback_episode, source_episode_hint, PlaybackMeta,
+    PlaybackRoute, SourceKind,
 };
 use crate::pikpak::stream::RangeProxy;
 use crate::pikpak::worker::{self, Command as PikPakCommand, PlaybackEvent};
@@ -679,11 +680,6 @@ fn normal_title(title: QString) -> String {
     } else {
         title
     }
-}
-
-fn is_magnet(source: &str) -> bool {
-    let lower = source.trim().to_ascii_lowercase();
-    lower.starts_with("magnet:?") && lower.contains("xt=urn:btih:")
 }
 
 /// 候选资源在本地已有完整 BT 缓存时直接走本地，省掉一次 PikPak 取链。
@@ -2030,8 +2026,8 @@ impl qobject::Player {
     pub fn open_magnet(mut self: Pin<&mut Self>, magnet: QString) {
         self.as_mut().rust_mut().clear_auto();
         let source = magnet.to_string();
-        let prefer_pikpak = self.as_ref().rust().pikpak_enabled && is_magnet(&source);
-        let mut context = PlaybackContext::new(
+        let route = PlaybackRoute::choose(&source, self.as_ref().rust().pikpak_enabled);
+        let context = PlaybackContext::new(
             source.clone(),
             "磁力播放".to_owned(),
             0,
@@ -2043,13 +2039,7 @@ impl qobject::Player {
             String::new(),
             String::new(),
         );
-        context.meta.source_kind = Some(if prefer_pikpak {
-            SourceKind::PikPak
-        } else {
-            SourceKind::from_source(&source)
-        });
-        self.as_mut()
-            .open_playback_source(source, context, prefer_pikpak);
+        self.as_mut().open_playback_source(source, context, route);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2067,8 +2057,8 @@ impl qobject::Player {
     ) {
         self.as_mut().rust_mut().clear_auto();
         let source = magnet.to_string();
-        let prefer_pikpak = self.as_ref().rust().pikpak_enabled && is_magnet(&source);
-        let mut context = PlaybackContext::new(
+        let route = PlaybackRoute::choose(&source, self.as_ref().rust().pikpak_enabled);
+        let context = PlaybackContext::new(
             source.clone(),
             normal_title(title),
             subject_id,
@@ -2080,13 +2070,7 @@ impl qobject::Player {
             cover.to_string(),
             String::new(),
         );
-        context.meta.source_kind = Some(if prefer_pikpak {
-            SourceKind::PikPak
-        } else {
-            SourceKind::from_source(&source)
-        });
-        self.as_mut()
-            .open_playback_source(source, context, prefer_pikpak);
+        self.as_mut().open_playback_source(source, context, route);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2109,7 +2093,8 @@ impl qobject::Player {
         let torrent = torrent_url.to_string();
         let source = source_plan::magnet_for_infohash(&infohash.to_string())
             .unwrap_or_else(|| torrent.clone());
-        let prefer_pikpak = prefer_pikpak && self.as_ref().rust().pikpak_enabled;
+        let route = PlaybackRoute::choose(&source, prefer_pikpak)
+            .normalized(&source, self.as_ref().rust().pikpak_enabled);
         let mut context = PlaybackContext::new(
             source.clone(),
             normal_title(title),
@@ -2123,14 +2108,7 @@ impl qobject::Player {
             String::new(),
         );
         context.meta.source_episode = source_episode_hint(source_episode);
-        let is_pikpak_source = is_magnet(&source);
-        context.meta.source_kind = if prefer_pikpak && is_pikpak_source {
-            Some(SourceKind::PikPak)
-        } else {
-            Some(SourceKind::Torrent)
-        };
-        if prefer_pikpak
-            && is_pikpak_source
+        if route == PlaybackRoute::PikPak
             && has_complete_cache(&source, playback_episode(&context.meta))
         {
             self.as_mut().open_bt_with_context_note(
@@ -2140,8 +2118,7 @@ impl qobject::Player {
             );
             return;
         }
-        self.as_mut()
-            .open_playback_source(source, context, prefer_pikpak && is_pikpak_source);
+        self.as_mut().open_playback_source(source, context, route);
     }
 
     /// 自动选一条资源开播：本地已有完整缓存的候选直接开本地，否则先探测
@@ -2335,7 +2312,7 @@ impl qobject::Player {
     }
 
     fn start_auto_candidate(mut self: Pin<&mut Self>, index: usize, note: Option<String>) {
-        let (source, context, prefer_pikpak, label, cached) = {
+        let (source, context, route, label, cached) = {
             let mut rust = self.as_mut().rust_mut();
             let (candidate, context) = {
                 let Some(plan) = rust.auto_plan.as_mut() else {
@@ -2355,13 +2332,10 @@ impl qobject::Player {
                 context.meta.source_episode = candidate
                     .episode
                     .or_else(|| episode_number(context.meta.episode));
-                context.meta.source_kind = Some(if candidate.prefer_pikpak {
-                    SourceKind::PikPak
-                } else {
-                    SourceKind::Torrent
-                });
                 (candidate, context)
             };
+            let route = PlaybackRoute::choose(&candidate.source, candidate.prefer_pikpak)
+                .normalized(&candidate.source, rust.pikpak_enabled);
             // 完整缓存命中的候选直接走 BT，PikPak 只服务没缓存的资源。
             let cached = candidate.prefer_pikpak
                 && has_complete_cache(&candidate.source, playback_episode(&context.meta));
@@ -2370,14 +2344,13 @@ impl qobject::Player {
             (
                 candidate.source,
                 context,
-                candidate.prefer_pikpak && !cached,
+                if cached { PlaybackRoute::Bt } else { route },
                 candidate.label,
                 cached,
             )
         };
 
-        self.as_mut()
-            .open_playback_source(source, context, prefer_pikpak);
+        self.as_mut().open_playback_source(source, context, route);
 
         {
             let mut rust = self.as_mut().rust_mut();
@@ -2515,7 +2488,7 @@ impl qobject::Player {
     ) {
         self.as_mut().rust_mut().clear_auto();
         let source = url.to_string();
-        let mut context = PlaybackContext::new(
+        let context = PlaybackContext::new(
             source.clone(),
             normal_title(title),
             subject_id,
@@ -2527,28 +2500,35 @@ impl qobject::Player {
             cover.to_string(),
             String::new(),
         );
-        context.meta.source_kind = Some(SourceKind::Torrent);
-        self.as_mut().open_bt_with_context(source, context);
+        self.as_mut()
+            .open_playback_source(source, context, PlaybackRoute::Bt);
     }
 
     fn open_playback_source(
         mut self: Pin<&mut Self>,
         source: String,
-        context: PlaybackContext,
-        prefer_pikpak: bool,
+        mut context: PlaybackContext,
+        route: PlaybackRoute,
     ) {
         let source = source.trim().to_owned();
-        let prefer_pikpak = prefer_pikpak && self.as_ref().rust().pikpak_enabled;
         if source.is_empty() {
             self.as_mut().rust_mut().error = QString::from("没有种子地址");
             self.as_mut().notify();
             return;
         }
-        if !prefer_pikpak || !is_magnet(&source) {
-            let mut context = context;
-            context.meta.source_kind = Some(SourceKind::from_source(&source));
-            self.as_mut().open_bt_with_context(source, context);
-            return;
+        let route = route.normalized(&source, self.as_ref().rust().pikpak_enabled);
+        context.meta.source_kind = Some(route.source_kind(&source));
+        match route {
+            PlaybackRoute::Local => {
+                let subtitle = context.meta.subtitle.clone();
+                self.as_mut().open_local(source, subtitle, Some(context));
+                return;
+            }
+            PlaybackRoute::Bt => {
+                self.as_mut().open_bt_with_context(source, context);
+                return;
+            }
+            PlaybackRoute::PikPak => {}
         }
         if let Err(reason) = embed::available() {
             {
@@ -3244,8 +3224,11 @@ impl qobject::Player {
                 self.as_mut()
                     .open_bt_with_context(item.media.source, context);
             } else {
-                self.as_mut()
-                    .open_playback_source(item.media.source, context, true);
+                self.as_mut().open_playback_source(
+                    item.media.source,
+                    context,
+                    PlaybackRoute::PikPak,
+                );
             }
         } else {
             self.as_mut()
