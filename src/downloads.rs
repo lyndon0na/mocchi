@@ -211,13 +211,13 @@ impl Downloads {
         }
     }
 
-    /// 接收播放器当前的内存历史；内容变化时只标脏，下一次 tick 再重建缓存库。
+    /// 接收播放器当前的内存历史；只有影响缓存归组的字段变化时才标脏，
+    /// 避免播放进度更新触发全量缓存扫描。
     pub fn set_history(&mut self, items: Vec<HistoryItem>) {
-        if self.history == items {
-            return;
+        if !same_library_owners(&self.history, &items) {
+            self.library_dirty = true;
         }
         self.history = items;
-        self.library_dirty = true;
     }
 
     /// 接手一个已经启动的播放会话；事件队列会一起转过来。
@@ -924,6 +924,18 @@ fn release_title_key(name: &str) -> String {
         .to_lowercase()
 }
 
+/// 历史里只有这些字段参与缓存库归组；进度变化不应触发重新扫描。
+fn same_library_owners(left: &[HistoryItem], right: &[HistoryItem]) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right).all(|(left, right)| {
+            left.media.source == right.media.source
+                && left.media.subject_id == right.media.subject_id
+                && left.media.title == right.media.title
+                && left.media.subject_title == right.media.subject_title
+                && left.media.cover == right.media.cover
+        })
+}
+
 fn remove_empty_parents(path: &Path, root: &Path) {
     let mut current = path.parent();
     while let Some(dir) = current {
@@ -1115,6 +1127,42 @@ mod tests {
 
         assert!(groups.is_empty());
         assert!(!keys.contains(&item_key));
+    }
+
+    #[test]
+    fn progress_only_history_change_does_not_rescan_library() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut downloads = Downloads {
+            path: dir.path().join("downloads.json"),
+            tasks: Vec::new(),
+            history: Vec::new(),
+            library_json: String::from("[]"),
+            cache_keys: HashSet::new(),
+            library_dirty: false,
+            dirty: false,
+            saved_at: Instant::now(),
+        };
+
+        downloads.set_history(vec![history_item(
+            "magnet:?xt=urn:btih:history",
+            7,
+            "Other",
+        )]);
+        assert!(downloads.library_dirty);
+
+        downloads.library_dirty = false;
+        let mut advanced = history_item("magnet:?xt=urn:btih:history", 7, "Other");
+        advanced.position += 30;
+        advanced.updated_at += 30;
+        downloads.set_history(vec![advanced]);
+        assert!(!downloads.library_dirty);
+
+        downloads.set_history(vec![history_item(
+            "magnet:?xt=urn:btih:history",
+            7,
+            "Renamed",
+        )]);
+        assert!(downloads.library_dirty);
     }
 }
 
