@@ -46,6 +46,33 @@ pub(crate) fn season_matches(title: &str, expected: u32) -> bool {
     parse_season(title).is_none_or(|season| season == expected)
 }
 
+/// 推断查询标题对应的季数。
+///
+/// 标题明确写了季数时以它为准；没有写季数时，只有标题看不出续作 / 分部
+/// 等歧义才按第一季处理。这样第一季的普通标题能过滤掉 `2nd Season` 之类
+/// 的候选，而「最终季」「Part 2」这类无法确定季数的标题仍然保持不猜。
+pub(crate) fn query_season<'a>(titles: impl IntoIterator<Item = &'a str>) -> Option<u32> {
+    let mut has_title = false;
+    let mut ambiguous = false;
+    for title in titles {
+        let title = title.trim();
+        if title.is_empty() {
+            continue;
+        }
+        has_title = true;
+        if let Some(season) = parse_season(title) {
+            return Some(season);
+        }
+        if has_unparsed_season_hint(title) {
+            ambiguous = true;
+        }
+    }
+    if !has_title || ambiguous {
+        return None;
+    }
+    Some(1)
+}
+
 /// 返回 `(集数, episode_key)`；`episode_key` 可能是 `3`、`1-12` 或 `1-12+SPx2`。
 pub(crate) fn parse_episode(title: &str) -> (Option<u32>, String) {
     if let Some(captures) = regex_sxxexx().captures(title) {
@@ -352,6 +379,74 @@ fn regex_season_chinese() -> &'static Regex {
     })
 }
 
+fn regex_part_number() -> &'static Regex {
+    static VALUE: OnceLock<Regex> = OnceLock::new();
+    VALUE.get_or_init(|| {
+        Regex::new(r"第\s*([0-9一二三四五六七八九十百零〇两]+)\s*[部章]").expect("第N部")
+    })
+}
+
+fn regex_roman_suffix() -> &'static Regex {
+    static VALUE: OnceLock<Regex> = OnceLock::new();
+    VALUE.get_or_init(|| {
+        Regex::new(r"(?i)(?:^|[\s:：\-–—_/])(?:III|II|IV|V|VI|VII|VIII|IX|X)(?:$|[\s\[\]()（）])")
+            .expect("roman suffix")
+    })
+}
+
+fn regex_trailing_digit() -> &'static Regex {
+    static VALUE: OnceLock<Regex> = OnceLock::new();
+    VALUE.get_or_init(|| {
+        Regex::new(r"(?:^|[\s:：\-–—_/])(?:[0-9])(?:$|[\s\[\]()（）])").expect("trailing digit")
+    })
+}
+
+fn regex_r2_suffix() -> &'static Regex {
+    static VALUE: OnceLock<Regex> = OnceLock::new();
+    VALUE.get_or_init(|| {
+        Regex::new(r"(?i)(?:^|[\s:：\-–—_/])R2(?:$|[\s\[\]()（）])").expect("R2 suffix")
+    })
+}
+
+fn has_unparsed_season_hint(title: &str) -> bool {
+    let lower = title.to_ascii_lowercase();
+    if lower.contains("season")
+        || lower.contains("cour")
+        || lower.contains("final")
+        || lower.contains("last")
+        || lower.contains("next")
+        || lower.contains("part")
+        || lower.contains("zoku")
+    {
+        return true;
+    }
+    if title.contains(['?', '？', '!', '！'])
+        || title.contains('续')
+        || title.contains('續')
+        || title.contains('続')
+        || title.contains("最终")
+        || title.contains("最終")
+        || title.contains("完结")
+        || title.contains("完結")
+        || title.contains('篇')
+        || title.contains('編')
+    {
+        return true;
+    }
+    if let Some(captures) = regex_part_number().captures(title) {
+        if captures
+            .get(1)
+            .and_then(|number| parse_chinese_number(number.as_str()))
+            .is_some_and(|part| part > 1)
+        {
+            return true;
+        }
+    }
+    regex_roman_suffix().is_match(title)
+        || regex_trailing_digit().is_match(title)
+        || regex_r2_suffix().is_match(title)
+}
+
 fn regex_chinese_episode() -> &'static Regex {
     static VALUE: OnceLock<Regex> = OnceLock::new();
     VALUE.get_or_init(|| Regex::new(r"第\s*(\d{1,4})\s*[话話集]").expect("第N话"))
@@ -439,6 +534,40 @@ mod tests {
         assert!(season_matches("Kusuriya no Hitorigoto - 08", 3));
         assert!(!season_matches("Kusuriya no Hitorigoto S2 - 08", 3));
         assert!(!season_matches("药屋少女的呢喃 第二季", 3));
+    }
+
+    #[test]
+    fn query_season_treats_plain_titles_as_first_season() {
+        assert_eq!(
+            query_season(["我心里危险的东西", "僕の心のヤバイやつ"]),
+            Some(1)
+        );
+        assert_eq!(query_season(["葬送的芙莉莲"]), Some(1));
+        assert_eq!(query_season(["药屋少女的呢喃 第三季"]), Some(3));
+        assert_eq!(
+            query_season(["Kusuriya no Hitorigoto", "药屋少女的呢喃 第二季"]),
+            Some(2)
+        );
+        assert_eq!(query_season(Vec::<&str>::new()), None);
+    }
+
+    #[test]
+    fn query_season_does_not_guess_ambiguous_sequels() {
+        for title in [
+            "进击的巨人 最终季",
+            "Fruits Basket The Final Season",
+            "Mob Psycho 100 II",
+            "Kaguya-sama wa Kokurasetai?",
+            "K-On!!",
+            "Steins;Gate 0",
+            "Code Geass R2",
+            "Foo Part 2",
+            "Foo 第二部",
+            "Foo Cour 2",
+            "鬼灭之刃 游郭篇",
+        ] {
+            assert_eq!(query_season([title]), None, "{title}");
+        }
     }
 
     #[test]

@@ -144,8 +144,9 @@ impl Provider for RssSite {
             return Ok(empty("没有找到本集资源"));
         }
 
-        // 标题里明确写了季数时，用它过滤其它季的候选；没有写季数时不猜。
-        let season = titles.iter().find_map(|title| title::parse_season(title));
+        // 明确季数以标题为准；普通第一季标题没有季数，按第一季过滤其它季，
+        // 但「最终季」「Part 2」等歧义标题仍然不猜。
+        let season = title::query_season(titles.iter().copied());
         let episodes = query.episodes();
         let mut first_error = None;
         let mut any_success = false;
@@ -245,7 +246,7 @@ fn filter_season(releases: Vec<Release>, season: u32, episodes: &[u32]) -> (Vec<
 }
 
 /// Nyaa 的索引以罗马音 / 英文为主，先试拉丁字母标题，避免中文标题白跑一次。
-fn ordered_titles<'a>(site: Site, titles: Vec<&'a str>) -> Vec<&'a str> {
+fn ordered_titles(site: Site, titles: Vec<&str>) -> Vec<&str> {
     if site != Site::Nyaa {
         return titles;
     }

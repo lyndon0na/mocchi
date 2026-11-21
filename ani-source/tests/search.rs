@@ -2,16 +2,30 @@ use ani_source::{parse_feed, rank, AniBt, AniBtConfig, Provider, SourceError, So
 use httpmock::prelude::*;
 
 fn item(infohash: &str, episode: &str, key: &str, subtitle: &str, resolution: &str) -> String {
+    titled_item(
+        infohash, 400602, "Anime", episode, key, subtitle, resolution,
+    )
+}
+
+fn titled_item(
+    infohash: &str,
+    bgm_id: i32,
+    title: &str,
+    episode: &str,
+    key: &str,
+    subtitle: &str,
+    resolution: &str,
+) -> String {
     format!(
         r#"<item>
-  <title>[TestGroup] Anime - {episode} [WebRip {resolution}]</title>
+  <title>[TestGroup] {title} - {episode} [WebRip {resolution}]</title>
   <link>https://anibt.net/release/rel_{infohash}</link>
   <pubDate>Thu, 22 Oct 2026 17:02:26 +0800</pubDate>
   <anibt:type>anime</anibt:type>
   <anibt:releaseId>rel_{infohash}</anibt:releaseId>
   <anibt:torrentUrl>https://anibt.net/api/torrent/rel_{infohash}.torrent</anibt:torrentUrl>
-  <anibt:bgmId>400602</anibt:bgmId>
-  <anibt:animeTitle>Anime</anibt:animeTitle>
+  <anibt:bgmId>{bgm_id}</anibt:bgmId>
+  <anibt:animeTitle>{title}</anibt:animeTitle>
   <anibt:episode>{episode}</anibt:episode>
   <anibt:episodeKey>{key}</anibt:episodeKey>
   <anibt:groupName>TestGroup</anibt:groupName>
@@ -177,6 +191,66 @@ fn falls_back_to_title_search() {
     title.assert();
     assert_eq!(outcome.releases.len(), 1);
     assert!(outcome.note.unwrap().contains("标题"));
+}
+
+#[test]
+fn title_fallback_filters_later_seasons_for_first_season_query() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/rss/anime.xml")
+            .query_param("bgmId", "394260")
+            .query_param("episode", "2");
+        then.status(200).body(feed(&[]));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/rss/anime.xml")
+            .query_param("bgmId", "394260")
+            .query_param_missing("episode");
+        then.status(200).body(feed(&[]));
+    });
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/rss/magnets.xml")
+            .query_param("q", "Boku no Kokoro no Yabai Yatsu")
+            .query_param("episode", "2");
+        then.status(200).body(feed(&[
+            titled_item(
+                "1111111111111111111111111111111111111111",
+                441795,
+                "Boku no Kokoro no Yabai Yatsu 2nd Season",
+                "2",
+                "2",
+                "INTERNAL",
+                "1080p",
+            ),
+            titled_item(
+                "2222222222222222222222222222222222222222",
+                394260,
+                "Boku no Kokoro no Yabai Yatsu",
+                "2",
+                "2",
+                "INTERNAL",
+                "1080p",
+            ),
+        ]));
+    });
+
+    let outcome = provider(&server)
+        .search(&SourceQuery {
+            bgm_id: 394260,
+            episode: Some(2),
+            alternate_episode: None,
+            titles: vec!["Boku no Kokoro no Yabai Yatsu".to_owned()],
+        })
+        .expect("搜索应成功");
+
+    assert_eq!(outcome.releases.len(), 1);
+    assert_eq!(
+        outcome.releases[0].infohash,
+        "2222222222222222222222222222222222222222"
+    );
 }
 
 #[test]

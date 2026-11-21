@@ -136,10 +136,7 @@ impl Provider for AniBt {
             }
         }
 
-        let season = query
-            .titles
-            .iter()
-            .find_map(|title| crate::title::parse_season(title));
+        let season = crate::title::query_season(query.titles.iter().map(String::as_str));
         for title in query.titles.iter().filter(|title| !title.trim().is_empty()) {
             let mut found = Vec::new();
             for episode in &episodes {

@@ -277,17 +277,67 @@ fn reports_when_only_other_seasons_are_available() {
 }
 
 #[test]
-fn keeps_all_seasons_when_the_query_has_no_season_marker() {
+fn filters_later_seasons_when_the_first_season_has_no_marker() {
     let server = MockServer::start();
     let feed = server.mock(|when, then| {
         when.method(GET)
             .path("/RSS/Search")
-            .query_param("searchstr", "Kusuriya no Hitorigoto");
+            .query_param("searchstr", "Boku no Kokoro no Yabai Yatsu");
+        then.status(200).body(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+<channel><title>Mikan Project</title>
+<item>
+<guid isPermaLink="false">1111111111111111111111111111111111111111</guid>
+<link>https://mikanani.me/Home/Episode/1111111111111111111111111111111111111111</link>
+<title>[Sakurato] Boku no Kokoro no Yabai Yatsu 2nd Season [02][HEVC-10bit 1080p AAC][CHS&amp;CHT]</title>
+<description>test</description>
+<torrent xmlns="https://mikanani.me/0.1/">
+<contentLength>600000000</contentLength>
+<pubDate>2024-01-14T23:42:00</pubDate>
+</torrent>
+<enclosure type="application/x-bittorrent" length="600000000" url="https://mikanani.me/Download/20240114/1111111111111111111111111111111111111111.torrent" />
+</item>
+<item>
+<guid isPermaLink="false">2222222222222222222222222222222222222222</guid>
+<link>https://mikanani.me/Home/Episode/2222222222222222222222222222222222222222</link>
+<title>[Sakurato] Boku no Kokoro no Yabai Yatsu [02][HEVC-10bit 1080p AAC][CHS&amp;CHT]</title>
+<description>test</description>
+<torrent xmlns="https://mikanani.me/0.1/">
+<contentLength>600000000</contentLength>
+<pubDate>2023-04-14T23:42:00</pubDate>
+</torrent>
+<enclosure type="application/x-bittorrent" length="600000000" url="https://mikanani.me/Download/20230414/2222222222222222222222222222222222222222.torrent" />
+</item>
+</channel>
+</rss>"#,
+        );
+    });
+
+    let outcome = site(&server, Site::Mikan)
+        .search(&query("Boku no Kokoro no Yabai Yatsu", 2))
+        .expect("搜索应成功");
+    feed.assert();
+
+    assert_eq!(outcome.releases.len(), 1);
+    assert_eq!(
+        outcome.releases[0].infohash,
+        "2222222222222222222222222222222222222222"
+    );
+}
+
+#[test]
+fn keeps_all_seasons_when_the_query_looks_like_an_unmarked_sequel() {
+    let server = MockServer::start();
+    let feed = server.mock(|when, then| {
+        when.method(GET)
+            .path("/RSS/Search")
+            .query_param("searchstr", "Kusuriya no Hitorigoto 最终季");
         then.status(200).body(season_feed(true, true));
     });
 
     let outcome = site(&server, Site::Mikan)
-        .search(&query("Kusuriya no Hitorigoto", 8))
+        .search(&query("Kusuriya no Hitorigoto 最终季", 8))
         .expect("搜索应成功");
     feed.assert();
 
