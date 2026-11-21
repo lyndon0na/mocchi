@@ -11,15 +11,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use ani_bt::{
-    cache_key, cached_file, cached_resources, local_cache, Config as BtConfig, Event as BtEvent,
-    Session as BtSession,
+    cache_key, cached_file, cached_resources, local_cache, CachedResource, Config as BtConfig,
+    Event as BtEvent, Session as BtSession,
 };
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::QString;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use crate::history::HistoryStore;
+use crate::history::HistoryItem;
 use crate::media::{fnv1a, MediaRef};
 use crate::store;
 
@@ -142,6 +142,8 @@ struct CacheGroupView {
 pub struct Downloads {
     path: PathBuf,
     tasks: Vec<Task>,
+    /// 由 `PlayerRust` 推送的当前历史快照，避免缓存库再开一份 `HistoryStore`。
+    history: Vec<HistoryItem>,
     library_json: String,
     cache_keys: HashSet<String>,
     library_dirty: bool,
@@ -200,12 +202,22 @@ impl Downloads {
         Self {
             path,
             tasks,
+            history: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: true,
             dirty: false,
             saved_at: Instant::now(),
         }
+    }
+
+    /// 接收播放器当前的内存历史；内容变化时只标脏，下一次 tick 再重建缓存库。
+    pub fn set_history(&mut self, items: Vec<HistoryItem>) {
+        if self.history == items {
+            return;
+        }
+        self.history = items;
+        self.library_dirty = true;
     }
 
     /// 接手一个已经启动的播放会话；事件队列会一起转过来。
@@ -482,22 +494,37 @@ impl Downloads {
 
     /// 重新扫描本地缓存，并按观看历史 / 下载任务里的番剧信息分组。
     pub fn refresh_library(&mut self) {
-        let config = BtConfig::from_env();
-        let resources = cached_resources(&config);
+        let resources = cached_resources(&BtConfig::from_env());
+        let task_records = self
+            .tasks
+            .iter()
+            .map(|task| task.record.clone())
+            .collect::<Vec<_>>();
+        let (groups, cache_keys) = Self::build_library(resources, &task_records, &self.history);
+        self.cache_keys = cache_keys;
+        self.library_json = serde_json::to_string(&groups).unwrap_or_else(|_| "[]".to_owned());
+        self.library_dirty = false;
+    }
+
+    /// 把缓存资源按番剧归组。不碰磁盘和 `self`，便于用假数据测试。
+    fn build_library(
+        resources: Vec<CachedResource>,
+        task_records: &[TaskRecord],
+        history: &[HistoryItem],
+    ) -> (Vec<CacheGroupView>, HashSet<String>) {
         let mut owners = HashMap::<String, CacheOwner>::new();
-        for task in &self.tasks {
+        for record in task_records {
             owners
-                .entry(cache_key(&task.record.media.source))
+                .entry(cache_key(&record.media.source))
                 .or_insert_with(|| CacheOwner {
-                    source: task.record.media.source.clone(),
-                    title: task.record.media.title.clone(),
-                    subject_title: task.record.media.subject_title.clone(),
-                    subject_id: task.record.media.subject_id,
-                    cover: task.record.media.cover.clone(),
+                    source: record.media.source.clone(),
+                    title: record.media.title.clone(),
+                    subject_title: record.media.subject_title.clone(),
+                    subject_id: record.media.subject_id,
+                    cover: record.media.cover.clone(),
                 });
         }
-        let history = HistoryStore::new();
-        for item in history.entries() {
+        for item in history {
             owners
                 .entry(cache_key(&item.media.source))
                 .or_insert_with(|| CacheOwner {
@@ -527,13 +554,12 @@ impl Downloads {
         }
 
         let mut groups = HashMap::<String, CacheGroupView>::new();
-        let non_complete_keys = self
-            .tasks
+        let non_complete_keys = task_records
             .iter()
-            .filter(|task| task.record.status != DownloadStatus::Complete)
-            .map(|task| task.record.cache_item_key())
+            .filter(|record| record.status != DownloadStatus::Complete)
+            .map(|record| record.cache_item_key())
             .collect::<HashSet<_>>();
-        self.cache_keys.clear();
+        let mut cache_keys = HashSet::new();
         for resource in resources {
             let item_key = resource_key(&resource.cache_key, resource.episode);
             if non_complete_keys.contains(&item_key) {
@@ -577,7 +603,7 @@ impl Downloads {
                 subject_title.clone()
             };
             let episode = resource.episode;
-            self.cache_keys.insert(item_key.clone());
+            cache_keys.insert(item_key.clone());
             let progress = if resource.total_bytes == 0 {
                 0.0
             } else {
@@ -625,8 +651,7 @@ impl Downloads {
             });
         }
         groups.sort_by(|left, right| left.title.cmp(&right.title));
-        self.library_json = serde_json::to_string(&groups).unwrap_or_else(|_| "[]".to_owned());
-        self.library_dirty = false;
+        (groups, cache_keys)
     }
 
     pub fn library_json(&self) -> String {
@@ -914,8 +939,11 @@ fn remove_empty_parents(path: &Path, root: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::release_title_key;
-    use crate::media::EpisodeRef;
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::history::HistoryItem;
+    use crate::media::{EpisodeRef, MediaRef};
 
     #[test]
     fn source_episode_wins_when_selecting_a_cached_file() {
@@ -982,6 +1010,111 @@ mod tests {
         .expect("legacy download");
         assert_eq!(record.media.source_episode, Some(2));
         assert_eq!(record.playback_episode(), Some(2));
+    }
+
+    fn task_record(source: &str, subject_id: i32, status: DownloadStatus) -> TaskRecord {
+        TaskRecord {
+            id: format!("task:{source}"),
+            media: MediaRef {
+                source: source.to_owned(),
+                subject_id,
+                subject_title: "Show".to_owned(),
+                title: "Show · 第 1 集".to_owned(),
+                cover: "cover.jpg".to_owned(),
+                episode: 1.0,
+                ..MediaRef::default()
+            },
+            file_name: "show-01.mkv".to_owned(),
+            bytes: 100,
+            total_bytes: 100,
+            bytes_per_second: 0,
+            status,
+            error: String::new(),
+            note: String::new(),
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    fn history_item(source: &str, subject_id: i32, title: &str) -> HistoryItem {
+        HistoryItem {
+            key: format!("history:{source}"),
+            media: MediaRef {
+                source: source.to_owned(),
+                subject_id,
+                subject_title: title.to_owned(),
+                title: format!("{title} · 第 1 集"),
+                cover: format!("{title}.jpg"),
+                episode: 1.0,
+                ..MediaRef::default()
+            },
+            position: 10,
+            duration: 100,
+            updated_at: 1,
+            completed: false,
+        }
+    }
+
+    fn cached_resource(source: &str, infohash: &str, name: &str) -> CachedResource {
+        CachedResource {
+            cache_key: cache_key(source),
+            infohash: infohash.to_owned(),
+            torrent_name: name.to_owned(),
+            file_name: format!("{name}-01.mkv"),
+            file_path: PathBuf::from(format!("/cache/{name}-01.mkv")),
+            episode: Some(1),
+            total_bytes: 100,
+            downloaded_bytes: 100,
+            complete: true,
+        }
+    }
+
+    #[test]
+    fn groups_cache_entries_by_task_and_history_owners() {
+        let task_source = "magnet:?xt=urn:btih:task";
+        let history_source = "magnet:?xt=urn:btih:history";
+        let task_resource = cached_resource(task_source, "task", "Show");
+        let history_resource = cached_resource(history_source, "history", "Other");
+        let task_key = resource_key(&task_resource.cache_key, task_resource.episode);
+        let history_key = resource_key(&history_resource.cache_key, history_resource.episode);
+
+        let (groups, keys) = Downloads::build_library(
+            vec![task_resource, history_resource],
+            &[task_record(task_source, 42, DownloadStatus::Complete)],
+            &[history_item(history_source, 7, "Other")],
+        );
+
+        assert_eq!(groups.len(), 2);
+        assert!(keys.contains(&task_key));
+        assert!(keys.contains(&history_key));
+        let show = groups
+            .iter()
+            .find(|group| group.subject_id == 42)
+            .expect("task group");
+        assert_eq!(show.title, "Show");
+        assert_eq!(show.items.len(), 1);
+        let other = groups
+            .iter()
+            .find(|group| group.subject_id == 7)
+            .expect("history group");
+        assert_eq!(other.title, "Other");
+        assert_eq!(other.items.len(), 1);
+    }
+
+    #[test]
+    fn active_download_hides_its_partial_cache_entry() {
+        let source = "magnet:?xt=urn:btih:active";
+        let resource = cached_resource(source, "active", "Show");
+        let item_key = resource_key(&resource.cache_key, resource.episode);
+
+        let (groups, keys) = Downloads::build_library(
+            vec![resource],
+            &[task_record(source, 42, DownloadStatus::Downloading)],
+            &[],
+        );
+
+        assert!(groups.is_empty());
+        assert!(!keys.contains(&item_key));
     }
 }
 

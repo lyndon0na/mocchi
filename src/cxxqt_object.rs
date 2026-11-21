@@ -488,6 +488,9 @@ pub struct PlayerRust {
 impl Default for PlayerRust {
     fn default() -> Self {
         let history = HistoryStore::new();
+        if let Ok(mut manager) = downloads::service().lock() {
+            manager.set_history(history.entries().to_vec());
+        }
         let continue_json = history_json(&history);
         let home_hidden = crate::home_hidden::HomeHiddenStore::new();
         let prefs = PlayerPrefsStore::new();
@@ -576,6 +579,15 @@ struct PlaybackContext {
     meta: PlaybackMeta,
 }
 
+/// 一次新播放会话里与来源无关的 QML 可见状态。
+struct SessionStart {
+    status: &'static str,
+    playback_source: &'static str,
+    has_video: bool,
+    local_cache_complete: bool,
+    file_name: String,
+}
+
 impl PlaybackContext {
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -648,6 +660,16 @@ struct AutoPlan {
     fallback_used: bool,
     /// 只加载候选给界面预览，还没有真正开始播放。
     preview: bool,
+}
+
+/// `tick` 各阶段汇总出的跨阶段动作，统一在借用结束后处理。
+#[derive(Default)]
+struct TickEffects {
+    fallback: Option<(String, PlaybackContext, Option<String>)>,
+    auto_advance: Option<String>,
+    auto_start: Option<usize>,
+    watched: Vec<PlaybackMeta>,
+    ended: Vec<PlaybackMeta>,
 }
 
 fn normal_title(title: QString) -> String {
@@ -737,6 +759,39 @@ fn subtitle_style(rust: &PlayerRust) -> embed::SubtitleStyle {
 }
 
 impl PlayerRust {
+    /// 初始化一次新会话的可见状态，并推进 mpv 事件代次。
+    fn begin_session(&mut self, context: PlaybackContext, start: SessionStart) -> u64 {
+        let meta = context.meta.clone();
+        self.embed_generation = self.embed_generation.wrapping_add(1);
+        self.current = Some(context);
+        self.title = QString::from(meta.title.as_str());
+        self.file_name = QString::from(start.file_name.as_str());
+        self.context_subject_id = meta.subject_id;
+        self.context_episode = meta.episode;
+        self.context_source_episode = meta.source_number().unwrap_or(0) as i32;
+        self.context_episode_type = meta.episode_type;
+        self.context_episode_id = meta.episode_id;
+        self.context_episode_label = QString::from(meta.episode_label.as_str());
+        self.playback_source = start.playback_source.to_owned();
+        self.local_cache_complete = start.local_cache_complete;
+        self.playing = false;
+        self.paused = false;
+        self.position = 0.0;
+        self.duration = 0.0;
+        self.buffering = true;
+        self.has_video = start.has_video;
+        self.ended = false;
+        self.error = QString::default();
+        self.bt_active = false;
+        self.bt_progress = 0.0;
+        self.bt_status = QString::default();
+        self.bt_picker_json = QString::default();
+        self.bt_picker_hint = 0.0;
+        self.bt_picker_visible = false;
+        self.status = QString::from(start.status);
+        self.embed_generation
+    }
+
     fn save_prefs(&mut self) {
         let prefs = PlayerPrefs {
             volume: self.volume,
@@ -770,7 +825,16 @@ impl PlayerRust {
             return false;
         }
         self.continue_json = history_json(&self.history);
+        self.sync_downloads_history();
         true
+    }
+
+    fn sync_downloads_history(&self) {
+        let items = self.history.entries().to_vec();
+        let mut manager = downloads::service()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        manager.set_history(items);
     }
 
     /// 记录当前进度；达到完成条件时返回对应剧集，供调用方在借用结束后通知 QML。
@@ -838,6 +902,872 @@ impl PlayerRust {
             .collect::<Vec<_>>();
         let text = serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_owned());
         self.sources_json = QString::from(text.as_str());
+    }
+
+    /// 应用 BT 线程回投的事件；返回是否有 QML 可见字段变化。
+    fn apply_bt_events(&mut self, bt_events: Vec<BtEvent>, effects: &mut TickEffects) -> bool {
+        let start_events = Arc::clone(&self.events);
+        let mut changed = false;
+        for event in bt_events {
+            match event {
+                BtEvent::Resolving => {
+                    self.bt_status = QString::from(
+                        if self.bt_note.is_empty() {
+                            "正在获取种子信息…".to_owned()
+                        } else {
+                            format!("正在获取种子信息… · {}", self.bt_note)
+                        }
+                        .as_str(),
+                    );
+                    changed = true;
+                }
+                BtEvent::Candidates {
+                    videos,
+                    episode_hint,
+                } => {
+                    let payload = videos
+                        .iter()
+                        .map(|video| {
+                            serde_json::json!({
+                                "index": video.index,
+                                "name": video
+                                    .path
+                                    .file_name()
+                                    .map(|name| name.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| {
+                                        video.path.to_string_lossy().into_owned()
+                                    }),
+                                "episode": video.episode,
+                                "bytes": video.len,
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    self.bt_picker_json = QString::from(
+                        serde_json::to_string(&payload)
+                            .unwrap_or_else(|_| "[]".to_owned())
+                            .as_str(),
+                    );
+                    let auto = self
+                        .auto_plan
+                        .as_ref()
+                        .is_some_and(|plan| plan.phase == AutoPhase::Starting);
+                    if auto {
+                        let chosen = episode_hint.and_then(|hint| {
+                            videos
+                                .iter()
+                                .filter(|video| video.episode == Some(hint))
+                                .max_by_key(|video| video.len)
+                                .map(|video| video.index)
+                        });
+                        if let Some(index) = chosen {
+                            if self
+                                .bt
+                                .as_ref()
+                                .is_some_and(|session| session.choose_file(index).is_ok())
+                            {
+                                self.bt_picker_json = QString::default();
+                                self.bt_picker_hint = 0.0;
+                                self.bt_picker_visible = false;
+                                self.bt_status = QString::from("正在准备所选视频…");
+                                self.error = QString::default();
+                                if let Some(plan) = self.auto_plan.as_mut() {
+                                    plan.stage_deadline =
+                                        Some(Instant::now() + AUTO_BT_START_TIMEOUT);
+                                }
+                                changed = true;
+                                continue;
+                            }
+                        }
+                        effects.auto_advance = Some(String::from("这个资源里没有找到当前集"));
+                        changed = true;
+                        continue;
+                    }
+                    self.bt_picker_hint = episode_hint.map(f64::from).unwrap_or(0.0);
+                    self.bt_picker_visible = true;
+                    self.bt_status = QString::from(
+                        if self.bt_note.is_empty() {
+                            "请选择要播放的集数".to_owned()
+                        } else {
+                            format!("请选择要播放的集数 · {}", self.bt_note)
+                        }
+                        .as_str(),
+                    );
+                    self.error = QString::default();
+                    changed = true;
+                }
+                BtEvent::Streaming {
+                    url,
+                    title,
+                    file_name,
+                    video_bytes,
+                    subtitle_count,
+                } => {
+                    let display_title = self
+                        .current
+                        .as_ref()
+                        .map(|context| context.meta.title.clone())
+                        .filter(|title| !title.trim().is_empty())
+                        .unwrap_or_else(|| title.clone());
+                    self.file_name = QString::from(file_name.as_str());
+                    let late = self
+                        .bt_subtitle_slot
+                        .clone()
+                        .map(|slot| crate::player::subtitles::LateSubtitles { slot });
+                    let audio_tags =
+                        PreferredLanguage::parse(&self.audio_lang.to_string()).audio_tags();
+                    let sub_tags = PreferredLanguage::parse(&self.sub_lang.to_string()).tags();
+                    let sub_mpv = sub_tags.mpv_value().unwrap_or_default();
+                    let mut settings = embed::SessionSettings::new(
+                        self.volume,
+                        self.muted,
+                        self.speed,
+                        subtitle_style(self),
+                        audio_tags.mpv_value().unwrap_or_default(),
+                        sub_mpv,
+                        self.bt_tags.clone(),
+                    );
+                    settings.anime4k = embed::Anime4kMode::from_index(self.anime4k);
+                    let resume = self
+                        .current
+                        .as_ref()
+                        .map(|context| context.key())
+                        .and_then(|key| self.history.resume_for(&key));
+                    let notify = {
+                        let events = Arc::clone(&start_events);
+                        let generation = self.embed_generation;
+                        move |event| push_event(&events, generation, event)
+                    };
+                    eprintln!(
+                        "[ani-qt] BT 已就绪：{}（{} 字节，{} 条字幕）",
+                        display_title, video_bytes, subtitle_count
+                    );
+                    match embed::start(
+                        &url,
+                        &display_title,
+                        Arc::new(Cancel::default()),
+                        PlaybackExtras {
+                            late,
+                            resume,
+                            ..PlaybackExtras::default()
+                        },
+                        settings,
+                        notify,
+                    ) {
+                        Ok(_) => {
+                            self.title = QString::from(display_title.as_str());
+                            self.has_video = true;
+                            self.buffering = true;
+                            self.ended = false;
+                            self.playback_source = "BT".to_owned();
+                            self.status = QString::from("BT 播放中");
+                            self.bt_picker_json = QString::default();
+                            self.bt_picker_hint = 0.0;
+                            self.bt_picker_visible = false;
+                            self.bt_note = if subtitle_count > 0 {
+                                format!("{subtitle_count} 条字幕待挂载")
+                            } else {
+                                String::new()
+                            };
+                            self.bt_status = QString::from(
+                                bt_status_text(self.bt_progress, self.bt_speed, &self.bt_note)
+                                    .as_str(),
+                            );
+                        }
+                        Err(reason) => {
+                            if let Some(session) = self.bt.take() {
+                                session.stop();
+                            }
+                            self.bt_active = false;
+                            self.has_video = false;
+                            self.buffering = false;
+                            self.status = QString::from("BT 播放失败");
+                            self.error = QString::from(reason.as_str());
+                            self.current = None;
+                            if self
+                                .auto_plan
+                                .as_ref()
+                                .is_some_and(|plan| plan.phase == AutoPhase::Starting)
+                            {
+                                effects.auto_advance = Some(format!("播放器启动失败：{reason}"));
+                            }
+                        }
+                    }
+                    changed = true;
+                }
+                BtEvent::Downloading { file_name, .. } => {
+                    self.file_name = QString::from(file_name.as_str());
+                    changed = true;
+                }
+                BtEvent::Subtitles { paths, note } => {
+                    let count = paths.len();
+                    if count > 0 {
+                        if let Some(slot) = &self.bt_subtitle_slot {
+                            if let Ok(mut guard) = slot.lock() {
+                                *guard = Some(SubtitleAssets::from_paths(paths));
+                            }
+                        }
+                    }
+                    self.bt_note = match note {
+                        Some(note) => note,
+                        None if count > 0 => format!("已挂载 {count} 条外挂字幕"),
+                        None => String::new(),
+                    };
+                    self.bt_status = QString::from(
+                        bt_status_text(self.bt_progress, self.bt_speed, &self.bt_note).as_str(),
+                    );
+                    changed = true;
+                }
+                BtEvent::Progress {
+                    bytes,
+                    total_bytes,
+                    bytes_per_second,
+                    finished,
+                } => {
+                    self.bt_progress = if total_bytes > 0 {
+                        (bytes as f64 / total_bytes as f64).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    if finished {
+                        self.local_cache_complete = true;
+                    }
+                    self.bt_speed = bytes_per_second;
+                    self.bt_status = QString::from(
+                        bt_status_text(self.bt_progress, self.bt_speed, &self.bt_note).as_str(),
+                    );
+                    changed = true;
+                }
+                BtEvent::Failed(reason) => {
+                    if let Some(session) = self.bt.take() {
+                        session.stop();
+                    }
+                    self.bt_active = false;
+                    self.bt_picker_json = QString::default();
+                    self.bt_picker_hint = 0.0;
+                    self.bt_picker_visible = false;
+                    self.status = QString::from("BT 播放失败");
+                    self.error = QString::from(reason.as_str());
+                    if !self.has_video {
+                        self.buffering = false;
+                        self.current = None;
+                        if self
+                            .auto_plan
+                            .as_ref()
+                            .is_some_and(|plan| plan.phase == AutoPhase::Starting)
+                        {
+                            effects.auto_advance = Some(reason.clone());
+                        }
+                    }
+                    changed = true;
+                }
+                BtEvent::Stopped => {
+                    if self.bt_active {
+                        self.bt_active = false;
+                        self.bt_picker_json = QString::default();
+                        self.bt_picker_hint = 0.0;
+                        self.bt_picker_visible = false;
+                        if !self.has_video {
+                            self.buffering = false;
+                            self.current = None;
+                        }
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    /// 应用 PikPak 取链线程回投的事件。
+    fn apply_pikpak_events(
+        &mut self,
+        pikpak_events: Vec<PlaybackEvent>,
+        effects: &mut TickEffects,
+    ) -> bool {
+        let start_events = Arc::clone(&self.events);
+        let mut changed = false;
+        for event in pikpak_events {
+            match event {
+                PlaybackEvent::Probe {
+                    generation,
+                    logged_in,
+                    cached,
+                    error,
+                } if generation == self.auto_probe_generation => {
+                    self.auto_probe_generation = 0;
+                    let chosen = {
+                        let Some(plan) = self.auto_plan.as_mut() else {
+                            continue;
+                        };
+                        if plan.phase != AutoPhase::Probing {
+                            continue;
+                        }
+                        plan.probe_deadline = None;
+                        let chosen = plan
+                            .probe_indices
+                            .iter()
+                            .zip(cached.iter())
+                            .find(|(_, cached)| **cached)
+                            .map(|(index, _)| *index)
+                            .unwrap_or(0);
+                        plan.phase = AutoPhase::Starting;
+                        chosen
+                    };
+                    self.resolving = false;
+                    self.resolve_status = QString::default();
+                    self.status = QString::from(if !logged_in {
+                        "未登录 PikPak，使用 BT"
+                    } else if cached.iter().any(|cached| *cached) {
+                        "PikPak 已有缓存，准备秒开"
+                    } else if error.is_some() {
+                        "PikPak 缓存探测失败，按普通候选播放"
+                    } else {
+                        "没有命中 PikPak 缓存，按普通候选播放"
+                    });
+                    effects.auto_start = Some(chosen);
+                    changed = true;
+                }
+                PlaybackEvent::Stage { generation, text }
+                    if generation == self.pikpak_generation =>
+                {
+                    let text = self
+                        .auto_plan
+                        .as_ref()
+                        .and_then(|plan| plan.candidates.get(plan.index))
+                        .map(|candidate| format!("{} · {text}", candidate.label))
+                        .unwrap_or(text);
+                    self.resolving = true;
+                    self.resolve_status = QString::from(text.as_str());
+                    let auto = self.auto_plan.is_some();
+                    self.resolve_deadline = Some(
+                        Instant::now()
+                            + if auto {
+                                AUTO_PIKPAK_TIMEOUT
+                            } else {
+                                PIKPAK_RESOLVE_TIMEOUT
+                            },
+                    );
+                    if auto {
+                        if let Some(plan) = self.auto_plan.as_mut() {
+                            plan.stage_deadline = Some(Instant::now() + AUTO_PIKPAK_TIMEOUT);
+                        }
+                    }
+                    self.status = QString::from(text.as_str());
+                    changed = true;
+                }
+                PlaybackEvent::Ready {
+                    generation,
+                    urls,
+                    label,
+                    file_name,
+                    size,
+                } if generation == self.pikpak_generation => {
+                    self.resolving = false;
+                    self.resolve_status = QString::default();
+                    self.resolve_deadline = None;
+                    self.pikpak_generation = 0;
+                    let display_title = self
+                        .current
+                        .as_ref()
+                        .map(|context| context.meta.title.clone())
+                        .filter(|title| !title.trim().is_empty())
+                        .unwrap_or_else(|| file_name.clone());
+                    self.file_name = QString::from(file_name.as_str());
+                    let resume = self
+                        .current
+                        .as_ref()
+                        .map(|context| context.key())
+                        .and_then(|key| self.history.resume_for(&key));
+                    let prime = resume.as_ref().is_none_or(|progress| progress.seconds < 2);
+                    let audio_tags =
+                        PreferredLanguage::parse(&self.audio_lang.to_string()).audio_tags();
+                    let sub_tags = PreferredLanguage::parse(&self.sub_lang.to_string()).tags();
+                    let mut settings = embed::SessionSettings::new(
+                        self.volume,
+                        self.muted,
+                        self.speed,
+                        subtitle_style(self),
+                        audio_tags.mpv_value().unwrap_or_default(),
+                        sub_tags.mpv_value().unwrap_or_default(),
+                        sub_tags.names,
+                    );
+                    settings.anime4k = embed::Anime4kMode::from_index(self.anime4k);
+                    let notify = {
+                        let events = Arc::clone(&start_events);
+                        let generation = self.embed_generation;
+                        move |event| push_event(&events, generation, event)
+                    };
+                    self.pikpak_proxy.take();
+                    self.cache_ranges_json = QString::from("[]");
+                    let direct_url = urls.first().cloned().unwrap_or_default();
+                    // 播放中所有 CDN 节点都失败时，代理会回调这里刷新直链；
+                    // 只换地址，不重启 mpv，也不丢已下载的分块。
+                    let relink = self
+                        .current
+                        .as_ref()
+                        .filter(|context| is_magnet(&context.meta.source))
+                        .map(|context| {
+                            let magnet = context.meta.source.clone();
+                            let episode = playback_episode(&context.meta);
+                            let relink: Arc<dyn Fn() -> Option<Vec<String>> + Send + Sync> =
+                                Arc::new(move || {
+                                    worker::service()
+                                        .relink(&magnet, episode, Duration::from_secs(20))
+                                        .map_err(|error| {
+                                            eprintln!("[ani-qt] PikPak 刷新直链失败：{error}");
+                                            error
+                                        })
+                                        .ok()
+                                });
+                            relink
+                        });
+                    let stream_disabled = std::env::var("ANI_PIKPAK_STREAM")
+                        .map(|value| {
+                            matches!(
+                                value.trim().to_ascii_lowercase().as_str(),
+                                "off" | "0" | "direct"
+                            )
+                        })
+                        .unwrap_or(false);
+                    let play_url = if stream_disabled {
+                        eprintln!("[ani-qt] ANI_PIKPAK_STREAM 已关闭本地多连接串流，使用直链");
+                        settings.cache_pause_wait = Some(0.5);
+                        direct_url
+                    } else {
+                        match RangeProxy::start_with_relink(&urls, size, &file_name, prime, relink)
+                        {
+                            Ok(proxy) => {
+                                let local = proxy.url().to_owned();
+                                eprintln!(
+                                    "[ani-qt] PikPak 本地多连接串流已就绪：{} 字节，{} 个候选节点",
+                                    size,
+                                    urls.len()
+                                );
+                                self.pikpak_proxy = Some(proxy);
+                                settings.cache_pause_wait = Some(0.5);
+                                settings.demuxer_max_bytes = Some(PIKPAK_DEMUXER_MAX_BYTES);
+                                settings.demuxer_max_back_bytes =
+                                    Some(PIKPAK_DEMUXER_MAX_BACK_BYTES);
+                                local
+                            }
+                            Err(error) => {
+                                eprintln!(
+                                    "[ani-qt] PikPak 本地多连接代理启动失败，改用直链：{error}"
+                                );
+                                settings.cache_pause_wait = Some(0.5);
+                                direct_url
+                            }
+                        }
+                    };
+                    eprintln!("[ani-qt] PikPak 已就绪：{}（{}）", display_title, label);
+                    match embed::start(
+                        &play_url,
+                        &display_title,
+                        Arc::new(Cancel::default()),
+                        PlaybackExtras {
+                            resume,
+                            ..PlaybackExtras::default()
+                        },
+                        settings,
+                        notify,
+                    ) {
+                        Ok(_) => {
+                            self.title = QString::from(display_title.as_str());
+                            self.has_video = true;
+                            self.buffering = true;
+                            self.ended = false;
+                            self.playback_source = "PikPak".to_owned();
+                            self.local_cache_complete = false;
+                            self.status = QString::from("PikPak 播放中");
+                            self.error = QString::default();
+                        }
+                        Err(reason) => {
+                            self.pikpak_proxy.take();
+                            self.has_video = false;
+                            self.buffering = false;
+                            self.status = QString::from("PikPak 播放失败");
+                            self.error = QString::from(reason.as_str());
+                            self.current = None;
+                            if self
+                                .auto_plan
+                                .as_ref()
+                                .is_some_and(|plan| plan.phase == AutoPhase::Starting)
+                            {
+                                effects.auto_advance =
+                                    Some(format!("PikPak 播放器启动失败：{reason}"));
+                            }
+                        }
+                    }
+                    changed = true;
+                }
+                PlaybackEvent::Fallback { generation, reason }
+                    if generation == self.pikpak_generation =>
+                {
+                    eprintln!("[ani-qt] PikPak 事件：请求回退（{reason:?}）");
+                    self.resolving = false;
+                    self.resolve_status = QString::default();
+                    self.resolve_deadline = None;
+                    self.pikpak_generation = 0;
+                    self.pikpak_proxy.take();
+                    if let Some(context) = self.current.clone() {
+                        let source = context.meta.source.clone();
+                        self.current = None;
+                        self.has_video = false;
+                        self.buffering = false;
+                        self.status = QString::from("PikPak 不可用，正在回退 BT…");
+                        effects.fallback = Some((source, context, reason));
+                        changed = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        changed
+    }
+
+    /// 应用 mpv 回投的播放事件。
+    fn apply_embed_events(
+        &mut self,
+        events: Vec<(u64, StartEvent)>,
+        effects: &mut TickEffects,
+    ) -> bool {
+        let mut changed = false;
+        for (generation, event) in events {
+            if generation != self.embed_generation {
+                continue;
+            }
+            match event {
+                StartEvent::Ready { subtitle_note } => {
+                    self.playing = true;
+                    self.paused = false;
+                    self.buffering = false;
+                    self.status = QString::from(
+                        if self.playback_source.is_empty() {
+                            "播放中".to_owned()
+                        } else {
+                            format!("{} 播放中", self.playback_source)
+                        }
+                        .as_str(),
+                    );
+                    if let Some(note) = subtitle_note {
+                        self.error = QString::from(note.as_str());
+                    }
+                    if let Some(plan) = self.auto_plan.as_mut() {
+                        plan.phase = AutoPhase::Playing;
+                        plan.stage_deadline = None;
+                    }
+                    self.refresh_auto_props();
+                    changed = true;
+                }
+                StartEvent::Failed(reason) => {
+                    let auto_start_failed = self
+                        .auto_plan
+                        .as_ref()
+                        .is_some_and(|plan| plan.phase == AutoPhase::Starting);
+                    if let Some(session) = self.bt.take() {
+                        session.stop();
+                    }
+                    self.playing = false;
+                    self.paused = false;
+                    self.buffering = false;
+                    self.has_video = false;
+                    self.bt_active = false;
+                    self.bt_picker_json = QString::default();
+                    self.bt_picker_hint = 0.0;
+                    self.bt_picker_visible = false;
+                    self.current = None;
+                    self.pikpak_proxy.take();
+                    self.error = QString::from(reason.as_str());
+                    self.status = QString::from("播放失败");
+                    if auto_start_failed {
+                        effects.auto_advance = Some(format!("播放器启动失败：{reason}"));
+                    }
+                    changed = true;
+                }
+                StartEvent::Stopped { progress, end } => {
+                    let meta = self.current.as_ref().map(|context| context.meta.clone());
+                    let mut finished = false;
+                    let mut natural_end = false;
+                    if let Some(progress) = progress {
+                        finished = is_finished(progress.seconds, progress.duration);
+                        natural_end = end == EndReason::Eof && finished;
+                        if end == EndReason::Eof && !finished {
+                            eprintln!(
+                                "[ani-qt] 忽略提前 EOF：{} / {} 秒，不标记已看或连播",
+                                progress.seconds, progress.duration
+                            );
+                        }
+                        self.record_progress(progress.seconds, progress.duration, finished);
+                    } else if end == EndReason::Eof {
+                        eprintln!("[ani-qt] 忽略没有播放进度的 EOF");
+                    }
+                    if finished {
+                        if let Some(meta) = meta.clone() {
+                            effects.watched.push(meta);
+                        }
+                    }
+                    if natural_end {
+                        if let Some(meta) = meta {
+                            effects.ended.push(meta);
+                        }
+                    }
+                    if let Some(session) = self.bt.take() {
+                        session.stop();
+                    }
+                    self.playing = false;
+                    self.paused = false;
+                    self.buffering = false;
+                    self.has_video = false;
+                    self.bt_active = false;
+                    self.bt_picker_json = QString::default();
+                    self.bt_picker_hint = 0.0;
+                    self.bt_picker_visible = false;
+                    self.ended = natural_end;
+                    self.current = None;
+                    self.status = QString::from(if natural_end {
+                        "播放结束"
+                    } else if end == EndReason::Eof {
+                        "播放中断：片源提前结束"
+                    } else {
+                        "已停止"
+                    });
+                    changed = true;
+                }
+                StartEvent::Progress { progress } => {
+                    let completed = is_finished(progress.seconds, progress.duration);
+                    if self.record_progress(progress.seconds, progress.duration, completed) {
+                        changed = true;
+                    }
+                    if completed {
+                        if let Some(meta) =
+                            self.current.as_ref().map(|context| context.meta.clone())
+                        {
+                            effects.watched.push(meta);
+                        }
+                    }
+                }
+                StartEvent::Cancelled => {}
+            }
+        }
+
+        changed
+    }
+
+    /// 检查 PikPak 取链和自动选源的超时。
+    fn check_playback_deadlines(&mut self, effects: &mut TickEffects) -> bool {
+        let mut changed = false;
+        if self.resolving
+            && effects.fallback.is_none()
+            && self
+                .resolve_deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            eprintln!("[ani-qt] PikPak 看门狗：取链超时，回退 BT");
+            self.resolving = false;
+            self.resolve_status = QString::default();
+            self.resolve_deadline = None;
+            self.pikpak_generation = 0;
+            if let Some(context) = self.current.clone() {
+                let source = context.meta.source.clone();
+                self.current = None;
+                self.has_video = false;
+                self.buffering = false;
+                self.status = QString::from("PikPak 取链超时，正在回退 BT…");
+                effects.fallback = Some((
+                    source,
+                    context,
+                    Some("PikPak 取链超时，已回退 BT".to_owned()),
+                ));
+                changed = true;
+            }
+        }
+
+        let mut probe_expired = false;
+        let mut stage_expired = false;
+        if effects.fallback.is_none() {
+            if let Some(plan) = self.auto_plan.as_ref() {
+                match plan.phase {
+                    AutoPhase::Probing
+                        if plan
+                            .probe_deadline
+                            .is_some_and(|deadline| Instant::now() >= deadline) =>
+                    {
+                        probe_expired = true;
+                    }
+                    AutoPhase::Starting
+                        if !self.has_video
+                            && plan
+                                .stage_deadline
+                                .is_some_and(|deadline| Instant::now() >= deadline) =>
+                    {
+                        stage_expired = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if probe_expired {
+            if let Some(plan) = self.auto_plan.as_mut() {
+                plan.phase = AutoPhase::Starting;
+                plan.probe_deadline = None;
+            }
+            self.resolving = false;
+            self.resolve_status = QString::default();
+            self.status = QString::from("PikPak 缓存探测超时，按排序播放");
+            effects.auto_start = Some(0);
+            changed = true;
+        } else if stage_expired {
+            eprintln!("[ani-qt] 自动选源：当前资源启动超时，保留候选等待手动换源");
+            worker::service().cancel_playback();
+            if let Some(session) = self.bt.take() {
+                session.stop();
+            }
+            self.pikpak_generation = 0;
+            self.resolving = false;
+            self.resolve_status = QString::default();
+            self.resolve_deadline = None;
+            self.bt_active = false;
+            self.bt_progress = 0.0;
+            self.bt_status = QString::default();
+            self.bt_picker_json = QString::default();
+            self.bt_picker_hint = 0.0;
+            self.bt_picker_visible = false;
+            self.has_video = false;
+            self.buffering = false;
+            if let Some(plan) = self.auto_plan.as_mut() {
+                plan.phase = AutoPhase::Stopped;
+                plan.stage_deadline = None;
+            }
+            self.refresh_auto_props();
+            self.error = QString::from("当前资源没有数据，可以换下一个源");
+            self.status = QString::from("当前资源没有数据");
+            changed = true;
+        }
+
+        changed
+    }
+
+    /// 刷新缓存条：本地磁盘优先，其次 mpv，最后 PikPak 代理。
+    fn update_cache_ranges(&mut self) -> bool {
+        let mut changed = false;
+        // 缓存条优先反映本地磁盘：完整缓存 / 本地文件画满，BT 边下边播画
+        // 已经落盘的数据区间；PikPak 与尚未落盘的部分退回 mpv 时间缓冲。
+        if self.has_video
+            && self.bt_active
+            && !self.local_cache_complete
+            && self.local_cache_ranges_at.elapsed() >= Duration::from_secs(1)
+        {
+            self.local_cache_ranges_at = Instant::now();
+            let ranges = self
+                .current
+                .as_ref()
+                .map(|context| {
+                    cached_ranges(
+                        &BtConfig::from_env(),
+                        &context.meta.source,
+                        playback_episode(&context.meta),
+                    )
+                })
+                .unwrap_or_default();
+            self.local_cache_ranges_json = QString::from(
+                serde_json::to_string(&ranges)
+                    .unwrap_or_else(|_| "[]".to_owned())
+                    .as_str(),
+            );
+        }
+        let mpv_ranges = if self.has_video {
+            embed::cache_ranges_json()
+        } else {
+            String::new()
+        };
+        let local_ranges = if self.has_video && self.bt_active && !self.local_cache_complete {
+            self.local_cache_ranges_json.to_string()
+        } else {
+            String::new()
+        };
+        let cache_ranges = if self.has_video && self.local_cache_complete {
+            "[[0,1]]".to_owned()
+        } else if local_ranges != "[]" && !local_ranges.is_empty() {
+            local_ranges
+        } else if mpv_ranges != "[]" && !mpv_ranges.is_empty() {
+            mpv_ranges
+        } else if let Some(proxy) = self.pikpak_proxy.as_ref() {
+            proxy.cached_ranges_json()
+        } else {
+            "[]".to_owned()
+        };
+        if self.cache_ranges_json.to_string() != cache_ranges {
+            self.cache_ranges_json = QString::from(cache_ranges.as_str());
+            changed = true;
+        }
+
+        changed
+    }
+
+    /// 轮询 mpv 的实时状态，并记录自然播完的剧集。
+    fn poll_mpv(&mut self, effects: &mut TickEffects) -> bool {
+        let mut changed = false;
+        if self.has_video {
+            let position = embed::position().unwrap_or(0.0);
+            let duration = embed::duration().unwrap_or(0.0);
+            let paused = embed::is_paused();
+            let buffering = embed::buffering();
+            let volume = embed::volume();
+            let muted = embed::muted();
+            let speed = embed::speed();
+            let ended = embed::eof_reached()
+                && is_finished(
+                    position.max(0.0).floor() as u64,
+                    duration.max(0.0).floor() as u64,
+                );
+            if (self.position - position).abs() > 0.001 {
+                self.position = position;
+                changed = true;
+            }
+            if (self.duration - duration).abs() > 0.001 {
+                self.duration = duration;
+                changed = true;
+            }
+            if self.paused != paused {
+                self.paused = paused;
+                changed = true;
+            }
+            if self.buffering != buffering {
+                self.buffering = buffering;
+                changed = true;
+            }
+            if self.volume != volume {
+                self.volume = volume;
+                changed = true;
+            }
+            if self.muted != muted {
+                self.muted = muted;
+                changed = true;
+            }
+            if (self.speed - speed).abs() > 0.001 {
+                self.speed = speed;
+                changed = true;
+            }
+            if self.ended != ended {
+                self.ended = ended;
+                self.status = if ended {
+                    QString::from("播放结束")
+                } else if self.playback_source.is_empty() {
+                    QString::from("播放中")
+                } else {
+                    QString::from(format!("{} 播放中", self.playback_source).as_str())
+                };
+                if ended {
+                    self.paused = true;
+                    if let Some(meta) = self.current.as_ref().map(|context| context.meta.clone()) {
+                        effects.watched.push(meta.clone());
+                        effects.ended.push(meta);
+                    }
+                }
+                changed = true;
+            }
+        }
+        changed
     }
 }
 
@@ -925,6 +1855,19 @@ impl qobject::Player {
         }
     }
 
+    /// 结束当前会话：先落历史，再停 mpv、PikPak 与 BT。
+    fn reset_session(mut self: Pin<&mut Self>) {
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.flush_progress(false);
+            rust.current = None;
+            rust.cancel_pikpak();
+            rust.pikpak_proxy.take();
+        }
+        embed::stop();
+        self.as_mut().stop_bt();
+    }
+
     pub fn open_file(mut self: Pin<&mut Self>, path: QString, subtitle_path: QString) {
         self.as_mut()
             .open_local(path.to_string(), subtitle_path.to_string(), None);
@@ -992,34 +1935,22 @@ impl qobject::Player {
             context.meta.title = file_name.clone();
         }
         let title = context.meta.title.clone();
-        let subject_id = context.meta.subject_id;
-        let episode = context.meta.episode;
-        let source_episode = playback_episode(&context.meta);
-        let episode_type = context.meta.episode_type;
-        let episode_id = context.meta.episode_id;
-        let episode_label = context.meta.episode_label.clone();
         let history_key = context.key();
 
-        {
-            let mut rust = self.as_mut().rust_mut();
-            rust.flush_progress(false);
-            rust.current = None;
-            rust.cancel_pikpak();
-            rust.pikpak_proxy.take();
-            rust.clear_auto();
-            rust.playback_source.clear();
-        }
-        embed::stop();
-        self.as_mut().stop_bt();
+        self.as_mut().reset_session();
+        self.as_mut().rust_mut().clear_auto();
 
         let resume = self.as_mut().rust_mut().history.resume_for(&history_key);
-        let generation = {
-            let mut rust = self.as_mut().rust_mut();
-            rust.embed_generation = rust.embed_generation.wrapping_add(1);
-            rust.current = Some(context);
-            rust.local_cache_complete = true;
-            rust.embed_generation
-        };
+        let generation = self.as_mut().rust_mut().begin_session(
+            context,
+            SessionStart {
+                status: "正在打开…",
+                playback_source: "",
+                has_video: true,
+                local_cache_complete: true,
+                file_name,
+            },
+        );
         let events = Arc::clone(&self.events);
         let subtitles = if subtitle_path.trim().is_empty() {
             None
@@ -1039,26 +1970,6 @@ impl qobject::Player {
         );
         settings.anime4k = embed::Anime4kMode::from_index(self.anime4k);
 
-        {
-            let mut rust = self.as_mut().rust_mut();
-            rust.status = QString::from("正在打开…");
-            rust.title = QString::from(title.as_str());
-            rust.file_name = QString::from(file_name.as_str());
-            rust.context_subject_id = subject_id;
-            rust.context_episode = episode;
-            rust.context_source_episode = source_episode.unwrap_or(0) as i32;
-            rust.context_episode_type = episode_type;
-            rust.context_episode_id = episode_id;
-            rust.context_episode_label = QString::from(episode_label.as_str());
-            rust.playing = false;
-            rust.paused = false;
-            rust.position = 0.0;
-            rust.duration = 0.0;
-            rust.buffering = true;
-            rust.has_video = true;
-            rust.ended = false;
-            rust.error = QString::default();
-        }
         self.as_mut().notify();
 
         let result = embed::start(
@@ -1311,19 +2222,9 @@ impl qobject::Player {
                 )
             })
             .collect::<Vec<_>>();
-        let display_title = base.meta.title.clone();
-        let context_episode = base.meta.episode;
-        let context_source_episode = playback_episode(&base.meta).unwrap_or(0) as i32;
-        let context_episode_type = base.meta.episode_type;
-        let context_episode_id = base.meta.episode_id;
-        let context_episode_label = base.meta.episode_label.clone();
-
+        self.as_mut().reset_session();
         {
             let mut rust = self.as_mut().rust_mut();
-            rust.flush_progress(false);
-            rust.current = None;
-            rust.cancel_pikpak();
-            rust.pikpak_proxy.take();
             rust.clear_auto();
             rust.auto_plan = Some(AutoPlan {
                 base: base.clone(),
@@ -1342,8 +2243,6 @@ impl qobject::Player {
             });
             rust.refresh_auto_props();
         }
-        embed::stop();
-        self.as_mut().stop_bt();
 
         if !probing {
             self.as_mut()
@@ -1354,37 +2253,21 @@ impl qobject::Player {
         let generation = worker::service().begin_playback();
         {
             let mut rust = self.as_mut().rust_mut();
-            rust.embed_generation = rust.embed_generation.wrapping_add(1);
-            rust.current = Some(base);
+            rust.begin_session(
+                base,
+                SessionStart {
+                    status: "正在检查 PikPak 缓存…",
+                    playback_source: "PikPak",
+                    has_video: false,
+                    local_cache_complete: false,
+                    file_name: String::new(),
+                },
+            );
             rust.auto_probe_generation = generation;
             rust.pikpak_generation = 0;
             rust.resolving = true;
             rust.resolve_status = QString::from("正在检查 PikPak 缓存…");
             rust.resolve_deadline = None;
-            rust.playback_source = "PikPak".to_owned();
-            rust.local_cache_complete = false;
-            rust.title = QString::from(display_title.as_str());
-            rust.file_name = QString::default();
-            rust.context_subject_id = subject_id;
-            rust.context_episode = context_episode;
-            rust.context_source_episode = context_source_episode;
-            rust.context_episode_type = context_episode_type;
-            rust.context_episode_id = context_episode_id;
-            rust.context_episode_label = QString::from(context_episode_label.as_str());
-            rust.playing = false;
-            rust.paused = false;
-            rust.position = 0.0;
-            rust.duration = 0.0;
-            rust.buffering = true;
-            rust.has_video = false;
-            rust.ended = false;
-            rust.error = QString::default();
-            rust.bt_active = false;
-            rust.bt_progress = 0.0;
-            rust.bt_status = QString::default();
-            rust.bt_picker_json = QString::default();
-            rust.bt_picker_visible = false;
-            rust.status = QString::from("正在检查 PikPak 缓存…");
         }
 
         let command = PikPakCommand::ProbePlayback { generation, probes };
@@ -1677,28 +2560,22 @@ impl qobject::Player {
             return;
         }
 
-        {
-            let mut rust = self.as_mut().rust_mut();
-            rust.flush_progress(false);
-            rust.current = None;
-            rust.cancel_pikpak();
-            rust.pikpak_proxy.take();
-        }
-        embed::stop();
-        self.as_mut().stop_bt();
+        self.as_mut().reset_session();
 
-        let title = context.meta.title.clone();
-        let subject_id = context.meta.subject_id;
-        let episode = context.meta.episode;
         let source_episode = playback_episode(&context.meta);
-        let episode_type = context.meta.episode_type;
-        let episode_id = context.meta.episode_id;
-        let episode_label = context.meta.episode_label.clone();
         let generation = worker::service().begin_playback();
         {
             let mut rust = self.as_mut().rust_mut();
-            rust.embed_generation = rust.embed_generation.wrapping_add(1);
-            rust.current = Some(context);
+            rust.begin_session(
+                context,
+                SessionStart {
+                    status: "正在通过 PikPak 秒传取链…",
+                    playback_source: "PikPak",
+                    has_video: false,
+                    local_cache_complete: false,
+                    file_name: String::new(),
+                },
+            );
             rust.pikpak_generation = generation;
             rust.resolving = true;
             rust.resolve_status = QString::from("正在通过 PikPak 秒传取链…");
@@ -1716,28 +2593,6 @@ impl qobject::Player {
                     plan.stage_deadline = Some(Instant::now() + AUTO_PIKPAK_TIMEOUT);
                 }
             }
-            rust.playback_source = "PikPak".to_owned();
-            rust.local_cache_complete = false;
-            rust.title = QString::from(title.as_str());
-            rust.file_name = QString::default();
-            rust.context_subject_id = subject_id;
-            rust.context_episode = episode;
-            rust.context_source_episode = source_episode.unwrap_or(0) as i32;
-            rust.context_episode_type = episode_type;
-            rust.context_episode_id = episode_id;
-            rust.context_episode_label = QString::from(episode_label.as_str());
-            rust.playing = false;
-            rust.paused = false;
-            rust.position = 0.0;
-            rust.duration = 0.0;
-            rust.buffering = true;
-            rust.has_video = false;
-            rust.ended = false;
-            rust.error = QString::default();
-            rust.bt_active = false;
-            rust.bt_progress = 0.0;
-            rust.bt_status = QString::default();
-            rust.status = QString::from("正在通过 PikPak 秒传取链…");
         }
         self.as_mut().notify();
 
@@ -1790,33 +2645,10 @@ impl qobject::Player {
             return;
         }
 
-        {
-            let mut rust = self.as_mut().rust_mut();
-            rust.flush_progress(false);
-            rust.current = None;
-            rust.pikpak_generation = 0;
-            rust.pikpak_proxy.take();
-            rust.resolving = false;
-            rust.resolve_status = QString::default();
-        }
-        embed::stop();
-        self.as_mut().stop_bt();
-        let title = context.meta.title.clone();
-        let subject_id = context.meta.subject_id;
-        let episode = context.meta.episode;
-        let episode_type = context.meta.episode_type;
-        let episode_id = context.meta.episode_id;
-        let episode_label = context.meta.episode_label.clone();
+        self.as_mut().reset_session();
         let episode_hint = playback_episode(&context.meta);
         let local_cache_complete =
             local_cache(&BtConfig::from_env(), &source, episode_hint).is_complete();
-        {
-            let mut rust = self.as_mut().rust_mut();
-            rust.embed_generation = rust.embed_generation.wrapping_add(1);
-            rust.current = Some(context);
-            rust.local_cache_complete = local_cache_complete;
-            rust.context_source_episode = episode_hint.unwrap_or(0) as i32;
-        }
 
         let mut config = BtConfig::from_env();
         let preferred = PreferredLanguage::parse(&self.sub_lang.to_string()).tags();
@@ -1834,26 +2666,16 @@ impl qobject::Player {
         let mut auto_advance = None;
         {
             let mut rust = self.as_mut().rust_mut();
-            rust.title = QString::from(title.as_str());
-            rust.file_name = QString::default();
-            rust.context_subject_id = subject_id;
-            rust.context_episode = episode;
-            rust.context_episode_type = episode_type;
-            rust.context_episode_id = episode_id;
-            rust.context_episode_label = QString::from(episode_label.as_str());
-            rust.playing = false;
-            rust.paused = false;
-            rust.position = 0.0;
-            rust.duration = 0.0;
-            rust.buffering = true;
-            rust.has_video = false;
-            rust.ended = false;
-            rust.error = QString::default();
-            rust.playback_source = "BT".to_owned();
-            rust.bt_progress = 0.0;
-            rust.bt_picker_json = QString::default();
-            rust.bt_picker_hint = 0.0;
-            rust.bt_picker_visible = false;
+            rust.begin_session(
+                context,
+                SessionStart {
+                    status: "正在准备 BT…",
+                    playback_source: "BT",
+                    has_video: false,
+                    local_cache_complete,
+                    file_name: String::new(),
+                },
+            );
             rust.bt_note = note.unwrap_or_default();
             rust.bt_status = QString::from(
                 if rust.bt_note.is_empty() {
@@ -2435,6 +3257,7 @@ impl qobject::Player {
         let mut rust = self.as_mut().rust_mut();
         if rust.history.remove(&key.to_string()) {
             rust.continue_json = history_json(&rust.history);
+            rust.sync_downloads_history();
         }
         drop(rust);
         self.as_mut().notify();
@@ -2490,850 +3313,40 @@ impl qobject::Player {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             std::mem::take(&mut *queue)
         };
-        let start_events = Arc::clone(&self.events);
-
-        let mut changed = false;
-        let mut fallback: Option<(String, PlaybackContext, Option<String>)> = None;
-        let mut auto_advance: Option<String> = None;
-        let mut auto_start: Option<usize> = None;
-        let mut watched_events: Vec<PlaybackMeta> = Vec::new();
-        let mut ended_events: Vec<PlaybackMeta> = Vec::new();
-        let mut rust = self.as_mut().rust_mut();
-        for event in bt_events {
-            match event {
-                BtEvent::Resolving => {
-                    rust.bt_status = QString::from(
-                        if rust.bt_note.is_empty() {
-                            "正在获取种子信息…".to_owned()
-                        } else {
-                            format!("正在获取种子信息… · {}", rust.bt_note)
-                        }
-                        .as_str(),
-                    );
-                    changed = true;
-                }
-                BtEvent::Candidates {
-                    videos,
-                    episode_hint,
-                } => {
-                    let payload = videos
-                        .iter()
-                        .map(|video| {
-                            serde_json::json!({
-                                "index": video.index,
-                                "name": video
-                                    .path
-                                    .file_name()
-                                    .map(|name| name.to_string_lossy().into_owned())
-                                    .unwrap_or_else(|| {
-                                        video.path.to_string_lossy().into_owned()
-                                    }),
-                                "episode": video.episode,
-                                "bytes": video.len,
-                            })
-                        })
-                        .collect::<Vec<_>>();
-                    rust.bt_picker_json = QString::from(
-                        serde_json::to_string(&payload)
-                            .unwrap_or_else(|_| "[]".to_owned())
-                            .as_str(),
-                    );
-                    let auto = rust
-                        .auto_plan
-                        .as_ref()
-                        .is_some_and(|plan| plan.phase == AutoPhase::Starting);
-                    if auto {
-                        let chosen = episode_hint.and_then(|hint| {
-                            videos
-                                .iter()
-                                .filter(|video| video.episode == Some(hint))
-                                .max_by_key(|video| video.len)
-                                .map(|video| video.index)
-                        });
-                        if let Some(index) = chosen {
-                            if rust
-                                .bt
-                                .as_ref()
-                                .is_some_and(|session| session.choose_file(index).is_ok())
-                            {
-                                rust.bt_picker_json = QString::default();
-                                rust.bt_picker_hint = 0.0;
-                                rust.bt_picker_visible = false;
-                                rust.bt_status = QString::from("正在准备所选视频…");
-                                rust.error = QString::default();
-                                if let Some(plan) = rust.auto_plan.as_mut() {
-                                    plan.stage_deadline =
-                                        Some(Instant::now() + AUTO_BT_START_TIMEOUT);
-                                }
-                                changed = true;
-                                continue;
-                            }
-                        }
-                        auto_advance = Some(String::from("这个资源里没有找到当前集"));
-                        changed = true;
-                        continue;
-                    }
-                    rust.bt_picker_hint = episode_hint.map(f64::from).unwrap_or(0.0);
-                    rust.bt_picker_visible = true;
-                    rust.bt_status = QString::from(
-                        if rust.bt_note.is_empty() {
-                            "请选择要播放的集数".to_owned()
-                        } else {
-                            format!("请选择要播放的集数 · {}", rust.bt_note)
-                        }
-                        .as_str(),
-                    );
-                    rust.error = QString::default();
-                    changed = true;
-                }
-                BtEvent::Streaming {
-                    url,
-                    title,
-                    file_name,
-                    video_bytes,
-                    subtitle_count,
-                } => {
-                    let display_title = rust
-                        .current
-                        .as_ref()
-                        .map(|context| context.meta.title.clone())
-                        .filter(|title| !title.trim().is_empty())
-                        .unwrap_or_else(|| title.clone());
-                    rust.file_name = QString::from(file_name.as_str());
-                    let late = rust
-                        .bt_subtitle_slot
-                        .clone()
-                        .map(|slot| crate::player::subtitles::LateSubtitles { slot });
-                    let audio_tags =
-                        PreferredLanguage::parse(&rust.audio_lang.to_string()).audio_tags();
-                    let sub_tags = PreferredLanguage::parse(&rust.sub_lang.to_string()).tags();
-                    let sub_mpv = sub_tags.mpv_value().unwrap_or_default();
-                    let mut settings = embed::SessionSettings::new(
-                        rust.volume,
-                        rust.muted,
-                        rust.speed,
-                        subtitle_style(&rust),
-                        audio_tags.mpv_value().unwrap_or_default(),
-                        sub_mpv,
-                        rust.bt_tags.clone(),
-                    );
-                    settings.anime4k = embed::Anime4kMode::from_index(rust.anime4k);
-                    let resume = rust
-                        .current
-                        .as_ref()
-                        .map(|context| context.key())
-                        .and_then(|key| rust.history.resume_for(&key));
-                    let notify = {
-                        let events = Arc::clone(&start_events);
-                        let generation = rust.embed_generation;
-                        move |event| push_event(&events, generation, event)
-                    };
-                    eprintln!(
-                        "[ani-qt] BT 已就绪：{}（{} 字节，{} 条字幕）",
-                        display_title, video_bytes, subtitle_count
-                    );
-                    match embed::start(
-                        &url,
-                        &display_title,
-                        Arc::new(Cancel::default()),
-                        PlaybackExtras {
-                            late,
-                            resume,
-                            ..PlaybackExtras::default()
-                        },
-                        settings,
-                        notify,
-                    ) {
-                        Ok(_) => {
-                            rust.title = QString::from(display_title.as_str());
-                            rust.has_video = true;
-                            rust.buffering = true;
-                            rust.ended = false;
-                            rust.playback_source = "BT".to_owned();
-                            rust.status = QString::from("BT 播放中");
-                            rust.bt_picker_json = QString::default();
-                            rust.bt_picker_hint = 0.0;
-                            rust.bt_picker_visible = false;
-                            rust.bt_note = if subtitle_count > 0 {
-                                format!("{subtitle_count} 条字幕待挂载")
-                            } else {
-                                String::new()
-                            };
-                            rust.bt_status = QString::from(
-                                bt_status_text(rust.bt_progress, rust.bt_speed, &rust.bt_note)
-                                    .as_str(),
-                            );
-                        }
-                        Err(reason) => {
-                            if let Some(session) = rust.bt.take() {
-                                session.stop();
-                            }
-                            rust.bt_active = false;
-                            rust.has_video = false;
-                            rust.buffering = false;
-                            rust.status = QString::from("BT 播放失败");
-                            rust.error = QString::from(reason.as_str());
-                            rust.current = None;
-                            if rust
-                                .auto_plan
-                                .as_ref()
-                                .is_some_and(|plan| plan.phase == AutoPhase::Starting)
-                            {
-                                auto_advance = Some(format!("播放器启动失败：{reason}"));
-                            }
-                        }
-                    }
-                    changed = true;
-                }
-                BtEvent::Downloading { file_name, .. } => {
-                    rust.file_name = QString::from(file_name.as_str());
-                    changed = true;
-                }
-                BtEvent::Subtitles { paths, note } => {
-                    let count = paths.len();
-                    if count > 0 {
-                        if let Some(slot) = &rust.bt_subtitle_slot {
-                            if let Ok(mut guard) = slot.lock() {
-                                *guard = Some(SubtitleAssets::from_paths(paths));
-                            }
-                        }
-                    }
-                    rust.bt_note = match note {
-                        Some(note) => note,
-                        None if count > 0 => format!("已挂载 {count} 条外挂字幕"),
-                        None => String::new(),
-                    };
-                    rust.bt_status = QString::from(
-                        bt_status_text(rust.bt_progress, rust.bt_speed, &rust.bt_note).as_str(),
-                    );
-                    changed = true;
-                }
-                BtEvent::Progress {
-                    bytes,
-                    total_bytes,
-                    bytes_per_second,
-                    finished,
-                } => {
-                    rust.bt_progress = if total_bytes > 0 {
-                        (bytes as f64 / total_bytes as f64).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                    if finished {
-                        rust.local_cache_complete = true;
-                    }
-                    rust.bt_speed = bytes_per_second;
-                    rust.bt_status = QString::from(
-                        bt_status_text(rust.bt_progress, rust.bt_speed, &rust.bt_note).as_str(),
-                    );
-                    changed = true;
-                }
-                BtEvent::Failed(reason) => {
-                    if let Some(session) = rust.bt.take() {
-                        session.stop();
-                    }
-                    rust.bt_active = false;
-                    rust.bt_picker_json = QString::default();
-                    rust.bt_picker_hint = 0.0;
-                    rust.bt_picker_visible = false;
-                    rust.status = QString::from("BT 播放失败");
-                    rust.error = QString::from(reason.as_str());
-                    if !rust.has_video {
-                        rust.buffering = false;
-                        rust.current = None;
-                        if rust
-                            .auto_plan
-                            .as_ref()
-                            .is_some_and(|plan| plan.phase == AutoPhase::Starting)
-                        {
-                            auto_advance = Some(reason.clone());
-                        }
-                    }
-                    changed = true;
-                }
-                BtEvent::Stopped => {
-                    if rust.bt_active {
-                        rust.bt_active = false;
-                        rust.bt_picker_json = QString::default();
-                        rust.bt_picker_hint = 0.0;
-                        rust.bt_picker_visible = false;
-                        if !rust.has_video {
-                            rust.buffering = false;
-                            rust.current = None;
-                        }
-                        changed = true;
-                    }
-                }
-            }
-        }
-        for event in pikpak_events {
-            match event {
-                PlaybackEvent::Probe {
-                    generation,
-                    logged_in,
-                    cached,
-                    error,
-                } if generation == rust.auto_probe_generation => {
-                    rust.auto_probe_generation = 0;
-                    let chosen = {
-                        let Some(plan) = rust.auto_plan.as_mut() else {
-                            continue;
-                        };
-                        if plan.phase != AutoPhase::Probing {
-                            continue;
-                        }
-                        plan.probe_deadline = None;
-                        let chosen = plan
-                            .probe_indices
-                            .iter()
-                            .zip(cached.iter())
-                            .find(|(_, cached)| **cached)
-                            .map(|(index, _)| *index)
-                            .unwrap_or(0);
-                        plan.phase = AutoPhase::Starting;
-                        chosen
-                    };
-                    rust.resolving = false;
-                    rust.resolve_status = QString::default();
-                    rust.status = QString::from(if !logged_in {
-                        "未登录 PikPak，使用 BT"
-                    } else if cached.iter().any(|cached| *cached) {
-                        "PikPak 已有缓存，准备秒开"
-                    } else if error.is_some() {
-                        "PikPak 缓存探测失败，按普通候选播放"
-                    } else {
-                        "没有命中 PikPak 缓存，按普通候选播放"
-                    });
-                    auto_start = Some(chosen);
-                    changed = true;
-                }
-                PlaybackEvent::Stage { generation, text }
-                    if generation == rust.pikpak_generation =>
-                {
-                    let text = rust
-                        .auto_plan
-                        .as_ref()
-                        .and_then(|plan| plan.candidates.get(plan.index))
-                        .map(|candidate| format!("{} · {text}", candidate.label))
-                        .unwrap_or(text);
-                    rust.resolving = true;
-                    rust.resolve_status = QString::from(text.as_str());
-                    let auto = rust.auto_plan.is_some();
-                    rust.resolve_deadline = Some(
-                        Instant::now()
-                            + if auto {
-                                AUTO_PIKPAK_TIMEOUT
-                            } else {
-                                PIKPAK_RESOLVE_TIMEOUT
-                            },
-                    );
-                    if auto {
-                        if let Some(plan) = rust.auto_plan.as_mut() {
-                            plan.stage_deadline = Some(Instant::now() + AUTO_PIKPAK_TIMEOUT);
-                        }
-                    }
-                    rust.status = QString::from(text.as_str());
-                    changed = true;
-                }
-                PlaybackEvent::Ready {
-                    generation,
-                    urls,
-                    label,
-                    file_name,
-                    size,
-                } if generation == rust.pikpak_generation => {
-                    rust.resolving = false;
-                    rust.resolve_status = QString::default();
-                    rust.resolve_deadline = None;
-                    rust.pikpak_generation = 0;
-                    let display_title = rust
-                        .current
-                        .as_ref()
-                        .map(|context| context.meta.title.clone())
-                        .filter(|title| !title.trim().is_empty())
-                        .unwrap_or_else(|| file_name.clone());
-                    rust.file_name = QString::from(file_name.as_str());
-                    let resume = rust
-                        .current
-                        .as_ref()
-                        .map(|context| context.key())
-                        .and_then(|key| rust.history.resume_for(&key));
-                    let prime = resume.as_ref().is_none_or(|progress| progress.seconds < 2);
-                    let audio_tags =
-                        PreferredLanguage::parse(&rust.audio_lang.to_string()).audio_tags();
-                    let sub_tags = PreferredLanguage::parse(&rust.sub_lang.to_string()).tags();
-                    let mut settings = embed::SessionSettings::new(
-                        rust.volume,
-                        rust.muted,
-                        rust.speed,
-                        subtitle_style(&rust),
-                        audio_tags.mpv_value().unwrap_or_default(),
-                        sub_tags.mpv_value().unwrap_or_default(),
-                        sub_tags.names,
-                    );
-                    settings.anime4k = embed::Anime4kMode::from_index(rust.anime4k);
-                    let notify = {
-                        let events = Arc::clone(&start_events);
-                        let generation = rust.embed_generation;
-                        move |event| push_event(&events, generation, event)
-                    };
-                    rust.pikpak_proxy.take();
-                    rust.cache_ranges_json = QString::from("[]");
-                    let direct_url = urls.first().cloned().unwrap_or_default();
-                    // 播放中所有 CDN 节点都失败时，代理会回调这里刷新直链；
-                    // 只换地址，不重启 mpv，也不丢已下载的分块。
-                    let relink = rust
-                        .current
-                        .as_ref()
-                        .filter(|context| is_magnet(&context.meta.source))
-                        .map(|context| {
-                            let magnet = context.meta.source.clone();
-                            let episode = playback_episode(&context.meta);
-                            let relink: Arc<dyn Fn() -> Option<Vec<String>> + Send + Sync> =
-                                Arc::new(move || {
-                                    worker::service()
-                                        .relink(&magnet, episode, Duration::from_secs(20))
-                                        .map_err(|error| {
-                                            eprintln!("[ani-qt] PikPak 刷新直链失败：{error}");
-                                            error
-                                        })
-                                        .ok()
-                                });
-                            relink
-                        });
-                    let stream_disabled = std::env::var("ANI_PIKPAK_STREAM")
-                        .map(|value| {
-                            matches!(
-                                value.trim().to_ascii_lowercase().as_str(),
-                                "off" | "0" | "direct"
-                            )
-                        })
-                        .unwrap_or(false);
-                    let play_url = if stream_disabled {
-                        eprintln!("[ani-qt] ANI_PIKPAK_STREAM 已关闭本地多连接串流，使用直链");
-                        settings.cache_pause_wait = Some(0.5);
-                        direct_url
-                    } else {
-                        match RangeProxy::start_with_relink(&urls, size, &file_name, prime, relink)
-                        {
-                            Ok(proxy) => {
-                                let local = proxy.url().to_owned();
-                                eprintln!(
-                                    "[ani-qt] PikPak 本地多连接串流已就绪：{} 字节，{} 个候选节点",
-                                    size,
-                                    urls.len()
-                                );
-                                rust.pikpak_proxy = Some(proxy);
-                                settings.cache_pause_wait = Some(0.5);
-                                settings.demuxer_max_bytes = Some(PIKPAK_DEMUXER_MAX_BYTES);
-                                settings.demuxer_max_back_bytes =
-                                    Some(PIKPAK_DEMUXER_MAX_BACK_BYTES);
-                                local
-                            }
-                            Err(error) => {
-                                eprintln!(
-                                    "[ani-qt] PikPak 本地多连接代理启动失败，改用直链：{error}"
-                                );
-                                settings.cache_pause_wait = Some(0.5);
-                                direct_url
-                            }
-                        }
-                    };
-                    eprintln!("[ani-qt] PikPak 已就绪：{}（{}）", display_title, label);
-                    match embed::start(
-                        &play_url,
-                        &display_title,
-                        Arc::new(Cancel::default()),
-                        PlaybackExtras {
-                            resume,
-                            ..PlaybackExtras::default()
-                        },
-                        settings,
-                        notify,
-                    ) {
-                        Ok(_) => {
-                            rust.title = QString::from(display_title.as_str());
-                            rust.has_video = true;
-                            rust.buffering = true;
-                            rust.ended = false;
-                            rust.playback_source = "PikPak".to_owned();
-                            rust.local_cache_complete = false;
-                            rust.status = QString::from("PikPak 播放中");
-                            rust.error = QString::default();
-                        }
-                        Err(reason) => {
-                            rust.pikpak_proxy.take();
-                            rust.has_video = false;
-                            rust.buffering = false;
-                            rust.status = QString::from("PikPak 播放失败");
-                            rust.error = QString::from(reason.as_str());
-                            rust.current = None;
-                            if rust
-                                .auto_plan
-                                .as_ref()
-                                .is_some_and(|plan| plan.phase == AutoPhase::Starting)
-                            {
-                                auto_advance = Some(format!("PikPak 播放器启动失败：{reason}"));
-                            }
-                        }
-                    }
-                    changed = true;
-                }
-                PlaybackEvent::Fallback { generation, reason }
-                    if generation == rust.pikpak_generation =>
-                {
-                    eprintln!("[ani-qt] PikPak 事件：请求回退（{reason:?}）");
-                    rust.resolving = false;
-                    rust.resolve_status = QString::default();
-                    rust.resolve_deadline = None;
-                    rust.pikpak_generation = 0;
-                    rust.pikpak_proxy.take();
-                    if let Some(context) = rust.current.clone() {
-                        let source = context.meta.source.clone();
-                        rust.current = None;
-                        rust.has_video = false;
-                        rust.buffering = false;
-                        rust.status = QString::from("PikPak 不可用，正在回退 BT…");
-                        fallback = Some((source, context, reason));
-                        changed = true;
-                    }
-                }
-                _ => {}
-            }
-        }
-        for (generation, event) in events {
-            if generation != rust.embed_generation {
-                continue;
-            }
-            match event {
-                StartEvent::Ready { subtitle_note } => {
-                    rust.playing = true;
-                    rust.paused = false;
-                    rust.buffering = false;
-                    rust.status = QString::from(
-                        if rust.playback_source.is_empty() {
-                            "播放中".to_owned()
-                        } else {
-                            format!("{} 播放中", rust.playback_source)
-                        }
-                        .as_str(),
-                    );
-                    if let Some(note) = subtitle_note {
-                        rust.error = QString::from(note.as_str());
-                    }
-                    if let Some(plan) = rust.auto_plan.as_mut() {
-                        plan.phase = AutoPhase::Playing;
-                        plan.stage_deadline = None;
-                    }
-                    rust.refresh_auto_props();
-                    changed = true;
-                }
-                StartEvent::Failed(reason) => {
-                    let auto_start_failed = rust
-                        .auto_plan
-                        .as_ref()
-                        .is_some_and(|plan| plan.phase == AutoPhase::Starting);
-                    if let Some(session) = rust.bt.take() {
-                        session.stop();
-                    }
-                    rust.playing = false;
-                    rust.paused = false;
-                    rust.buffering = false;
-                    rust.has_video = false;
-                    rust.bt_active = false;
-                    rust.bt_picker_json = QString::default();
-                    rust.bt_picker_hint = 0.0;
-                    rust.bt_picker_visible = false;
-                    rust.current = None;
-                    rust.pikpak_proxy.take();
-                    rust.error = QString::from(reason.as_str());
-                    rust.status = QString::from("播放失败");
-                    if auto_start_failed {
-                        auto_advance = Some(format!("播放器启动失败：{reason}"));
-                    }
-                    changed = true;
-                }
-                StartEvent::Stopped { progress, end } => {
-                    let meta = rust.current.as_ref().map(|context| context.meta.clone());
-                    let mut finished = false;
-                    let mut natural_end = false;
-                    if let Some(progress) = progress {
-                        finished = is_finished(progress.seconds, progress.duration);
-                        natural_end = end == EndReason::Eof && finished;
-                        if end == EndReason::Eof && !finished {
-                            eprintln!(
-                                "[ani-qt] 忽略提前 EOF：{} / {} 秒，不标记已看或连播",
-                                progress.seconds, progress.duration
-                            );
-                        }
-                        rust.record_progress(progress.seconds, progress.duration, finished);
-                    } else if end == EndReason::Eof {
-                        eprintln!("[ani-qt] 忽略没有播放进度的 EOF");
-                    }
-                    if finished {
-                        if let Some(meta) = meta.clone() {
-                            watched_events.push(meta);
-                        }
-                    }
-                    if natural_end {
-                        if let Some(meta) = meta {
-                            ended_events.push(meta);
-                        }
-                    }
-                    if let Some(session) = rust.bt.take() {
-                        session.stop();
-                    }
-                    rust.playing = false;
-                    rust.paused = false;
-                    rust.buffering = false;
-                    rust.has_video = false;
-                    rust.bt_active = false;
-                    rust.bt_picker_json = QString::default();
-                    rust.bt_picker_hint = 0.0;
-                    rust.bt_picker_visible = false;
-                    rust.ended = natural_end;
-                    rust.current = None;
-                    rust.status = QString::from(if natural_end {
-                        "播放结束"
-                    } else if end == EndReason::Eof {
-                        "播放中断：片源提前结束"
-                    } else {
-                        "已停止"
-                    });
-                    changed = true;
-                }
-                StartEvent::Progress { progress } => {
-                    let completed = is_finished(progress.seconds, progress.duration);
-                    if rust.record_progress(progress.seconds, progress.duration, completed) {
-                        changed = true;
-                    }
-                    if completed {
-                        if let Some(meta) =
-                            rust.current.as_ref().map(|context| context.meta.clone())
-                        {
-                            watched_events.push(meta);
-                        }
-                    }
-                }
-                StartEvent::Cancelled => {}
-            }
-        }
-
-        if rust.resolving
-            && fallback.is_none()
-            && rust
-                .resolve_deadline
-                .is_some_and(|deadline| Instant::now() >= deadline)
-        {
-            eprintln!("[ani-qt] PikPak 看门狗：取链超时，回退 BT");
-            rust.resolving = false;
-            rust.resolve_status = QString::default();
-            rust.resolve_deadline = None;
-            rust.pikpak_generation = 0;
-            if let Some(context) = rust.current.clone() {
-                let source = context.meta.source.clone();
-                rust.current = None;
-                rust.has_video = false;
-                rust.buffering = false;
-                rust.status = QString::from("PikPak 取链超时，正在回退 BT…");
-                fallback = Some((
-                    source,
-                    context,
-                    Some("PikPak 取链超时，已回退 BT".to_owned()),
-                ));
-                changed = true;
-            }
-        }
-
-        let mut probe_expired = false;
-        let mut stage_expired = false;
-        if fallback.is_none() {
-            if let Some(plan) = rust.auto_plan.as_ref() {
-                match plan.phase {
-                    AutoPhase::Probing
-                        if plan
-                            .probe_deadline
-                            .is_some_and(|deadline| Instant::now() >= deadline) =>
-                    {
-                        probe_expired = true;
-                    }
-                    AutoPhase::Starting
-                        if !rust.has_video
-                            && plan
-                                .stage_deadline
-                                .is_some_and(|deadline| Instant::now() >= deadline) =>
-                    {
-                        stage_expired = true;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if probe_expired {
-            if let Some(plan) = rust.auto_plan.as_mut() {
-                plan.phase = AutoPhase::Starting;
-                plan.probe_deadline = None;
-            }
-            rust.resolving = false;
-            rust.resolve_status = QString::default();
-            rust.status = QString::from("PikPak 缓存探测超时，按排序播放");
-            auto_start = Some(0);
-            changed = true;
-        } else if stage_expired {
-            eprintln!("[ani-qt] 自动选源：当前资源启动超时，保留候选等待手动换源");
-            worker::service().cancel_playback();
-            if let Some(session) = rust.bt.take() {
-                session.stop();
-            }
-            rust.pikpak_generation = 0;
-            rust.resolving = false;
-            rust.resolve_status = QString::default();
-            rust.resolve_deadline = None;
-            rust.bt_active = false;
-            rust.bt_progress = 0.0;
-            rust.bt_status = QString::default();
-            rust.bt_picker_json = QString::default();
-            rust.bt_picker_hint = 0.0;
-            rust.bt_picker_visible = false;
-            rust.has_video = false;
-            rust.buffering = false;
-            if let Some(plan) = rust.auto_plan.as_mut() {
-                plan.phase = AutoPhase::Stopped;
-                plan.stage_deadline = None;
-            }
-            rust.refresh_auto_props();
-            rust.error = QString::from("当前资源没有数据，可以换下一个源");
-            rust.status = QString::from("当前资源没有数据");
-            changed = true;
-        }
-
-        // 缓存条优先反映本地磁盘：完整缓存 / 本地文件画满，BT 边下边播画
-        // 已经落盘的数据区间；PikPak 与尚未落盘的部分退回 mpv 时间缓冲。
-        if rust.has_video
-            && rust.bt_active
-            && !rust.local_cache_complete
-            && rust.local_cache_ranges_at.elapsed() >= Duration::from_secs(1)
-        {
-            rust.local_cache_ranges_at = Instant::now();
-            let ranges = rust
-                .current
-                .as_ref()
-                .map(|context| {
-                    cached_ranges(
-                        &BtConfig::from_env(),
-                        &context.meta.source,
-                        playback_episode(&context.meta),
-                    )
-                })
-                .unwrap_or_default();
-            rust.local_cache_ranges_json = QString::from(
-                serde_json::to_string(&ranges)
-                    .unwrap_or_else(|_| "[]".to_owned())
-                    .as_str(),
-            );
-        }
-        let mpv_ranges = if rust.has_video {
-            embed::cache_ranges_json()
-        } else {
-            String::new()
-        };
-        let local_ranges = if rust.has_video && rust.bt_active && !rust.local_cache_complete {
-            rust.local_cache_ranges_json.to_string()
-        } else {
-            String::new()
-        };
-        let cache_ranges = if rust.has_video && rust.local_cache_complete {
-            "[[0,1]]".to_owned()
-        } else if local_ranges != "[]" && !local_ranges.is_empty() {
-            local_ranges
-        } else if mpv_ranges != "[]" && !mpv_ranges.is_empty() {
-            mpv_ranges
-        } else if let Some(proxy) = rust.pikpak_proxy.as_ref() {
-            proxy.cached_ranges_json()
-        } else {
-            "[]".to_owned()
-        };
-        if rust.cache_ranges_json.to_string() != cache_ranges {
-            rust.cache_ranges_json = QString::from(cache_ranges.as_str());
-            changed = true;
-        }
-
-        if rust.has_video {
-            let position = embed::position().unwrap_or(0.0);
-            let duration = embed::duration().unwrap_or(0.0);
-            let paused = embed::is_paused();
-            let buffering = embed::buffering();
-            let volume = embed::volume();
-            let muted = embed::muted();
-            let speed = embed::speed();
-            let ended = embed::eof_reached()
-                && is_finished(
-                    position.max(0.0).floor() as u64,
-                    duration.max(0.0).floor() as u64,
-                );
-            if (rust.position - position).abs() > 0.001 {
-                rust.position = position;
-                changed = true;
-            }
-            if (rust.duration - duration).abs() > 0.001 {
-                rust.duration = duration;
-                changed = true;
-            }
-            if rust.paused != paused {
-                rust.paused = paused;
-                changed = true;
-            }
-            if rust.buffering != buffering {
-                rust.buffering = buffering;
-                changed = true;
-            }
-            if rust.volume != volume {
-                rust.volume = volume;
-                changed = true;
-            }
-            if rust.muted != muted {
-                rust.muted = muted;
-                changed = true;
-            }
-            if (rust.speed - speed).abs() > 0.001 {
-                rust.speed = speed;
-                changed = true;
-            }
-            if rust.ended != ended {
-                rust.ended = ended;
-                rust.status = if ended {
-                    QString::from("播放结束")
-                } else if rust.playback_source.is_empty() {
-                    QString::from("播放中")
-                } else {
-                    QString::from(format!("{} 播放中", rust.playback_source).as_str())
-                };
-                if ended {
-                    rust.paused = true;
-                    if let Some(meta) = rust.current.as_ref().map(|context| context.meta.clone()) {
-                        watched_events.push(meta.clone());
-                        ended_events.push(meta);
-                    }
-                }
-                changed = true;
-            }
-        }
-        drop(rust);
-        for meta in watched_events {
+        let mut effects = TickEffects::default();
+        let mut changed = self
+            .as_mut()
+            .rust_mut()
+            .apply_bt_events(bt_events, &mut effects);
+        changed |= self
+            .as_mut()
+            .rust_mut()
+            .apply_pikpak_events(pikpak_events, &mut effects);
+        changed |= self
+            .as_mut()
+            .rust_mut()
+            .apply_embed_events(events, &mut effects);
+        changed |= self
+            .as_mut()
+            .rust_mut()
+            .check_playback_deadlines(&mut effects);
+        changed |= self.as_mut().rust_mut().update_cache_ranges();
+        changed |= self.as_mut().rust_mut().poll_mpv(&mut effects);
+        for meta in effects.watched {
             self.as_mut().notify_watched(&meta);
         }
-        for meta in ended_events {
+        for meta in effects.ended {
             self.as_mut().notify_ended(&meta);
         }
-        let had_fallback = fallback.is_some();
-        if let Some((source, context, note)) = fallback {
+        let had_fallback = effects.fallback.is_some();
+        if let Some((source, context, note)) = effects.fallback {
             self.as_mut()
                 .open_bt_with_context_note(source, context, note);
         }
         if !had_fallback {
-            if let Some(reason) = auto_advance {
+            if let Some(reason) = effects.auto_advance {
                 self.as_mut().advance_auto(reason);
-            } else if let Some(index) = auto_start {
+            } else if let Some(index) = effects.auto_start {
                 self.as_mut().start_auto_candidate(index, None);
             }
         }
