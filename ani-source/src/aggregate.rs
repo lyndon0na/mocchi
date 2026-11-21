@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::anibt::AniBt;
+use crate::animegarden::AnimeGarden;
 use crate::rank::rank_for_episodes;
 use crate::rss::Release;
 use crate::site::RssSite;
@@ -22,6 +23,7 @@ impl Sources {
         Self {
             providers: vec![
                 ("AniBT", Box::new(AniBt::from_env())),
+                ("AnimeGarden", Box::new(AnimeGarden::from_env())),
                 ("动漫花园", Box::new(RssSite::dmhy())),
                 ("Mikan", Box::new(RssSite::mikan())),
                 ("Nyaa", Box::new(RssSite::nyaa())),

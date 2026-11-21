@@ -5,6 +5,7 @@
 
 mod aggregate;
 mod anibt;
+mod animegarden;
 mod bencode;
 mod error;
 mod feed;
@@ -17,6 +18,7 @@ mod title;
 
 pub use aggregate::Sources;
 pub use anibt::{AniBt, AniBtConfig, Provider, SearchOutcome};
+pub use animegarden::{AnimeGarden, AnimeGardenConfig};
 pub use error::SourceError;
 pub use rank::{episode_covers, rank};
 pub use rss::{parse_feed, Release};

@@ -447,7 +447,7 @@ pub(crate) fn infohash_from_magnet(link: &str) -> Option<String> {
 }
 
 /// 把动漫花园的 base32 BTIH 换成 40 位十六进制，保留 dn / tracker。
-fn normalize_magnet(link: &str) -> String {
+pub(crate) fn normalize_magnet(link: &str) -> String {
     let link = link.trim();
     let Some(query) = link.strip_prefix("magnet:?") else {
         return link.to_owned();

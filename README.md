@@ -17,8 +17,8 @@
 </p>
 
 ani-qt 是一个面向 Linux / Wayland 的桌面番剧客户端。它用 Bangumi 管理追番进度，
-从 AniBT、动漫花园、Mikan、Nyaa 聚合资源，优先走 PikPak 秒传，失败自动回退
-BT，并在同一窗口内用 libmpv 播放。
+从 AniBT、AnimeGarden、动漫花园、Mikan、Nyaa 聚合资源，优先走 PikPak 秒传，
+失败自动回退 BT，并在同一窗口内用 libmpv 播放。
 
 > 当前为 `0.1.0` 预发布版本，源码构建可用；AppImage 与发行版安装包尚未提供。
 
@@ -52,8 +52,8 @@ BT，并在同一窗口内用 libmpv 播放。
 
 ### 资源与下载
 
-- AniBT、动漫花园、Mikan、Nyaa 多站聚合，候选标注来源
-- AniBT 通过公开 API 按 Bangumi ID 查询，标题搜索只作兜底
+- AniBT、AnimeGarden、动漫花园、Mikan、Nyaa 多站聚合，候选标注来源
+- AniBT 与 AnimeGarden 通过公开 API / RSS 按 Bangumi ID 查询，标题搜索只作兜底
 - 按番剧 ID / 完整别名匹配候选，先剔除字幕组和元数据方括号；「日常」不会命中
   「女仆小姐的贪吃日常」，`Naruto` 也不会命中字幕组名或 `Naruto Shippuden`
 - 多别名逐个查询并合并结果；整轮搜索约 20 秒预算，超时显示已拿到的候选

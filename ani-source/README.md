@@ -5,10 +5,11 @@ ani-qt 的资源搜索：Bangumi 番剧 → AniBT 公开 API 与多个公开 RSS
 ```text
 Bangumi subject id + 集数 + 备用标题
   → 并行查询
-      AniBT      /api/anime/groups?bgmId=…（按 ID 查字幕组与资源）
-      动漫花园   /topics/rss/rss.xml?keyword=…
-      Mikan      /RSS/Search?searchstr=…
-      Nyaa       /?page=rss&q=…&c=1_0
+      AniBT       /api/anime/groups?bgmId=…（按 ID 查字幕组与资源）
+      AnimeGarden /feed.xml?subject=…（按 ID 聚合动漫花园 / 萌番组）
+      动漫花园    /topics/rss/rss.xml?keyword=…
+      Mikan       /RSS/Search?searchstr=…
+      Nyaa        /?page=rss&q=…&c=1_0
   → AniBT 按 ID 查不到时，用 /rss/magnets.xml?q=… 按标题兜底
   → 每站先找单集，空则找包含目标集的合集
   → 合并、按信息哈希去重、统一排序
@@ -18,9 +19,13 @@ Bangumi subject id + 集数 + 备用标题
 
 - 只读公开 API / RSS，不需要账号、API Key 或 token。
 - 只返回候选，不下载、不解析视频；播放由 `ani-bt` 或 PikPak 负责。
-- AniBT 有 Bangumi ID 映射；其余三站只能按标题搜索，集数从标题解析。
+- AniBT 与 AnimeGarden 有 Bangumi ID 映射；动漫花园、Mikan、Nyaa 只能按标题
+  搜索，集数从标题解析。
 - AniBT 以 `/api/anime/groups?bgmId=…` 为主入口，内部 `animeId` 由服务端映射，
   客户端不需要先做一层 ID 转换；一次请求拿回各字幕组最近资源后在本地按集筛选。
+- AnimeGarden 的 `feed.xml?subject=…` 已由服务端按 subject 归好并补全 tracker，
+  一次取回最近 300 条后在本地按集筛选，不需要再做标题匹配与季数过滤；候选
+  按原始站点标注为动漫花园或萌番组。
 - 标题按调用方给出的顺序逐个尝试并合并结果，不只取第一个有结果的别名；
   Nyaa 会把拉丁字母标题排到前面。
 - 候选先剔除开头的字幕组 / 元数据方括号，按别名分隔符拆段，再去掉季数与集数
@@ -57,6 +62,7 @@ note 里说明哪些站点超时。直接调用单个 provider 时仍使用 prov
 公开站地址可以用环境变量覆盖，测试或镜像时使用：
 
 - `ANI_SOURCE_ANIBT_BASE`（默认 `https://anibt.net`）
+- `ANI_SOURCE_ANIMEGARDEN_BASE`（默认 `https://api.animes.garden`）
 - `ANI_SOURCE_DMHY_BASE`（默认 `https://share.dmhy.org`）
 - `ANI_SOURCE_MIKAN_BASE`（默认 `https://mikanani.me`）
 - `ANI_SOURCE_NYAA_BASE`（默认 `https://nyaa.si`）
