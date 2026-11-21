@@ -1,6 +1,6 @@
 [package]
 name = "ani-source"
-description = "ani-qt 的番剧资源搜索：AniBT RSS → 候选种子"
+description = "ani-qt 的番剧资源搜索：AniBT 公开 API / RSS → 候选种子"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
@@ -10,6 +10,7 @@ percent-encoding = "2"
 regex = "1"
 roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 ureq = "3"
 
 [dev-dependencies]
