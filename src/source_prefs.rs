@@ -1,0 +1,176 @@
+//! 资源搜索源开关，独立于播放器偏好持久化。
+
+use std::path::PathBuf;
+
+use ani_source::SourceProviders;
+use serde::{Deserialize, Serialize};
+
+use crate::store;
+
+const STORE_VERSION: u32 = 1;
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourcePrefs {
+    /// 旧文件没有这些字段时按主源开启处理。
+    #[serde(default = "default_true")]
+    pub anibt: bool,
+    #[serde(default = "default_true")]
+    pub animegarden: bool,
+    #[serde(default = "default_true")]
+    pub mikan_by_id: bool,
+    pub dmhy: bool,
+    pub mikan: bool,
+    pub nyaa: bool,
+}
+
+impl Default for SourcePrefs {
+    fn default() -> Self {
+        Self {
+            anibt: true,
+            animegarden: true,
+            mikan_by_id: true,
+            dmhy: false,
+            mikan: false,
+            nyaa: false,
+        }
+    }
+}
+
+impl SourcePrefs {
+    pub fn providers(&self) -> SourceProviders {
+        SourceProviders {
+            anibt: self.anibt,
+            animegarden: self.animegarden,
+            mikan_by_id: self.mikan_by_id,
+            dmhy: self.dmhy,
+            mikan: self.mikan,
+            nyaa: self.nyaa,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct StoreFile {
+    version: u32,
+    #[serde(default)]
+    prefs: SourcePrefs,
+}
+
+pub struct SourcePrefsStore {
+    path: PathBuf,
+    prefs: SourcePrefs,
+}
+
+impl SourcePrefsStore {
+    pub fn new() -> Self {
+        Self::at(store::state_path(
+            "ANI_SOURCE_PREFS_FILE",
+            "source-prefs.json",
+        ))
+    }
+
+    pub fn at(path: PathBuf) -> Self {
+        let prefs = store::read_json::<StoreFile>(&path)
+            .filter(|file| file.version == STORE_VERSION)
+            .map(|file| file.prefs)
+            .unwrap_or_default();
+        Self { path, prefs }
+    }
+
+    pub fn prefs(&self) -> &SourcePrefs {
+        &self.prefs
+    }
+
+    pub fn save(&mut self, prefs: SourcePrefs) -> Result<(), String> {
+        self.prefs = prefs;
+        store::write_json_atomic(
+            &self.path,
+            &StoreFile {
+                version: STORE_VERSION,
+                prefs: self.prefs.clone(),
+            },
+        )
+    }
+}
+
+impl Default for SourcePrefsStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn defaults_to_off_and_roundtrips() {
+        let dir = std::env::temp_dir().join(format!("ani-source-prefs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("source-prefs.json");
+        let mut store = SourcePrefsStore::at(path.clone());
+        assert_eq!(store.prefs(), &SourcePrefs::default());
+        assert!(!store.prefs().providers().dmhy);
+        assert!(store.prefs().providers().anibt);
+
+        store
+            .save(SourcePrefs {
+                anibt: false,
+                animegarden: true,
+                mikan_by_id: true,
+                dmhy: true,
+                mikan: false,
+                nyaa: true,
+            })
+            .expect("save");
+        let reloaded = SourcePrefsStore::at(path);
+        assert_eq!(
+            reloaded.prefs(),
+            &SourcePrefs {
+                anibt: false,
+                animegarden: true,
+                mikan_by_id: true,
+                dmhy: true,
+                mikan: false,
+                nyaa: true
+            }
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ignores_corrupt_file() {
+        let dir = std::env::temp_dir().join(format!("ani-source-prefs-bad-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("source-prefs.json");
+        fs::write(&path, b"not json").expect("write");
+        assert_eq!(SourcePrefsStore::at(path).prefs(), &SourcePrefs::default());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_file_enables_id_providers_by_default() {
+        let dir = std::env::temp_dir().join(format!("ani-source-prefs-old-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("source-prefs.json");
+        fs::write(
+            &path,
+            br#"{"version":1,"prefs":{"dmhy":true,"mikan":false,"nyaa":false}}"#,
+        )
+        .expect("write");
+        let prefs = SourcePrefsStore::at(path).prefs().clone();
+        assert!(prefs.anibt);
+        assert!(prefs.animegarden);
+        assert!(prefs.mikan_by_id);
+        assert!(prefs.dmhy);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

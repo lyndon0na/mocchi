@@ -21,22 +21,103 @@ pub struct Sources {
 
 impl Sources {
     pub fn from_env() -> Self {
+        Self::with_providers(SourceProviders::all())
+    }
+
+    /// 只保留 `enabled` 里列出的 provider，供设置页的源开关使用。
+    pub fn with_providers(enabled: SourceProviders) -> Self {
+        let mut providers = Vec::new();
+        for name in enabled.site_names() {
+            let provider: Box<dyn Provider> = match name {
+                "AniBT" => Box::new(AniBt::from_env()),
+                "AnimeGarden" => Box::new(AnimeGarden::from_env()),
+                "MikanById" => Box::new(MikanById::from_env()),
+                "动漫花园" => Box::new(RssSite::dmhy()),
+                "Mikan" => Box::new(RssSite::mikan()),
+                "Nyaa" => Box::new(RssSite::nyaa()),
+                _ => unreachable!(),
+            };
+            providers.push((name, provider));
+        }
         Self {
-            providers: vec![
-                ("AniBT", Box::new(AniBt::from_env())),
-                ("AnimeGarden", Box::new(AnimeGarden::from_env())),
-                ("MikanById", Box::new(MikanById::from_env())),
-                ("动漫花园", Box::new(RssSite::dmhy())),
-                ("Mikan", Box::new(RssSite::mikan())),
-                ("Nyaa", Box::new(RssSite::nyaa())),
-            ],
+            providers,
             budget: SEARCH_BUDGET,
+        }
+    }
+}
+
+impl SourceProviders {
+    /// 按开关返回要启用的站点名，主源（按 ID）始终启用。
+    pub fn site_names(self) -> Vec<&'static str> {
+        let mut names = Vec::new();
+        if self.anibt {
+            names.push("AniBT");
+        }
+        if self.animegarden {
+            names.push("AnimeGarden");
+        }
+        if self.mikan_by_id {
+            names.push("MikanById");
+        }
+        if self.dmhy {
+            names.push("动漫花园");
+        }
+        if self.mikan {
+            names.push("Mikan");
+        }
+        if self.nyaa {
+            names.push("Nyaa");
+        }
+        names
+    }
+}
+
+/// 六个搜源站的独立开关。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SourceProviders {
+    pub anibt: bool,
+    pub animegarden: bool,
+    pub mikan_by_id: bool,
+    pub dmhy: bool,
+    pub mikan: bool,
+    pub nyaa: bool,
+}
+
+impl Default for SourceProviders {
+    fn default() -> Self {
+        Self {
+            anibt: true,
+            animegarden: true,
+            mikan_by_id: true,
+            dmhy: false,
+            mikan: false,
+            nyaa: false,
+        }
+    }
+}
+
+impl SourceProviders {
+    /// 全部启用；命令行示例与需要完整覆盖时使用。
+    pub fn all() -> Self {
+        Self {
+            anibt: true,
+            animegarden: true,
+            mikan_by_id: true,
+            dmhy: true,
+            mikan: true,
+            nyaa: true,
         }
     }
 }
 
 impl Provider for Sources {
     fn search(&self, query: &SourceQuery) -> Result<SearchOutcome, SourceError> {
+        if self.providers.is_empty() {
+            return Ok(SearchOutcome {
+                releases: Vec::new(),
+                note: Some("没有启用任何资源站，请在设置中开启".to_owned()),
+            });
+        }
         let deadline = Instant::now() + self.budget;
         let results = std::thread::scope(|scope| {
             let mut handles = Vec::new();
@@ -306,6 +387,37 @@ mod tests {
             alternate_episode: None,
             titles: vec![],
         }
+    }
+
+    #[test]
+    fn source_switches_default_to_id_providers_only() {
+        assert_eq!(
+            SourceProviders::default().site_names(),
+            vec!["AniBT", "AnimeGarden", "MikanById"]
+        );
+        assert_eq!(
+            SourceProviders::all().site_names(),
+            vec![
+                "AniBT",
+                "AnimeGarden",
+                "MikanById",
+                "动漫花园",
+                "Mikan",
+                "Nyaa"
+            ]
+        );
+        assert_eq!(
+            SourceProviders {
+                anibt: true,
+                animegarden: true,
+                mikan_by_id: false,
+                dmhy: false,
+                mikan: true,
+                nyaa: false
+            }
+            .site_names(),
+            vec!["AniBT", "AnimeGarden", "Mikan"]
+        );
     }
 
     #[test]

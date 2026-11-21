@@ -305,6 +305,7 @@ ApplicationWindow {
                         bangumi: bangumi
                         pikpak: pikpak
                         backend: backend
+                        source: source
                         theme: theme
                         active: root.route === 4
                         onBangumiLoginRequested: loginDialog.open()

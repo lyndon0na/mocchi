@@ -18,7 +18,7 @@ mod rss;
 mod site;
 mod title;
 
-pub use aggregate::Sources;
+pub use aggregate::{SourceProviders, Sources};
 pub use anibt::{AniBt, AniBtConfig, Provider, SearchOutcome};
 pub use animegarden::{AnimeGarden, AnimeGardenConfig};
 pub use error::SourceError;

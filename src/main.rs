@@ -15,6 +15,7 @@ mod session;
 mod settings;
 mod source_bridge;
 mod source_plan;
+mod source_prefs;
 mod store;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};

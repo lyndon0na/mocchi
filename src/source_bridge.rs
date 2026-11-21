@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ani_source::{Provider, Release, SourceQuery, Sources};
+use ani_source::{Provider, Release, SourceProviders, SourceQuery, Sources};
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::QString;
 use serde::Serialize;
@@ -37,6 +37,12 @@ pub mod qobject {
         #[qproperty(i32, subject_id, cxx_name = "subjectId", READ, NOTIFY = changed)]
         #[qproperty(i32, episode, READ, NOTIFY = changed)]
         #[qproperty(i32, source_episode, cxx_name = "sourceEpisode", READ, NOTIFY = changed)]
+        #[qproperty(bool, anibt_enabled, cxx_name = "anibtEnabled", READ, NOTIFY = changed)]
+        #[qproperty(bool, animegarden_enabled, cxx_name = "animegardenEnabled", READ, NOTIFY = changed)]
+        #[qproperty(bool, mikan_by_id_enabled, cxx_name = "mikanByIdEnabled", READ, NOTIFY = changed)]
+        #[qproperty(bool, dmhy_enabled, cxx_name = "dmhyEnabled", READ, NOTIFY = changed)]
+        #[qproperty(bool, mikan_enabled, cxx_name = "mikanEnabled", READ, NOTIFY = changed)]
+        #[qproperty(bool, nyaa_enabled, cxx_name = "nyaaEnabled", READ, NOTIFY = changed)]
         type Source = super::SourceRust;
 
         #[qsignal]
@@ -53,6 +59,30 @@ pub mod qobject {
 
         #[qinvokable]
         fn clear(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "setDmhyEnabled"]
+        fn set_dmhy_enabled(self: Pin<&mut Self>, enabled: bool);
+
+        #[qinvokable]
+        #[cxx_name = "setAnibtEnabled"]
+        fn set_anibt_enabled(self: Pin<&mut Self>, enabled: bool);
+
+        #[qinvokable]
+        #[cxx_name = "setAnimegardenEnabled"]
+        fn set_animegarden_enabled(self: Pin<&mut Self>, enabled: bool);
+
+        #[qinvokable]
+        #[cxx_name = "setMikanByIdEnabled"]
+        fn set_mikan_by_id_enabled(self: Pin<&mut Self>, enabled: bool);
+
+        #[qinvokable]
+        #[cxx_name = "setMikanEnabled"]
+        fn set_mikan_enabled(self: Pin<&mut Self>, enabled: bool);
+
+        #[qinvokable]
+        #[cxx_name = "setNyaaEnabled"]
+        fn set_nyaa_enabled(self: Pin<&mut Self>, enabled: bool);
 
         #[qinvokable]
         fn tick(self: Pin<&mut Self>);
@@ -74,6 +104,14 @@ pub struct SourceRust {
     events: Arc<Mutex<Vec<Event>>>,
     sender: Sender<Command>,
     generation: u64,
+    prefs: crate::source_prefs::SourcePrefsStore,
+    enabled: SourceProviders,
+    anibt_enabled: bool,
+    animegarden_enabled: bool,
+    mikan_by_id_enabled: bool,
+    dmhy_enabled: bool,
+    mikan_enabled: bool,
+    nyaa_enabled: bool,
 }
 
 enum Command {
@@ -83,6 +121,7 @@ enum Command {
         source_episode: i32,
         titles: Vec<String>,
         generation: u64,
+        enabled: SourceProviders,
     },
     Shutdown,
 }
@@ -96,10 +135,21 @@ enum Event {
     },
 }
 
+enum SourceSwitch {
+    AniBT,
+    AnimeGarden,
+    MikanById,
+    Dmhy,
+    Mikan,
+    Nyaa,
+}
+
 impl Default for SourceRust {
     fn default() -> Self {
         let events = Arc::new(Mutex::new(Vec::new()));
         let sender = spawn(Arc::clone(&events));
+        let prefs = crate::source_prefs::SourcePrefsStore::new();
+        let enabled = prefs.prefs().providers();
         Self {
             releases_json: QString::from("[]"),
             error: QString::default(),
@@ -112,6 +162,14 @@ impl Default for SourceRust {
             events,
             sender,
             generation: 0,
+            enabled,
+            anibt_enabled: enabled.anibt,
+            animegarden_enabled: enabled.animegarden,
+            mikan_by_id_enabled: enabled.mikan_by_id,
+            dmhy_enabled: enabled.dmhy,
+            mikan_enabled: enabled.mikan,
+            nyaa_enabled: enabled.nyaa,
+            prefs,
         }
     }
 }
@@ -152,6 +210,7 @@ impl qobject::Source {
                 source_episode,
                 titles,
                 generation: rust.generation,
+                enabled: rust.enabled,
             };
             if rust.sender.send(command).is_err() {
                 rust.busy = false;
@@ -173,6 +232,73 @@ impl qobject::Source {
             rust.status = QString::from("选择集数后搜索资源");
         }
         self.as_mut().notify();
+    }
+
+    fn set_source_enabled(mut self: Pin<&mut Self>, which: SourceSwitch, enabled: bool) {
+        {
+            let mut rust = self.as_mut().rust_mut();
+            let current = match which {
+                SourceSwitch::AniBT => rust.enabled.anibt,
+                SourceSwitch::AnimeGarden => rust.enabled.animegarden,
+                SourceSwitch::MikanById => rust.enabled.mikan_by_id,
+                SourceSwitch::Dmhy => rust.enabled.dmhy,
+                SourceSwitch::Mikan => rust.enabled.mikan,
+                SourceSwitch::Nyaa => rust.enabled.nyaa,
+            };
+            if current == enabled {
+                return;
+            }
+            match which {
+                SourceSwitch::AniBT => rust.enabled.anibt = enabled,
+                SourceSwitch::AnimeGarden => rust.enabled.animegarden = enabled,
+                SourceSwitch::MikanById => rust.enabled.mikan_by_id = enabled,
+                SourceSwitch::Dmhy => rust.enabled.dmhy = enabled,
+                SourceSwitch::Mikan => rust.enabled.mikan = enabled,
+                SourceSwitch::Nyaa => rust.enabled.nyaa = enabled,
+            }
+            rust.anibt_enabled = rust.enabled.anibt;
+            rust.animegarden_enabled = rust.enabled.animegarden;
+            rust.mikan_by_id_enabled = rust.enabled.mikan_by_id;
+            rust.dmhy_enabled = rust.enabled.dmhy;
+            rust.mikan_enabled = rust.enabled.mikan;
+            rust.nyaa_enabled = rust.enabled.nyaa;
+            let prefs = crate::source_prefs::SourcePrefs {
+                anibt: rust.enabled.anibt,
+                animegarden: rust.enabled.animegarden,
+                mikan_by_id: rust.enabled.mikan_by_id,
+                dmhy: rust.enabled.dmhy,
+                mikan: rust.enabled.mikan,
+                nyaa: rust.enabled.nyaa,
+            };
+            if let Err(error) = rust.prefs.save(prefs) {
+                eprintln!("[ani-qt] 写入搜源设置失败：{error}");
+            }
+        }
+        self.as_mut().notify();
+    }
+
+    pub fn set_anibt_enabled(self: Pin<&mut Self>, enabled: bool) {
+        self.set_source_enabled(SourceSwitch::AniBT, enabled);
+    }
+
+    pub fn set_animegarden_enabled(self: Pin<&mut Self>, enabled: bool) {
+        self.set_source_enabled(SourceSwitch::AnimeGarden, enabled);
+    }
+
+    pub fn set_mikan_by_id_enabled(self: Pin<&mut Self>, enabled: bool) {
+        self.set_source_enabled(SourceSwitch::MikanById, enabled);
+    }
+
+    pub fn set_dmhy_enabled(self: Pin<&mut Self>, enabled: bool) {
+        self.set_source_enabled(SourceSwitch::Dmhy, enabled);
+    }
+
+    pub fn set_mikan_enabled(self: Pin<&mut Self>, enabled: bool) {
+        self.set_source_enabled(SourceSwitch::Mikan, enabled);
+    }
+
+    pub fn set_nyaa_enabled(self: Pin<&mut Self>, enabled: bool) {
+        self.set_source_enabled(SourceSwitch::Nyaa, enabled);
     }
 
     pub fn tick(mut self: Pin<&mut Self>) {
@@ -237,9 +363,10 @@ fn spawn(events: Arc<Mutex<Vec<Event>>>) -> Sender<Command> {
     thread::Builder::new()
         .name("ani-qt-source".to_owned())
         .spawn(move || {
-            let provider = Sources::from_env();
-            let mut cache: HashMap<(i32, i32, i32), (Instant, (Vec<Release>, Option<String>))> =
-                HashMap::new();
+            let mut cache: HashMap<
+                (i32, i32, i32, SourceProviders),
+                (Instant, (Vec<Release>, Option<String>)),
+            > = HashMap::new();
 
             while let Ok(command) = receiver.recv() {
                 match command {
@@ -249,8 +376,9 @@ fn spawn(events: Arc<Mutex<Vec<Event>>>) -> Sender<Command> {
                         source_episode,
                         titles,
                         generation,
+                        enabled,
                     } => {
-                        let key = (subject_id, episode, source_episode);
+                        let key = (subject_id, episode, source_episode, enabled);
                         let cached = cache.get(&key).and_then(|(at, value)| {
                             (at.elapsed() < CACHE_TTL).then(|| value.clone())
                         });
@@ -267,7 +395,8 @@ fn spawn(events: Arc<Mutex<Vec<Event>>>) -> Sender<Command> {
                                         .then_some(source_episode as u32),
                                     titles: normalize_titles(titles),
                                 };
-                                let outcome = provider.search(&query).map(|outcome| {
+                                let selected = Sources::with_providers(enabled);
+                                let outcome = selected.search(&query).map(|outcome| {
                                     let mut releases = outcome.releases;
                                     releases.truncate(RESULT_LIMIT);
                                     (releases, outcome.note)

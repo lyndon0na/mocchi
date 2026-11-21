@@ -54,6 +54,8 @@ ani-qt 是一个面向 Linux / Wayland 的桌面番剧客户端。它用 Bangumi
 
 - AniBT、AnimeGarden、Mikan、动漫花园、Nyaa 多站聚合，候选标注来源
 - AniBT、AnimeGarden、Mikan 通过公开 API / RSS 按 Bangumi ID 查询，标题搜索只作兜底
+- 设置页可独立开关全部六个搜源站；三个按 ID 查询的主源默认开启，三个按标题
+  搜索的备用源默认关闭
 - 按番剧 ID / 完整别名匹配候选，先剔除字幕组和元数据方括号；「日常」不会命中
   「女仆小姐的贪吃日常」，`Naruto` 也不会命中字幕组名或 `Naruto Shippuden`
 - 多别名逐个查询并合并结果；整轮搜索约 20 秒预算，超时显示已拿到的候选

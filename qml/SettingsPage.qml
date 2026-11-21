@@ -10,6 +10,7 @@ Item {
     property var bangumi
     property var pikpak
     property var backend
+    property var source
     property var theme
     property bool active: false
     property bool pikpakWasLoggedIn: false
@@ -52,7 +53,7 @@ Item {
             }
 
             Label {
-                text: "账号、BT、播放器与本地数据"
+                text: "账号、BT、播放器、资源搜索与本地数据"
                 color: theme.textMuted
                 font.pixelSize: theme.fontMeta
             }
@@ -592,6 +593,87 @@ Item {
                             text: "播完后自动播放下一集"
                             checked: page.backend ? page.backend.autoPlayNext : false
                             onToggled: if (page.backend) page.backend.setAutoPlayNext(checked)
+                        }
+                    }
+                }
+
+                // —— 资源搜索 ——
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: sourceSettings.implicitHeight + theme.gapLg * 2
+                    radius: theme.radiusSurface
+                    color: theme.surfaceRaised
+                    border.color: theme.hairline
+
+                    ColumnLayout {
+                        id: sourceSettings
+                        anchors.fill: parent
+                        anchors.margins: theme.gapLg
+                        spacing: theme.gapMd
+
+                        Label {
+                            text: "资源搜索"
+                            color: theme.textPrimary
+                            font.pixelSize: theme.fontSection
+                            font.bold: true
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: "按 Bangumi ID 查询的主源默认开启；按标题搜索的备用站资源通常已被主源覆盖，"
+                                + "默认关闭。可按需独立开关每个站点。"
+                            color: theme.textSecondary
+                            font.pixelSize: theme.fontBody
+                            wrapMode: Text.Wrap
+                            lineHeight: 1.4
+                        }
+
+                        KSwitch {
+                            Layout.fillWidth: true
+                            theme: page.theme
+                            text: "AniBT（按 ID）"
+                            checked: page.source ? page.source.anibtEnabled : true
+                            onToggled: if (page.source) page.source.setAnibtEnabled(checked)
+                        }
+
+                        KSwitch {
+                            Layout.fillWidth: true
+                            theme: page.theme
+                            text: "AnimeGarden（按 ID）"
+                            checked: page.source ? page.source.animegardenEnabled : true
+                            onToggled: if (page.source) page.source.setAnimegardenEnabled(checked)
+                        }
+
+                        KSwitch {
+                            Layout.fillWidth: true
+                            theme: page.theme
+                            text: "Mikan（按 ID）"
+                            checked: page.source ? page.source.mikanByIdEnabled : true
+                            onToggled: if (page.source) page.source.setMikanByIdEnabled(checked)
+                        }
+
+                        KSwitch {
+                            Layout.fillWidth: true
+                            theme: page.theme
+                            text: "动漫花园（按标题）"
+                            checked: page.source ? page.source.dmhyEnabled : false
+                            onToggled: if (page.source) page.source.setDmhyEnabled(checked)
+                        }
+
+                        KSwitch {
+                            Layout.fillWidth: true
+                            theme: page.theme
+                            text: "Mikan（按标题）"
+                            checked: page.source ? page.source.mikanEnabled : false
+                            onToggled: if (page.source) page.source.setMikanEnabled(checked)
+                        }
+
+                        KSwitch {
+                            Layout.fillWidth: true
+                            theme: page.theme
+                            text: "Nyaa"
+                            checked: page.source ? page.source.nyaaEnabled : false
+                            onToggled: if (page.source) page.source.setNyaaEnabled(checked)
                         }
                     }
                 }
