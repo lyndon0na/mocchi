@@ -50,6 +50,7 @@ pub enum PlaybackRoute {
 impl PlaybackRoute {
     /// 根据资源地址和用户是否偏好 PikPak 选择路线；非磁力永远不走 PikPak。
     pub fn choose(source: &str, prefer_pikpak: bool) -> Self {
+        let source = source.trim();
         if SourceKind::from_source(source) == SourceKind::Local {
             Self::Local
         } else if prefer_pikpak && is_magnet(source) {
@@ -73,7 +74,7 @@ impl PlaybackRoute {
         match self {
             Self::Local => SourceKind::Local,
             Self::PikPak => SourceKind::PikPak,
-            Self::Bt => SourceKind::from_source(source),
+            Self::Bt => SourceKind::from_source(source.trim()),
         }
     }
 }
@@ -259,6 +260,14 @@ mod tests {
             PlaybackRoute::choose("magnet:?dn=no-hash", true),
             PlaybackRoute::Bt
         );
+        assert_eq!(
+            PlaybackRoute::choose("  magnet:?xt=urn:btih:abc", true),
+            PlaybackRoute::PikPak
+        );
+        assert_eq!(
+            PlaybackRoute::choose("  magnet:?xt=urn:btih:abc", false),
+            PlaybackRoute::Bt
+        );
     }
 
     #[test]
@@ -286,6 +295,10 @@ mod tests {
             SourceKind::PikPak
         );
         assert_eq!(PlaybackRoute::Bt.source_kind(magnet), SourceKind::Magnet);
+        assert_eq!(
+            PlaybackRoute::Bt.source_kind("  magnet:?xt=urn:btih:abc"),
+            SourceKind::Magnet
+        );
         assert_eq!(
             PlaybackRoute::Bt.source_kind("https://example.com/a.torrent"),
             SourceKind::Torrent
