@@ -54,10 +54,11 @@ QML 或根 crate。`ani-bt` / `ani-pikpak` / `ani-source` 内部不启动 mpv，
 | `src/pikpak_bridge.rs` | `PikPak` QObject：账号、验证码、保存的凭据 |
 | `src/downloads.rs` | `Downloads` QObject + 进程内任务管理器：后台 BT 下载与缓存库 |
 | `src/history.rs` | 观看历史：进度、续播来源与本地持久化 |
-| `src/media.rs` | 播放目标共享类型：Bangumi / 资源集号、来源分类、历史与下载共用的剧集元数据 |
+| `src/media.rs` | 播放目标共享类型：Bangumi / 资源集号、来源分类、运行时播放路线、历史与下载共用的剧集元数据 |
 | `src/store.rs` | 状态目录约定与 JSON 原子写入（临时文件 + `0600` + rename） |
 | `src/bangumi/worker.rs` | 单线程 Bangumi worker：网络、缓存、快照、写回与重试 |
 | `src/bangumi/on_deck.rs` | 首页「待看 / 等更新 / 继续」的纯计算 |
+| `src/bangumi/page.rs` | 分页合并：按 id 去重、推进 offset、计算 `hasMore` |
 | `src/bangumi/airtime.rs` | BangumiExtLinker 映射 + AniList 放送时刻 |
 | `src/pikpak/worker.rs` | 单线程 PikPak 服务：账号会话、播放取链、刷新直链 |
 | `src/pikpak/stream.rs` | PikPak 本地多连接 Range 代理 |

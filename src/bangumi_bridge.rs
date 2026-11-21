@@ -12,6 +12,7 @@ use serde::Serialize;
 use crate::bangumi::auth::SessionView;
 use crate::bangumi::model::{CollectionCard, EpisodeItem, SubjectCard, SubjectView};
 use crate::bangumi::on_deck::{BacklogItem, OnDeckItem};
+use crate::bangumi::page::merge_page;
 use crate::bangumi::snapshot::{
     remove_local_watch, upsert_local_watch, upsert_pending_watch, watch_progress_delta,
     CollectionSnapshot, EpisodeStatesSnapshot, LocalEpisodeWatch, PendingEpisodeWatch,
@@ -495,6 +496,61 @@ impl BangumiRust {
     fn finish_one(&mut self) {
         self.busy_count = self.busy_count.saturating_sub(1);
         self.busy = self.busy_count > 0;
+    }
+
+    fn merge_search_page(&mut self, items: Vec<SubjectCard>, offset: i32, total: i32) {
+        let cursor = merge_page(
+            &mut self.search_items,
+            items,
+            offset,
+            total,
+            |left, right| left.id == right.id,
+        );
+        self.search_json = json_qstring(&self.search_items);
+        self.search_total = cursor.total;
+        self.search_offset = cursor.offset;
+        self.search_has_more = cursor.has_more;
+    }
+
+    fn merge_collection_page(&mut self, items: Vec<CollectionCard>, offset: i32, total: i32) {
+        let items = items
+            .into_iter()
+            .map(|mut item| {
+                let delta = self.pending_progress_delta(item.subject.id);
+                if delta != 0 {
+                    item.ep_status = (item.ep_status + delta).max(0);
+                }
+                item
+            })
+            .collect::<Vec<_>>();
+        let cursor = merge_page(
+            &mut self.collection_items,
+            items,
+            offset,
+            total,
+            |left, right| left.subject.id == right.subject.id,
+        );
+        self.collections_json = json_qstring(&self.collection_items);
+        self.collections_total = cursor.total;
+        self.collections_offset = cursor.offset;
+        self.collections_has_more = cursor.has_more;
+        if offset == 0 {
+            self.persist_collections();
+        }
+    }
+
+    fn merge_episode_page(&mut self, items: Vec<EpisodeItem>, offset: i32, total: i32) {
+        let cursor = merge_page(
+            &mut self.episode_items,
+            items,
+            offset,
+            total,
+            |left, right| left.id == right.id,
+        );
+        self.episodes_json = json_qstring(&self.episode_items);
+        self.episodes_total = cursor.total;
+        self.episodes_offset = cursor.offset;
+        self.episodes_has_more = cursor.has_more;
     }
 
     fn start_session_check(&mut self) {
@@ -2162,22 +2218,7 @@ impl qobject::Bangumi {
                     if generation == rust.search_generation {
                         rust.search_busy = false;
                         if let Some(items) = data {
-                            if offset == 0 {
-                                rust.search_items.clear();
-                            }
-                            for item in items {
-                                if !rust
-                                    .search_items
-                                    .iter()
-                                    .any(|existing| existing.id == item.id)
-                                {
-                                    rust.search_items.push(item);
-                                }
-                            }
-                            rust.search_json = json_qstring(&rust.search_items);
-                            rust.search_total = total;
-                            rust.search_offset = offset + rust.search_items.len() as i32;
-                            rust.search_has_more = rust.search_offset < rust.search_total;
+                            rust.merge_search_page(items, offset, total);
                         }
                         if let Some(error) = error {
                             rust.error = QString::from(error.as_str());
@@ -2225,30 +2266,10 @@ impl qobject::Bangumi {
                 } => {
                     if generation == rust.collections_generation {
                         if let Some(items) = data {
-                            if offset == 0 || collection_type != rust.collection_type {
+                            if collection_type != rust.collection_type {
                                 rust.collection_items.clear();
                             }
-                            for mut item in items {
-                                let delta = rust.pending_progress_delta(item.subject.id);
-                                if delta != 0 {
-                                    item.ep_status = (item.ep_status + delta).max(0);
-                                }
-                                if !rust
-                                    .collection_items
-                                    .iter()
-                                    .any(|existing| existing.subject.id == item.subject.id)
-                                {
-                                    rust.collection_items.push(item);
-                                }
-                            }
-                            rust.collections_json = json_qstring(&rust.collection_items);
-                            rust.collections_total = total;
-                            rust.collections_offset = offset + rust.collection_items.len() as i32;
-                            rust.collections_has_more =
-                                rust.collections_offset < rust.collections_total;
-                            if offset == 0 {
-                                rust.persist_collections();
-                            }
+                            rust.merge_collection_page(items, offset, total);
                         }
                         if let Some(error) = error {
                             rust.error = QString::from(error.as_str());
@@ -2313,23 +2334,8 @@ impl qobject::Bangumi {
                 } => {
                     if generation == rust.episodes_generation && id == rust.subject_id {
                         if let Some(items) = data {
-                            if offset == 0 {
-                                rust.episode_items.clear();
-                            }
-                            for item in items {
-                                if !rust
-                                    .episode_items
-                                    .iter()
-                                    .any(|existing| existing.id == item.id)
-                                {
-                                    rust.episode_items.push(item);
-                                }
-                            }
-                            rust.episodes_json = json_qstring(&rust.episode_items);
+                            rust.merge_episode_page(items, offset, total);
                             rust.episodes_subject_id = id;
-                            rust.episodes_total = total;
-                            rust.episodes_offset = offset + rust.episode_items.len() as i32;
-                            rust.episodes_has_more = rust.episodes_offset < rust.episodes_total;
                             rust.status = if cached {
                                 if final_event {
                                     QString::from("显示缓存")

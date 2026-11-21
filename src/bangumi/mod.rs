@@ -5,5 +5,6 @@ pub mod cache;
 pub mod ext_linker;
 pub mod model;
 pub mod on_deck;
+pub mod page;
 pub mod snapshot;
 pub mod worker;
