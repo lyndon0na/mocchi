@@ -6,10 +6,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
 use librqbit::{
-    AddTorrent, AddTorrentOptions, DhtSessionConfig, ListenerOptions, Magnet,
+    AddTorrent, AddTorrentOptions, DhtSessionConfig, ListenerOptions, Magnet, ManagedTorrent,
     Session as RqbitSession, SessionOptions,
 };
 use tokio::io::AsyncReadExt;
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::config::Config;
 use crate::select::{auto_video, safe_file_name, selection, video_files, video_title};
@@ -34,6 +35,55 @@ impl StopToken {
 
     pub fn is_stopped(&self) -> bool {
         self.stopped.load(Ordering::Acquire)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct DownloadState {
+    requested: AtomicBool,
+    started: AtomicBool,
+    ready: AtomicBool,
+    start_lock: AsyncMutex<()>,
+}
+
+impl DownloadState {
+    pub fn request(&self) {
+        self.requested.store(true, Ordering::Release);
+    }
+
+    pub fn requested(&self) -> bool {
+        self.requested.load(Ordering::Acquire)
+    }
+
+    pub fn started(&self) -> bool {
+        self.started.load(Ordering::Acquire)
+    }
+
+    pub fn mark_ready(&self) {
+        self.ready.store(true, Ordering::Release);
+    }
+
+    pub fn ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+
+    pub async fn start(
+        &self,
+        session: &Arc<RqbitSession>,
+        handle: &Arc<ManagedTorrent>,
+    ) -> Result<(), String> {
+        if self.started() {
+            return Ok(());
+        }
+        let _guard = self.start_lock.lock().await;
+        if !self.started() {
+            session
+                .unpause(handle)
+                .await
+                .map_err(|err| format!("启动 BT 下载失败：{err}"))?;
+            self.started.store(true, Ordering::Release);
+        }
+        Ok(())
     }
 }
 
@@ -361,6 +411,7 @@ fn stored_ranges(path: &Path, len: u64) -> Option<Vec<(u64, u64)>> {
 pub struct Session {
     stop: Arc<StopToken>,
     choice: Arc<Choice>,
+    download: Arc<DownloadState>,
 }
 
 #[derive(Debug, Default)]
@@ -411,6 +462,8 @@ impl Session {
         let thread_stop = Arc::clone(&stop);
         let choice = Arc::new(Choice::default());
         let thread_choice = Arc::clone(&choice);
+        let download = Arc::new(DownloadState::default());
+        let thread_download = Arc::clone(&download);
         let notify = Arc::new(notify);
         std::thread::Builder::new()
             .name("ani-qt-bt".to_owned())
@@ -423,14 +476,23 @@ impl Session {
                     thread_choice,
                     notify,
                     download_only,
+                    thread_download,
                 )
             })
             .map_err(|err| format!("无法启动 BT 后台线程：{err}"))?;
-        Ok(Self { stop, choice })
+        Ok(Self {
+            stop,
+            choice,
+            download,
+        })
     }
 
     pub fn stop(&self) {
         self.stop.stop();
+    }
+
+    pub fn start_downloading(&self) {
+        self.download.request();
     }
 
     /// 在收到 [`Event::Candidates`] 后选择要播放的文件。
@@ -457,6 +519,7 @@ impl Drop for Session {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     source: String,
     config: Config,
@@ -465,6 +528,7 @@ fn run(
     choice: Arc<Choice>,
     notify: Arc<dyn Fn(Event) + Send + Sync>,
     download_only: bool,
+    download: Arc<DownloadState>,
 ) {
     let result = run_inner(
         &source,
@@ -474,6 +538,7 @@ fn run(
         Arc::clone(&choice),
         Arc::clone(&notify),
         download_only,
+        download,
     );
     if let Err(reason) = result {
         if !stop.is_stopped() {
@@ -483,6 +548,7 @@ fn run(
     notify(Event::Stopped);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_inner(
     source: &str,
     config: Config,
@@ -491,6 +557,7 @@ fn run_inner(
     choice: Arc<Choice>,
     notify: Arc<dyn Fn(Event) + Send + Sync>,
     download_only: bool,
+    download: Arc<DownloadState>,
 ) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -506,21 +573,19 @@ fn run_inner(
         if !cached_hit {
             notify(Event::Resolving);
         }
-        let session = Arc::new(
-            RqbitSession::new_with_opts(
-                config.download_dir.clone(),
-                SessionOptions {
-                    dht: Some(DhtSessionConfig {
-                        persistence: None,
-                        ..DhtSessionConfig::default()
-                    }),
-                    listen: Some(ListenerOptions::default()),
-                    ..SessionOptions::default()
-                },
-            )
-            .await
-            .map_err(|err| format!("BT 会话启动失败：{err}"))?,
-        );
+        let session = RqbitSession::new_with_opts(
+            config.download_dir.clone(),
+            SessionOptions {
+                dht: Some(DhtSessionConfig {
+                    persistence: None,
+                    ..DhtSessionConfig::default()
+                }),
+                listen: Some(ListenerOptions::default()),
+                ..SessionOptions::default()
+            },
+        )
+        .await
+        .map_err(|err| format!("BT 会话启动失败：{err}"))?;
 
         let added = if let Some(bytes) = cached {
             match session
@@ -644,10 +709,9 @@ fn run_inner(
             .update_only_files(&handle, &only_files)
             .await
             .map_err(|err| format!("设置按需下载文件失败：{err}"))?;
-        session
-            .unpause(&handle)
-            .await
-            .map_err(|err| format!("启动 BT 下载失败：{err}"))?;
+        if download_only {
+            download.start(&session, &handle).await?;
+        }
         if stop.is_stopped() {
             session.stop().await;
             return Ok(());
@@ -678,7 +742,9 @@ fn run_inner(
             });
         } else {
             let stream_server = StreamServer::start(
+                Arc::clone(&session),
                 Arc::clone(&handle),
+                Arc::clone(&download),
                 selection.video.index,
                 video_bytes,
                 &selection.video.path,
@@ -702,24 +768,33 @@ fn run_inner(
 
         let (subtitle_tx, mut subtitle_rx) = tokio::sync::mpsc::unbounded_channel();
         let mut subtitles_done = selection.subtitles.is_empty();
-        if !selection.subtitles.is_empty() {
-            let handle = Arc::clone(&handle);
-            let dir = config.subtitle_dir.clone();
-            let token = random_suffix();
-            let subtitles = selection.subtitles.clone();
-            tokio::spawn(async move {
-                let result = fetch_subtitles(handle, subtitles, dir, token).await;
-                let _ = subtitle_tx.send(result);
-            });
-        }
+        let mut subtitles_started = false;
 
         let mut interval = tokio::time::interval(PROGRESS_INTERVAL);
         loop {
             if stop.is_stopped() {
                 break;
             }
+            if !subtitles_started && !subtitles_done && (download_only || download.ready()) {
+                subtitles_started = true;
+                let handle = Arc::clone(&handle);
+                let dir = config.subtitle_dir.clone();
+                let token = random_suffix();
+                let subtitles = selection.subtitles.clone();
+                let tx = subtitle_tx.clone();
+                tokio::spawn(async move {
+                    let result = fetch_subtitles(handle, subtitles, dir, token).await;
+                    let _ = tx.send(result);
+                });
+            }
             tokio::select! {
                 _ = interval.tick() => {
+                    if !download_only && download.requested() && !download.started() {
+                        if let Err(reason) = download.start(&session, &handle).await {
+                            notify(Event::Failed(reason));
+                            break;
+                        }
+                    }
                     let stats = handle.stats();
                     if matches!(stats.state, librqbit::TorrentStatsState::Error) {
                         let reason = stats
@@ -1200,6 +1275,7 @@ mod tests {
                     let _ = tx.lock().unwrap().send(event);
                 }),
                 false,
+                Arc::new(DownloadState::default()),
             )
         });
 

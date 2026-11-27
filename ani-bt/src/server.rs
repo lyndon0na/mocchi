@@ -1,6 +1,8 @@
 use std::net::SocketAddr;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, State};
@@ -9,14 +11,14 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
-use librqbit::ManagedTorrent;
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use librqbit::{ManagedTorrent, Session as RqbitSession};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, ReadBuf};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio_util::io::ReaderStream;
 
 use crate::range::parse_range;
-use crate::session::StopToken;
+use crate::session::{DownloadState, StopToken};
 
 /// 只服务一个文件的本地 HTTP 服务。
 pub(crate) struct StreamServer {
@@ -26,17 +28,44 @@ pub(crate) struct StreamServer {
 }
 
 struct StreamState {
+    session: Arc<RqbitSession>,
     handle: Arc<ManagedTorrent>,
     file_id: usize,
     file_len: u64,
     content_type: &'static str,
     token: String,
     stop: Arc<StopToken>,
+    download: Arc<DownloadState>,
+}
+
+struct PlaybackStream<R> {
+    inner: R,
+    download: Arc<DownloadState>,
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for PlaybackStream<R> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        let before = buf.filled().len();
+        match Pin::new(&mut this.inner).poll_read(cx, buf) {
+            Poll::Ready(Ok(())) if buf.filled().len() > before => {
+                this.download.mark_ready();
+                Poll::Ready(Ok(()))
+            }
+            other => other,
+        }
+    }
 }
 
 impl StreamServer {
     pub async fn start(
+        session: Arc<RqbitSession>,
         handle: Arc<ManagedTorrent>,
+        download: Arc<DownloadState>,
         file_id: usize,
         file_len: u64,
         path: &Path,
@@ -50,12 +79,14 @@ impl StreamServer {
             .map_err(|err| format!("无法读取本地串流地址：{err}"))?;
         let token = random_token().map_err(|err| format!("无法生成串流令牌：{err}"))?;
         let state = Arc::new(StreamState {
+            session,
             handle,
             file_id,
             file_len,
             content_type: content_type(path),
             token: token.clone(),
             stop,
+            download,
         });
         let app = Router::new()
             .route("/{token}", get(handle_request).head(handle_request))
@@ -156,7 +187,18 @@ async fn handle_request(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     }
-    let body = Body::from_stream(ReaderStream::with_capacity(stream.take(length), 256 * 1024));
+    if state.stop.is_stopped() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if let Err(err) = state.download.start(&state.session, &state.handle).await {
+        eprintln!("[ani-qt] {err}");
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    let stream = PlaybackStream {
+        inner: stream.take(length),
+        download: Arc::clone(&state.download),
+    };
+    let body = Body::from_stream(ReaderStream::with_capacity(stream, 256 * 1024));
     builder
         .body(body)
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
@@ -194,12 +236,13 @@ fn random_token() -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU32;
     use std::path::PathBuf;
     use std::time::Duration;
 
     use librqbit::{
-        create_torrent, AddTorrent, AddTorrentOptions, CreateTorrentOptions, ListenerOptions,
-        Session, SessionOptions,
+        create_torrent, limits::LimitsConfig, AddTorrent, AddTorrentOptions, CreateTorrentOptions,
+        ListenerOptions, Session, SessionOptions, TorrentStatsState,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -222,7 +265,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn ranges_are_served_from_a_real_torrent_stream() {
+    async fn playback_range_starts_download_and_is_prioritized() {
         let root = temp_dir("range");
         let source_dir = root.join("source");
         std::fs::create_dir_all(&source_dir).unwrap();
@@ -285,6 +328,10 @@ mod tests {
             SessionOptions {
                 dht: None,
                 persistence: None,
+                ratelimits: LimitsConfig {
+                    download_bps: NonZeroU32::new(64 * 1024),
+                    ..LimitsConfig::default()
+                },
                 ..SessionOptions::default()
             },
         )
@@ -294,7 +341,7 @@ mod tests {
             .add_torrent(
                 AddTorrent::from_bytes(torrent.as_bytes().unwrap()),
                 Some(AddTorrentOptions {
-                    paused: false,
+                    paused: true,
                     initial_peers: Some(vec![peer]),
                     ..AddTorrentOptions::default()
                 }),
@@ -305,8 +352,11 @@ mod tests {
             .unwrap();
         client_handle.wait_until_initialized().await.unwrap();
 
+        let download = Arc::new(DownloadState::default());
         let server = StreamServer::start(
-            client_handle,
+            Arc::clone(&client),
+            client_handle.clone(),
+            Arc::clone(&download),
             0,
             content.len() as u64,
             Path::new("video.mkv"),
@@ -323,13 +373,52 @@ mod tests {
             .0
             .to_owned();
         let path = format!("/{}", server.url.rsplit_once('/').unwrap().1);
+        assert!(matches!(
+            client_handle.stats().state,
+            TorrentStatsState::Paused
+        ));
+        assert_eq!(client_handle.stats().progress_bytes, 0);
+        assert!(!download.started());
+        assert!(!download.ready());
 
+        let head_response = tokio::time::timeout(Duration::from_secs(10), async {
+            let mut socket = tokio::net::TcpStream::connect(&authority).await.unwrap();
+            socket
+                .write_all(
+                    format!(
+                        "HEAD {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            let mut response = Vec::new();
+            socket.read_to_end(&mut response).await.unwrap();
+            response
+        })
+        .await
+        .unwrap();
+        let head_end = head_response
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .unwrap();
+        let head_text = String::from_utf8_lossy(&head_response[..head_end]);
+        assert!(head_text.starts_with("HTTP/1.1 200"), "{head_text}");
+        assert!(matches!(
+            client_handle.stats().state,
+            TorrentStatsState::Paused
+        ));
+        assert!(!download.started());
+        assert!(!download.ready());
+
+        let range_start = 100_000usize;
+        let range_end = 109_999usize;
         let response = tokio::time::timeout(Duration::from_secs(10), async {
             let mut socket = tokio::net::TcpStream::connect(&authority).await.unwrap();
             socket
                 .write_all(
                     format!(
-                        "GET {path} HTTP/1.1\r\nHost: {authority}\r\nRange: bytes=1000-1999\r\nConnection: close\r\n\r\n"
+                        "GET {path} HTTP/1.1\r\nHost: {authority}\r\nRange: bytes={range_start}-{range_end}\r\nConnection: close\r\n\r\n"
                     )
                     .as_bytes(),
                 )
@@ -350,10 +439,21 @@ mod tests {
         let body = &response[split + 4..];
         assert!(head.starts_with("http/1.1 206"), "{head}");
         assert!(
-            head.contains("content-range: bytes 1000-1999/300000"),
+            head.contains(&format!(
+                "content-range: bytes {range_start}-{range_end}/300000"
+            )),
             "{head}"
         );
-        assert_eq!(body, &content[1000..2000]);
+        assert_eq!(body, &content[range_start..=range_end]);
+        let stats = client_handle.stats();
+        assert!(!matches!(stats.state, TorrentStatsState::Paused));
+        assert!(download.started());
+        assert!(download.ready());
+        assert!(
+            stats.progress_bytes < range_start as u64,
+            "playback range should be downloaded before earlier pieces: {} bytes",
+            stats.progress_bytes
+        );
 
         server.shutdown();
         client.stop().await;

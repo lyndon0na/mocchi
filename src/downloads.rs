@@ -227,6 +227,7 @@ impl Downloads {
         events: Arc<Mutex<Vec<BtEvent>>>,
         draft: DownloadDraft,
     ) -> String {
+        session.start_downloading();
         let id = task_id(&draft.media.source, draft.media.episode);
         let now = store::now_secs();
         if let Some(task) = self.tasks.iter_mut().find(|task| task.record.id == id) {
