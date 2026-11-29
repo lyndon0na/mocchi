@@ -512,7 +512,7 @@ mod tests {
         let server = MockServer::start();
         server.mock(|when, then| {
             when.method(GET)
-                .path("/v0/me")
+                .path("/p1/me")
                 .header("authorization", "Bearer token-1");
             then.status(200).json_body(serde_json::json!({
                 "id": 1,
@@ -550,7 +550,7 @@ mod tests {
         });
         server.mock(|when, then| {
             when.method(GET)
-                .path("/v0/me")
+                .path("/p1/me")
                 .header("authorization", "Bearer new-token");
             then.status(200).json_body(serde_json::json!({
                 "id": 1,

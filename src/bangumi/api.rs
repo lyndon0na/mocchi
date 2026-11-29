@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -7,11 +8,11 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::bangumi::model::{
-    CalendarDay, Episode, EpisodeComment, Page, SubjectDetail, SubjectSummary, User,
-    UserCollection, UserEpisodeCollection,
+    local_date_from_unix, CalendarDay, CalendarSubject, CollectionCounts, Episode, EpisodeComment,
+    Images, InfoboxEntry, InfoboxItem, InfoboxValue, Page, Rating, SubjectDetail, SubjectSummary,
+    Tag, User, UserCollection, Weekday,
 };
 
-const DEFAULT_API_BASE: &str = "https://api.bgm.tv";
 const DEFAULT_PRIVATE_API_BASE: &str = "https://next.bgm.tv";
 const DEFAULT_OAUTH_BASE: &str = "https://bgm.tv";
 /// 两次请求之间的最小间隔。Bangumi 没有公开配额，宁可慢一点也不要连发。
@@ -156,14 +157,347 @@ struct SearchFilter {
     #[serde(rename = "type")]
     subject_types: Vec<i32>,
     nsfw: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    air_date: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+struct PrivatePage<T> {
+    #[serde(default)]
+    total: i32,
+    #[serde(default)]
+    data: Vec<T>,
+}
+
+impl<T> PrivatePage<T> {
+    fn into_page<U>(self, limit: i32, offset: i32, map: impl FnMut(T) -> U) -> Page<U> {
+        Page {
+            total: self.total,
+            limit,
+            offset,
+            data: self.data.into_iter().map(map).collect(),
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct PrivateInterest {
+    #[serde(default)]
+    rate: i32,
+    #[serde(default, rename = "type")]
+    collection_type: i32,
+    #[serde(default)]
+    comment: String,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default, rename = "epStatus")]
+    ep_status: i32,
+    #[serde(default, rename = "volStatus")]
+    vol_status: i32,
+    #[serde(default)]
+    private: bool,
+    #[serde(default, rename = "updatedAt")]
+    updated_at: i64,
+}
+
+#[derive(Default, Deserialize)]
+struct PrivateSlimSubject {
+    #[serde(default)]
+    id: i32,
+    #[serde(default, rename = "type")]
+    subject_type: i32,
+    #[serde(default)]
+    name: String,
+    #[serde(default, rename = "nameCN")]
+    name_cn: String,
+    #[serde(default)]
+    images: Images,
+    #[serde(default)]
+    info: String,
+    #[serde(default, rename = "metaTags")]
+    meta_tags: Vec<String>,
+    #[serde(default)]
+    rating: Rating,
+    #[serde(default)]
+    nsfw: bool,
+}
+
+#[derive(Default, Deserialize)]
+struct PrivateTrendingSubject {
+    #[serde(default)]
+    subject: PrivateSlimSubject,
+}
+
+impl PrivateSlimSubject {
+    fn into_summary(self) -> SubjectSummary {
+        SubjectSummary {
+            id: self.id,
+            subject_type: self.subject_type,
+            name: self.name,
+            name_cn: self.name_cn,
+            short_summary: self.info.clone(),
+            date: date_from_info(&self.info),
+            images: self.images,
+            eps: episode_count_from_info(&self.info),
+            volumes: 0,
+            collection_total: self.rating.total,
+            score: self.rating.score,
+            rank: self.rating.rank,
+            tags: self
+                .meta_tags
+                .iter()
+                .map(|name| Tag {
+                    name: name.clone(),
+                    ..Tag::default()
+                })
+                .collect(),
+            rating: Some(self.rating),
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct PrivateAirtime {
+    #[serde(default)]
+    date: String,
+}
+
+#[derive(Default, Deserialize)]
+struct PrivatePlatform {
+    #[serde(default, rename = "type")]
+    platform_type: String,
+}
+
+#[derive(Default, Deserialize)]
+struct PrivateInfoboxItem {
+    #[serde(default)]
+    key: String,
+    #[serde(default)]
+    values: Vec<InfoboxEntry>,
+}
+
+#[derive(Default, Deserialize)]
+struct PrivateSubject {
+    #[serde(default)]
+    id: i32,
+    #[serde(default, rename = "type")]
+    subject_type: i32,
+    #[serde(default)]
+    name: String,
+    #[serde(default, rename = "nameCN")]
+    name_cn: String,
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    airtime: PrivateAirtime,
+    #[serde(default)]
+    platform: Option<PrivatePlatform>,
+    #[serde(default)]
+    images: Images,
+    #[serde(default)]
+    eps: i32,
+    #[serde(default)]
+    rating: Rating,
+    #[serde(default)]
+    collection: BTreeMap<i32, i32>,
+    #[serde(default)]
+    tags: Vec<Tag>,
+    #[serde(default, rename = "metaTags")]
+    meta_tags: Vec<String>,
+    #[serde(default)]
+    infobox: Vec<PrivateInfoboxItem>,
+    #[serde(default)]
+    interest: Option<PrivateInterest>,
+}
+
+impl From<&PrivateSubject> for PrivateSlimSubject {
+    fn from(subject: &PrivateSubject) -> Self {
+        Self {
+            id: subject.id,
+            subject_type: subject.subject_type,
+            name: subject.name.clone(),
+            name_cn: subject.name_cn.clone(),
+            images: subject.images.clone(),
+            info: format!("{}话 / {}", subject.eps, subject.airtime.date),
+            meta_tags: subject.meta_tags.clone(),
+            rating: subject.rating.clone(),
+            nsfw: false,
+        }
+    }
+}
+
+impl PrivateSubject {
+    fn collection(&self) -> Option<UserCollection> {
+        let interest = self.interest.as_ref()?;
+        let subject = PrivateSlimSubject::from(self).into_summary();
+        Some(UserCollection {
+            subject_id: subject.id,
+            subject_type: subject.subject_type,
+            rate: interest.rate,
+            comment: (!interest.comment.is_empty()).then_some(interest.comment.clone()),
+            collection_type: interest.collection_type,
+            tags: interest.tags.clone(),
+            ep_status: interest.ep_status,
+            vol_status: interest.vol_status,
+            updated_at: Some(local_date_from_unix(interest.updated_at)),
+            private: interest.private,
+            subject: Some(subject),
+        })
+    }
+
+    fn into_collection(self) -> UserCollection {
+        let mut collection = self.collection().unwrap_or_default();
+        collection.subject = Some(PrivateSlimSubject::from(&self).into_summary());
+        collection
+    }
+
+    fn into_detail(self) -> SubjectDetail {
+        let collection = CollectionCounts {
+            wish: self.collection.get(&1).copied().unwrap_or_default(),
+            collect: self.collection.get(&2).copied().unwrap_or_default(),
+            doing: self.collection.get(&3).copied().unwrap_or_default(),
+            on_hold: self.collection.get(&4).copied().unwrap_or_default(),
+            dropped: self.collection.get(&5).copied().unwrap_or_default(),
+        };
+        SubjectDetail {
+            id: self.id,
+            subject_type: self.subject_type,
+            name: self.name,
+            name_cn: self.name_cn,
+            summary: self.summary,
+            date: (!self.airtime.date.is_empty()).then_some(self.airtime.date),
+            platform: self.platform.map(|platform| platform.platform_type),
+            images: self.images,
+            eps: self.eps,
+            total_episodes: self.eps,
+            rating: self.rating,
+            collection,
+            tags: self.tags,
+            meta_tags: self.meta_tags,
+            infobox: self
+                .infobox
+                .into_iter()
+                .map(|item| InfoboxItem {
+                    key: item.key,
+                    value: InfoboxValue::Entries(item.values),
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct PrivateEpisodeCollection {
+    #[serde(default)]
+    status: i32,
+}
+
+#[derive(Default, Deserialize)]
+struct PrivateEpisode {
+    #[serde(default)]
+    id: i32,
+    #[serde(default, rename = "subjectID")]
+    subject_id: i32,
+    #[serde(default, rename = "type")]
+    ep_type: i32,
+    #[serde(default)]
+    name: String,
+    #[serde(default, rename = "nameCN")]
+    name_cn: String,
+    #[serde(default)]
+    sort: f64,
+    #[serde(default)]
+    airdate: String,
+    #[serde(default)]
+    duration: String,
+    #[serde(default)]
+    desc: String,
+    #[serde(default)]
+    collection: Option<PrivateEpisodeCollection>,
+}
+
+impl PrivateEpisode {
+    fn into_episode(self) -> Episode {
+        Episode {
+            id: self.id,
+            subject_id: self.subject_id,
+            ep_type: self.ep_type,
+            name: self.name,
+            name_cn: self.name_cn,
+            sort: self.sort,
+            ep: self.sort,
+            airdate: (!self.airdate.is_empty()).then_some(self.airdate),
+            duration: (!self.duration.is_empty()).then_some(self.duration),
+            desc: (!self.desc.is_empty()).then_some(self.desc),
+            collection_status: self
+                .collection
+                .map(|collection| collection.status)
+                .unwrap_or_default(),
+            ..Episode::default()
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct PrivateCalendarItem {
+    subject: PrivateSlimSubject,
+}
+
+fn date_from_info(info: &str) -> Option<String> {
+    for (year_end, character) in info.char_indices() {
+        if character != '年' {
+            continue;
+        }
+        let prefix = &info[..year_end];
+        let year_text = prefix
+            .rsplit_once(|value: char| !value.is_ascii_digit())
+            .map_or(prefix, |(_, year)| year);
+        if year_text.len() != 4 {
+            continue;
+        }
+        let after_year = year_end + character.len_utf8();
+        let Some(month_offset) = info[after_year..].find('月') else {
+            continue;
+        };
+        let month_start = after_year + month_offset;
+        let after_month = month_start + "月".len();
+        let Some(day_offset) = info[after_month..].find('日') else {
+            continue;
+        };
+        let day_start = after_month + day_offset;
+        if let (Ok(year), Ok(month), Ok(day)) = (
+            year_text.parse::<i32>(),
+            info[after_year..month_start].parse::<i32>(),
+            info[after_month..day_start].parse::<i32>(),
+        ) {
+            return Some(format!("{year:04}-{month:02}-{day:02}"));
+        }
+    }
+    None
+}
+
+fn episode_count_from_info(info: &str) -> i32 {
+    info.split(" / ")
+        .next()
+        .and_then(|value| value.strip_suffix("话"))
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_default()
+}
+
+fn weekday_label(id: i32) -> &'static str {
+    match id {
+        1 => "星期一",
+        2 => "星期二",
+        3 => "星期三",
+        4 => "星期四",
+        5 => "星期五",
+        6 => "星期六",
+        7 => "星期日",
+        _ => "",
+    }
 }
 
 pub struct BangumiClient {
     agent: ureq::Agent,
     gate: Arc<RequestGate>,
-    api_base: String,
     private_base: String,
     pub oauth_base: String,
     client_id: Option<String>,
@@ -179,16 +513,12 @@ impl BangumiClient {
             .http_status_as_error(false)
             .build();
 
-        let api_base = std::env::var("ANI_BANGUMI_API")
-            .unwrap_or_else(|_| DEFAULT_API_BASE.to_owned())
+        let private_base = std::env::var("ANI_BANGUMI_PRIVATE_API")
+            .unwrap_or_else(|_| DEFAULT_PRIVATE_API_BASE.to_owned())
             .trim_end_matches('/')
             .to_owned();
         let oauth_base = std::env::var("ANI_BANGUMI_OAUTH")
             .unwrap_or_else(|_| DEFAULT_OAUTH_BASE.to_owned())
-            .trim_end_matches('/')
-            .to_owned();
-        let private_base = std::env::var("ANI_BANGUMI_PRIVATE_API")
-            .unwrap_or_else(|_| DEFAULT_PRIVATE_API_BASE.to_owned())
             .trim_end_matches('/')
             .to_owned();
         let client_id = non_empty_env("ANI_BANGUMI_CLIENT_ID");
@@ -206,7 +536,6 @@ impl BangumiClient {
         Self {
             agent: ureq::Agent::new_with_config(config),
             gate: Arc::new(RequestGate::new()),
-            api_base,
             private_base,
             oauth_base,
             client_id,
@@ -229,7 +558,6 @@ impl BangumiClient {
         Self {
             agent: ureq::Agent::new_with_config(config),
             gate: Arc::clone(&self.gate),
-            api_base: self.api_base.clone(),
             private_base: self.private_base.clone(),
             oauth_base: self.oauth_base.clone(),
             client_id: self.client_id.clone(),
@@ -252,48 +580,78 @@ impl BangumiClient {
             filter: SearchFilter {
                 subject_types: vec![2],
                 nsfw: false,
-                air_date: None,
             },
         };
         let url = format!(
-            "{}/v0/search/subjects?limit={}&offset={}",
-            self.api_base, limit, offset
+            "{}/p1/search/subjects?limit={}&offset={}",
+            self.private_base, limit, offset
         );
-        decode_api(self.send_json(&url, self.agent.post(&url), token, &body))
+        decode_private_page(
+            decode_api(self.send_json(&url, self.agent.post(&url), token, &body)),
+            limit,
+            offset,
+            PrivateSlimSubject::into_summary,
+        )
     }
 
     /// 每日放送，返回一周七天；探索页只取本机当天那一组。
     pub fn calendar(&self) -> Result<Vec<CalendarDay>, ApiError> {
-        let url = format!("{}/calendar", self.api_base);
-        self.get(&url, None)
+        let url = format!("{}/p1/calendar", self.private_base);
+        let days: BTreeMap<String, Vec<PrivateCalendarItem>> = self.get(&url, None)?;
+        Ok(days
+            .into_iter()
+            .filter_map(|(weekday, items)| {
+                let id = weekday.parse::<i32>().ok()?;
+                Some(CalendarDay {
+                    weekday: Weekday {
+                        id,
+                        cn: weekday_label(id).to_owned(),
+                    },
+                    items: items
+                        .into_iter()
+                        .map(|item| {
+                            let subject = item.subject.into_summary();
+                            CalendarSubject {
+                                id: subject.id,
+                                subject_type: subject.subject_type,
+                                name: subject.name,
+                                name_cn: subject.name_cn,
+                                air_date: subject.date.unwrap_or_default(),
+                                images: subject.images,
+                                rating: subject.rating.unwrap_or_default(),
+                            }
+                        })
+                        .collect(),
+                })
+            })
+            .collect())
     }
 
-    /// 近期注目：`since` 之后的动画按收藏热度排序，探索页取前几条。
+    /// 近期热门：Private API 的搜索日期过滤当前恒为空，改用热门条目并在本地
+    /// 保留 `since` 之后首播的非 R18 动画。
     pub fn recent_subjects(
         &self,
         since: &str,
         limit: i32,
         offset: i32,
     ) -> Result<Page<SubjectSummary>, ApiError> {
-        let body = SearchBody {
-            keyword: "",
-            sort: "heat",
-            filter: SearchFilter {
-                subject_types: vec![2],
-                nsfw: false,
-                air_date: Some(vec![format!(">={since}")]),
-            },
-        };
         let url = format!(
-            "{}/v0/search/subjects?limit={limit}&offset={offset}",
-            self.api_base,
+            "{}/p1/trending/subjects?type=2&limit={limit}&offset={offset}",
+            self.private_base,
         );
-        decode_api(self.send_json(&url, self.agent.post(&url), None, &body))
+        let mut page: PrivatePage<PrivateTrendingSubject> = self.get(&url, None)?;
+        page.data.retain(|item| {
+            !item.subject.nsfw
+                && date_from_info(&item.subject.info)
+                    .as_deref()
+                    .is_some_and(|date| date >= since)
+        });
+        Ok(page.into_page(limit, offset, |item| item.subject.into_summary()))
     }
 
     pub fn subject(&self, id: i32, token: Option<&str>) -> Result<SubjectDetail, ApiError> {
-        let url = format!("{}/v0/subjects/{id}", self.api_base);
-        self.get(&url, token)
+        let url = format!("{}/p1/subjects/{id}", self.private_base);
+        self.get(&url, token).map(PrivateSubject::into_detail)
     }
 
     pub fn episodes(
@@ -304,10 +662,15 @@ impl BangumiClient {
         token: Option<&str>,
     ) -> Result<Page<Episode>, ApiError> {
         let url = format!(
-            "{}/v0/episodes?subject_id={}&limit={}&offset={}",
-            self.api_base, subject_id, limit, offset
+            "{}/p1/subjects/{subject_id}/episodes?limit={limit}&offset={offset}",
+            self.private_base,
         );
-        self.get(&url, token)
+        decode_private_page(
+            self.get(&url, token),
+            limit,
+            offset,
+            PrivateEpisode::into_episode,
+        )
     }
 
     /// 章节吐槽箱。走新站私有接口，免登录，一次返回全部吐槽和回复。
@@ -318,86 +681,58 @@ impl BangumiClient {
 
     pub fn collections(
         &self,
-        username: &str,
         collection_type: i32,
         limit: i32,
         offset: i32,
         token: Option<&str>,
     ) -> Result<Page<UserCollection>, ApiError> {
-        let mut url = url::Url::parse(&format!(
-            "{}/v0/users/{}/collections",
-            self.api_base,
-            encode_path(username)
-        ))
-        .map_err(|error| ApiError::new(0, format!("收藏地址无效：{error}")))?;
+        let mut url = url::Url::parse(&format!("{}/p1/collections/subjects", self.private_base))
+            .map_err(|error| ApiError::new(0, format!("收藏地址无效：{error}")))?;
         {
             let mut query = url.query_pairs_mut();
-            query.append_pair("subject_type", "2");
+            query.append_pair("subjectType", "2");
             if collection_type > 0 {
                 query.append_pair("type", &collection_type.to_string());
             }
             query.append_pair("limit", &limit.to_string());
             query.append_pair("offset", &offset.to_string());
         }
-        self.get(url.as_str(), token)
+        decode_private_page(
+            self.get(url.as_str(), token),
+            limit,
+            offset,
+            PrivateSubject::into_collection,
+        )
     }
 
     pub fn user_collection(
         &self,
-        username: &str,
         subject_id: i32,
         token: Option<&str>,
     ) -> Result<Option<UserCollection>, ApiError> {
-        let url = format!(
-            "{}/v0/users/{}/collections/{}",
-            self.api_base,
-            encode_path(username),
-            subject_id
-        );
-        match self.get(&url, token) {
-            Ok(collection) => Ok(Some(collection)),
-            Err(error) if error.status == 404 => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
-
-    pub fn episode_collections(
-        &self,
-        subject_id: i32,
-        limit: i32,
-        offset: i32,
-        token: Option<&str>,
-    ) -> Result<Page<UserEpisodeCollection>, ApiError> {
-        let url = format!(
-            "{}/v0/users/-/collections/{}/episodes?limit={}&offset={}",
-            self.api_base, subject_id, limit, offset
-        );
+        let url = format!("{}/p1/subjects/{subject_id}", self.private_base);
         self.get(&url, token)
+            .map(|subject: PrivateSubject| subject.collection())
     }
 
     pub fn set_episode_collections(
         &self,
-        subject_id: i32,
         episode_ids: &[i32],
         state: i32,
         token: Option<&str>,
     ) -> Result<(), ApiError> {
         #[derive(Serialize)]
-        struct Body<'a> {
-            episode_id: &'a [i32],
+        struct Body {
             #[serde(rename = "type")]
             state: i32,
         }
 
-        let url = format!(
-            "{}/v0/users/-/collections/{}/episodes",
-            self.api_base, subject_id
-        );
-        let body = Body {
-            episode_id: episode_ids,
-            state,
-        };
-        expect_empty_api(self.send_json(&url, self.agent.patch(&url), token, &body))
+        let body = Body { state };
+        for episode_id in episode_ids {
+            let url = format!("{}/p1/collections/episodes/{episode_id}", self.private_base);
+            expect_empty_api(self.send_json(&url, self.agent.patch(&url), token, &body))?;
+        }
+        Ok(())
     }
 
     pub fn update_collection(
@@ -418,17 +753,17 @@ impl BangumiClient {
             comment: Option<String>,
         }
 
-        let url = format!("{}/v0/users/-/collections/{}", self.api_base, subject_id);
+        let url = format!("{}/p1/collections/subjects/{subject_id}", self.private_base);
         let body = Body {
             collection_type,
             rate,
             comment: comment.map(str::to_owned),
         };
-        expect_empty_api(self.send_json(&url, self.agent.post(&url), token, &body))
+        expect_empty_api(self.send_json(&url, self.agent.put(&url), token, &body))
     }
 
     pub fn me(&self, token: &str) -> Result<User, ApiError> {
-        let url = format!("{}/v0/me", self.api_base);
+        let url = format!("{}/p1/me", self.private_base);
         self.get(&url, Some(token))
     }
 
@@ -581,7 +916,6 @@ impl BangumiClient {
         Self {
             agent: ureq::Agent::new_with_config(config),
             gate: Arc::new(RequestGate::disabled()),
-            api_base: base.clone(),
             private_base: base.clone(),
             oauth_base: base,
             client_id: Some("client".to_owned()),
@@ -596,10 +930,6 @@ fn non_empty_env(name: &str) -> Option<String> {
         .ok()
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
-}
-
-fn encode_path(value: &str) -> String {
-    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
 fn decode<T: DeserializeOwned>(
@@ -620,6 +950,15 @@ fn decode_api<T: DeserializeOwned>(
     result: Result<ureq::http::Response<ureq::Body>, ApiError>,
 ) -> Result<T, ApiError> {
     result.and_then(decode)
+}
+
+fn decode_private_page<T, U>(
+    result: Result<PrivatePage<T>, ApiError>,
+    limit: i32,
+    offset: i32,
+    map: impl FnMut(T) -> U,
+) -> Result<Page<U>, ApiError> {
+    result.map(|page| page.into_page(limit, offset, map))
 }
 
 fn expect_empty_api(
@@ -644,15 +983,17 @@ fn api_error_from_body(status: u16, body: &str) -> ApiError {
         title: String,
         #[serde(default)]
         description: String,
+        #[serde(default)]
+        message: String,
     }
 
     if let Ok(error) = serde_json::from_str::<ErrorBody>(body) {
-        let message = match (error.title.trim(), error.description.trim()) {
-            ("", "") => String::new(),
-            ("", description) => description.to_owned(),
-            (title, "") => title.to_owned(),
-            (title, description) => format!("{title}：{description}"),
-        };
+        let message = [error.title, error.description, error.message]
+            .into_iter()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .collect::<Vec<_>>()
+            .join("：");
         if !message.is_empty() {
             return ApiError::new(status, message);
         }
@@ -730,7 +1071,7 @@ mod tests {
     fn rate_limit_cooldown_skips_follow_up_requests() {
         let server = MockServer::start();
         let mock = server.mock(|when, then| {
-            when.method(GET).path("/calendar");
+            when.method(GET).path("/p1/calendar");
             then.status(429).header("retry-after", "30").body("{}");
         });
         let client = client_with_gate(&server, RequestGate::disabled());
@@ -751,7 +1092,6 @@ mod tests {
         BangumiClient {
             agent: ureq::Agent::new_with_config(config),
             gate: Arc::new(gate),
-            api_base: server.base_url(),
             private_base: server.base_url(),
             oauth_base: server.base_url(),
             client_id: Some("client".to_owned()),
@@ -804,11 +1144,11 @@ mod tests {
     }
 
     #[test]
-    fn search_sends_anime_filter_and_decodes_page() {
+    fn search_sends_anime_filter_and_decodes_private_page() {
         let server = MockServer::start();
         let mock = server.mock(|when, then| {
             when.method(POST)
-                .path("/v0/search/subjects")
+                .path("/p1/search/subjects")
                 .query_param("limit", "24")
                 .query_param("offset", "0")
                 .header("user-agent", "ani-qt-test")
@@ -819,16 +1159,15 @@ mod tests {
                 }));
             then.status(200).json_body(serde_json::json!({
                 "total": 1,
-                "limit": 24,
-                "offset": 0,
                 "data": [{
                     "id": 328609,
                     "type": 2,
                     "name": "ぼっち・ざ・ろっく！",
-                    "name_cn": "孤独摇滚！",
+                    "nameCN": "孤独摇滚！",
                     "images": {"common": "https://example.invalid/cover.jpg"},
-                    "eps": 12,
-                    "score": 8.6
+                    "info": "12话 / 2022年10月8日 / 斎藤圭一郎",
+                    "metaTags": ["TV", "音乐"],
+                    "rating": {"score": 8.6, "rank": 73, "total": 41795}
                 }]
             }));
         });
@@ -838,28 +1177,35 @@ mod tests {
             .expect("search");
         mock.assert();
         assert_eq!(page.total, 1);
+        assert_eq!(page.limit, 24);
         assert_eq!(page.data[0].id, 328609);
+        assert_eq!(page.data[0].title(), "孤独摇滚！");
+        assert_eq!(page.data[0].eps, 12);
+        assert_eq!(page.data[0].date.as_deref(), Some("2022-10-08"));
+        assert_eq!(page.data[0].collection_total, 41795);
     }
 
     #[test]
-    fn calendar_decodes_weekday_groups_and_scores() {
+    fn calendar_decodes_private_weekday_groups_and_scores() {
         let server = MockServer::start();
         let mock = server.mock(|when, then| {
             when.method(GET)
-                .path("/calendar")
+                .path("/p1/calendar")
                 .header("user-agent", "ani-qt-test");
-            then.status(200).json_body(serde_json::json!([{
-                "weekday": {"en": "Fri", "cn": "星期五", "ja": "金曜日", "id": 5},
-                "items": [{
-                    "id": 390200,
-                    "type": 2,
-                    "name": "例のアニメ",
-                    "name_cn": "示例动画",
-                    "air_date": "2026-10-05",
-                    "images": {"common": "https://example.invalid/cal.jpg"},
-                    "rating": {"total": 42, "score": 7.8}
+            then.status(200).json_body(serde_json::json!({
+                "5": [{
+                    "watchers": 42,
+                    "subject": {
+                        "id": 390200,
+                        "type": 2,
+                        "name": "例のアニメ",
+                        "nameCN": "示例动画",
+                        "info": "12话 / 2026年10月5日 / 作者",
+                        "images": {"common": "https://example.invalid/cal.jpg"},
+                        "rating": {"total": 42, "score": 7.8}
+                    }
                 }]
-            }]));
+            }));
         });
 
         let days = client(&server).calendar().expect("calendar");
@@ -868,60 +1214,96 @@ mod tests {
         assert_eq!(days[0].weekday.id, 5);
         assert_eq!(days[0].weekday.cn, "星期五");
         assert_eq!(days[0].items[0].subject_type, 2);
+        assert_eq!(days[0].items[0].air_date, "2026-10-05");
         assert_eq!(days[0].items[0].rating.score, 7.8);
     }
 
     #[test]
-    fn recent_subjects_filters_by_air_date_and_sorts_by_heat() {
+    fn recent_subjects_uses_trending_and_filters_by_date_locally() {
         let server = MockServer::start();
         let mock = server.mock(|when, then| {
-            when.method(POST)
-                .path("/v0/search/subjects")
-                .query_param("limit", "12")
+            when.method(GET)
+                .path("/p1/trending/subjects")
+                .query_param("type", "2")
+                .query_param("limit", "40")
                 .query_param("offset", "0")
-                .header("user-agent", "ani-qt-test")
-                .json_body(serde_json::json!({
-                    "keyword": "",
-                    "sort": "heat",
-                    "filter": {
-                        "type": [2],
-                        "nsfw": false,
-                        "air_date": [">=2026-07-19"]
-                    }
-                }));
+                .header("user-agent", "ani-qt-test");
             then.status(200).json_body(serde_json::json!({
-                "total": 473,
-                "limit": 12,
-                "offset": 0,
-                "data": [{
-                    "id": 428712,
-                    "type": 2,
-                    "name": "無職転生 III",
-                    "name_cn": "无职转生 第三季",
-                    "images": {"common": "https://example.invalid/recent.jpg"},
-                    "eps": 12,
-                    "date": "2026-07-04",
-                    "rating": {"score": 8.0, "rank": 210, "total": 10052}
-                }]
+                "total": 1000,
+                "data": [
+                    {
+                        "subject": {
+                            "id": 428712,
+                            "type": 2,
+                            "name": "無職転生 III",
+                            "nameCN": "无职转生 第三季",
+                            "images": {"common": "https://example.invalid/recent.jpg"},
+                            "info": "12话 / 2026年10月5日 / 作者",
+                            "rating": {"score": 8.0, "rank": 210, "total": 10052},
+                            "nsfw": false
+                        },
+                        "count": 1000
+                    },
+                    {
+                        "subject": {
+                            "id": 428713,
+                            "type": 2,
+                            "name": "Cutoff",
+                            "info": "12话 / 2026年8月1日 / 作者"
+                        },
+                        "count": 900
+                    },
+                    {
+                        "subject": {
+                            "id": 428714,
+                            "type": 2,
+                            "name": "Old",
+                            "info": "12话 / 2026年7月31日 / 作者"
+                        },
+                        "count": 800
+                    },
+                    {
+                        "subject": {
+                            "id": 428715,
+                            "type": 2,
+                            "name": "NSFW",
+                            "info": "12话 / 2026年10月6日 / 作者",
+                            "nsfw": true
+                        },
+                        "count": 700
+                    },
+                    {
+                        "subject": {
+                            "id": 428716,
+                            "type": 2,
+                            "name": "Unknown date",
+                            "info": "12话"
+                        },
+                        "count": 600
+                    }
+                ]
             }));
         });
 
         let page = client(&server)
-            .recent_subjects("2026-07-19", 12, 0)
+            .recent_subjects("2026-08-01", 40, 0)
             .expect("recent");
         mock.assert();
-        assert_eq!(page.total, 473);
-        assert_eq!(page.data[0].date.as_deref(), Some("2026-07-04"));
+        assert_eq!(page.data.len(), 2);
+        assert_eq!(page.data[0].id, 428712);
+        assert_eq!(page.data[0].date.as_deref(), Some("2026-10-05"));
+        assert_eq!(page.data[1].id, 428713);
+        assert_eq!(page.data[1].date.as_deref(), Some("2026-08-01"));
     }
 
     #[test]
     fn maps_401_to_relogin_message_without_leaking_token() {
         let server = MockServer::start();
         server.mock(|when, then| {
-            when.method(GET).path("/v0/me");
+            when.method(GET).path("/p1/me");
             then.status(401).json_body(serde_json::json!({
-                "title": "Unauthorized",
-                "description": "need Login"
+                "message": "need Login",
+                "statusCode": 401
             }));
         });
 
@@ -933,26 +1315,77 @@ mod tests {
     }
 
     #[test]
-    fn calendar_uses_root_path_and_decodes_weekdays() {
+    fn subject_decodes_private_detail_and_interest() {
         let server = MockServer::start();
         let mock = server.mock(|when, then| {
-            when.method(GET).path("/calendar");
-            then.status(200).json_body(serde_json::json!([{
-                "weekday": {"en": "Mon", "cn": "星期一", "ja": "月曜日", "id": 1},
-                "items": [{
-                    "id": 390200,
-                    "type": 2,
-                    "name": "列女战纪",
-                    "name_cn": "列女战纪",
-                    "images": {"common": "https://example.invalid/cover.jpg"}
-                }]
-            }]));
+            when.method(GET)
+                .path("/p1/subjects/42")
+                .header("authorization", "Bearer token");
+            then.status(200).json_body(serde_json::json!({
+                "id": 42,
+                "type": 2,
+                "name": "Sample",
+                "nameCN": "示例",
+                "summary": "summary",
+                "airtime": {"date": "2026-01-02"},
+                "platform": {"type": "TV"},
+                "images": {"large": "https://example.invalid/large.jpg"},
+                "eps": 12,
+                "rating": {"score": 8.1, "rank": 10, "total": 100},
+                "collection": {"1": 2, "2": 3, "3": 4, "4": 5, "5": 6},
+                "tags": [{"name": "tag", "count": 7}],
+                "metaTags": ["TV"],
+                "infobox": [{"key": "别名", "values": [{"v": "Alias"}]}],
+                "interest": {
+                    "rate": 8,
+                    "type": 3,
+                    "comment": "comment",
+                    "tags": [],
+                    "epStatus": 4,
+                    "volStatus": 0,
+                    "private": false,
+                    "updatedAt": 1700000000
+                }
+            }));
         });
 
-        let days = client(&server).calendar().expect("calendar");
+        let client = client(&server);
+        let detail = client.subject(42, Some("token")).expect("subject");
         mock.assert();
-        assert_eq!(days[0].weekday.id, 1);
-        assert_eq!(days[0].items[0].id, 390200);
+        assert_eq!(detail.title(), "示例");
+        assert_eq!(detail.total_episodes, 12);
+        assert_eq!(detail.platform.as_deref(), Some("TV"));
+        assert_eq!(detail.collection.doing, 4);
+        assert_eq!(detail.aliases(), vec!["Alias"]);
+
+        let collection = client
+            .user_collection(42, Some("token"))
+            .expect("collection")
+            .expect("collected");
+        assert_eq!(collection.collection_type, 3);
+        assert_eq!(collection.ep_status, 4);
+        assert_eq!(collection.rate, 8);
+        assert_eq!(collection.comment.as_deref(), Some("comment"));
+        assert_eq!(mock.hits(), 2);
+    }
+
+    #[test]
+    fn user_collection_returns_none_without_private_interest() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(GET).path("/p1/subjects/42");
+            then.status(200).json_body(serde_json::json!({
+                "id": 42,
+                "type": 2,
+                "name": "Sample",
+                "nameCN": "示例"
+            }));
+        });
+
+        let collection = client(&server)
+            .user_collection(42, Some("token"))
+            .expect("collection lookup");
+        assert!(collection.is_none());
     }
 
     #[test]
@@ -970,103 +1403,124 @@ mod tests {
     }
 
     #[test]
-    fn collections_omit_type_for_all() {
+    fn collections_omit_type_for_all_and_decode_private_interest() {
         let server = MockServer::start();
         let mock = server.mock(|when, then| {
             when.method(GET)
-                .path("/v0/users/tester/collections")
-                .query_param("subject_type", "2")
+                .path("/p1/collections/subjects")
+                .query_param("subjectType", "2")
                 .query_param("limit", "24")
                 .query_param("offset", "0")
                 .query_param_missing("type");
             then.status(200).json_body(serde_json::json!({
-                "total": 0, "limit": 24, "offset": 0, "data": []
-            }));
-        });
-
-        let page = client(&server)
-            .collections("tester", 0, 24, 0, None)
-            .expect("collections");
-        mock.assert();
-        assert_eq!(page.total, 0);
-    }
-
-    #[test]
-    fn episode_collections_decode_watched_state() {
-        let server = MockServer::start();
-        let mock = server.mock(|when, then| {
-            when.method(GET)
-                .path("/v0/users/-/collections/42/episodes")
-                .query_param("limit", "1000")
-                .query_param("offset", "0")
-                .header("authorization", "Bearer token");
-            then.status(200).json_body(serde_json::json!({
                 "total": 1,
-                "limit": 1000,
-                "offset": 0,
                 "data": [{
-                    "episode": {"id": 101, "type": 0, "sort": 1, "ep": 1},
+                    "id": 42,
                     "type": 2,
-                    "updated_at": 1700000000
+                    "name": "Sample",
+                    "nameCN": "示例",
+                    "images": {"common": "https://example.invalid/cover.jpg"},
+                    "summary": "summary",
+                    "eps": 12,
+                    "airtime": {"date": "2026-01-02"},
+                    "rating": {"score": 8.0, "rank": 10, "total": 100},
+                    "interest": {
+                        "rate": 8,
+                        "type": 3,
+                        "epStatus": 7,
+                        "comment": "comment",
+                        "tags": ["tag"],
+                        "updatedAt": 1700000000
+                    }
                 }]
             }));
         });
 
         let page = client(&server)
-            .episode_collections(42, 1000, 0, Some("token"))
-            .expect("episode states");
+            .collections(0, 24, 0, Some("token"))
+            .expect("collections");
         mock.assert();
-        assert_eq!(page.data[0].episode.id, 101);
-        assert_eq!(page.data[0].state, 2);
+        assert_eq!(page.total, 1);
+        assert_eq!(page.data[0].subject_id, 42);
+        assert_eq!(page.data[0].collection_type, 3);
+        assert_eq!(page.data[0].rate, 8);
+        assert_eq!(page.data[0].ep_status, 7);
+        assert_eq!(page.data[0].subject.as_ref().expect("subject").eps, 12);
     }
 
     #[test]
-    fn set_episode_collections_sends_type_and_ids() {
+    fn episodes_decode_private_fields_and_collection_status() {
         let server = MockServer::start();
         let mock = server.mock(|when, then| {
-            when.method(PATCH)
-                .path("/v0/users/-/collections/42/episodes")
-                .header("authorization", "Bearer token")
-                .header("content-type", "application/json")
-                .json_body(serde_json::json!({
-                    "episode_id": [101],
-                    "type": 2
-                }));
-            then.status(204);
-        });
-
-        client(&server)
-            .set_episode_collections(42, &[101], 2, Some("token"))
-            .expect("mark watched");
-        mock.assert();
-    }
-
-    #[test]
-    fn user_collection_returns_none_when_not_collected() {
-        let server = MockServer::start();
-        server.mock(|when, then| {
-            when.method(GET).path("/v0/users/tester/collections/42");
-            then.status(404).json_body(serde_json::json!({
-                "title": "Not Found",
-                "description": "collection not found"
+            when.method(GET)
+                .path("/p1/subjects/42/episodes")
+                .query_param("limit", "1000")
+                .query_param("offset", "0")
+                .header("authorization", "Bearer token");
+            then.status(200).json_body(serde_json::json!({
+                "total": 1,
+                "data": [{
+                    "id": 101,
+                    "subjectID": 42,
+                    "type": 0,
+                    "name": "Episode",
+                    "nameCN": "第一集",
+                    "sort": 1,
+                    "airdate": "2026-01-02",
+                    "duration": "00:24:00",
+                    "desc": "description",
+                    "collection": {"status": 2}
+                }]
             }));
         });
 
-        let collection = client(&server)
-            .user_collection("tester", 42, Some("token"))
-            .expect("collection lookup");
-        assert!(collection.is_none());
+        let page = client(&server)
+            .episodes(42, 1000, 0, Some("token"))
+            .expect("episodes");
+        mock.assert();
+        assert_eq!(page.data[0].id, 101);
+        assert_eq!(page.data[0].subject_id, 42);
+        assert_eq!(page.data[0].number(), "1");
+        assert_eq!(page.data[0].title(), "第一集");
+        assert_eq!(page.data[0].collection_status, 2);
+    }
+
+    #[test]
+    fn set_episode_collections_patches_each_private_episode() {
+        let server = MockServer::start();
+        let first = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/p1/collections/episodes/101")
+                .header("authorization", "Bearer token")
+                .header("content-type", "application/json")
+                .json_body(serde_json::json!({"type": 2}));
+            then.status(200).json_body(serde_json::json!({}));
+        });
+        let second = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/p1/collections/episodes/102")
+                .header("authorization", "Bearer token")
+                .header("content-type", "application/json")
+                .json_body(serde_json::json!({"type": 2}));
+            then.status(200).json_body(serde_json::json!({}));
+        });
+
+        client(&server)
+            .set_episode_collections(&[101, 102], 2, Some("token"))
+            .expect("mark watched");
+        first.assert();
+        second.assert();
     }
 
     #[test]
     fn update_collection_sends_partial_type() {
         let server = MockServer::start();
         let mock = server.mock(|when, then| {
-            when.method(POST)
-                .path("/v0/users/-/collections/42")
+            when.method(PUT)
+                .path("/p1/collections/subjects/42")
                 .header("authorization", "Bearer token")
                 .json_body(serde_json::json!({"type": 2}));
-            then.status(204);
+            then.status(200).json_body(serde_json::json!({}));
         });
 
         client(&server)
@@ -1079,11 +1533,11 @@ mod tests {
     fn update_collection_sends_partial_rate() {
         let server = MockServer::start();
         let mock = server.mock(|when, then| {
-            when.method(POST)
-                .path("/v0/users/-/collections/42")
+            when.method(PUT)
+                .path("/p1/collections/subjects/42")
                 .header("authorization", "Bearer token")
                 .json_body(serde_json::json!({"rate": 8}));
-            then.status(204);
+            then.status(200).json_body(serde_json::json!({}));
         });
 
         client(&server)
@@ -1096,11 +1550,11 @@ mod tests {
     fn update_collection_sends_partial_comment() {
         let server = MockServer::start();
         let mock = server.mock(|when, then| {
-            when.method(POST)
-                .path("/v0/users/-/collections/42")
+            when.method(PUT)
+                .path("/p1/collections/subjects/42")
                 .header("authorization", "Bearer token")
                 .json_body(serde_json::json!({"comment": "很好看"}));
-            then.status(204);
+            then.status(200).json_body(serde_json::json!({}));
         });
 
         client(&server)

@@ -35,6 +35,19 @@ ANI_BANGUMI_CLIENT_ID=... ANI_BANGUMI_CLIENT_SECRET=... ./target/debug/ani-qt
 M1 已支持剧集已看、收藏分类、评分与短评回写。写入需要 Bangumi 令牌具备
 `write:collection` 权限，失败时会提示并回滚界面。
 
+## Private API
+
+搜索、日历、条目详情、剧集、收藏、评分与章节吐槽均使用
+`https://next.bgm.tv/p1/*`。客户层把 Private API 的字段转换为应用内部模型，
+因此 QML 与本地缓存仍沿用原有结构；OAuth 授权和令牌刷新仍使用 `bgm.tv/oauth/*`。
+探索页的近期热门来自 `/p1/trending/subjects`，并在客户层按近 120 天过滤；搜索接口的
+`date` 过滤当前会返回空结果，因此不用于探索页。
+
+条目收藏状态从 `/p1/subjects/{id}` 的 `interest` 读取，剧集已看状态从
+`/p1/subjects/{id}/episodes` 的 `collection.status` 读取。Private API 的已看写入
+按章节执行；批量操作会顺序发送多个 `PATCH /p1/collections/episodes/{id}`。
+离线补同步遇到可重试错误即停止，余下章节保留在队列里等待下一轮。
+
 ## BangumiExtLinker + AniList 放送时刻
 
 Bangumi 的 `episode.airdate` 只有日期，subject infobox 也没有 AniList ID。

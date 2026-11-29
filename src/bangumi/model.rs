@@ -230,6 +230,8 @@ pub struct Episode {
     pub desc: Option<String>,
     #[serde(default)]
     pub duration_seconds: i32,
+    #[serde(default)]
+    pub collection_status: i32,
 }
 
 impl Episode {
@@ -261,14 +263,6 @@ impl Episode {
             _ => "其他",
         }
     }
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct UserEpisodeCollection {
-    #[serde(default)]
-    pub episode: Episode,
-    #[serde(default, rename = "type")]
-    pub state: i32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -334,8 +328,7 @@ impl<T> Default for Page<T> {
     }
 }
 
-/// `/calendar` 返回的是按星期分组的数组，与搜索分页的字段形状不同，
-/// 这里只取探索页需要的封面、标题、评分与放送日期。
+/// 日历按星期分组，与搜索分页的字段形状不同；这里只取探索页需要的数据。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CalendarDay {
     #[serde(default)]
@@ -608,7 +601,7 @@ impl From<&EpisodeComment> for CommentItem {
 }
 
 /// 吐槽时间只显示日期，够用且不会因为时区把“昨天”算错。
-fn local_date_from_unix(seconds: i64) -> String {
+pub(crate) fn local_date_from_unix(seconds: i64) -> String {
     if seconds <= 0 {
         return String::new();
     }

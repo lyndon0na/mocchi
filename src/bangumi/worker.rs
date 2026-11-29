@@ -20,9 +20,7 @@ use crate::bangumi::on_deck::{
 use crate::bangumi::snapshot::{CollectionSnapshot, PendingEpisodeWatch, SnapshotStore};
 
 const SEARCH_LIMIT: i32 = 24;
-// 搜索接口单页最多返回 20 条，探索页拉两页凑够一屏多的内容。
-const EXPLORE_PAGE: i32 = 20;
-const EXPLORE_RECENT_PAGES: i32 = 2;
+const EXPLORE_RECENT_LIMIT: i32 = 40;
 const EXPLORE_TODAY_LIMIT: usize = 30;
 // 最近约四个月（夏 + 秋两季），既包含当季新番也留住刚完结的话题作。
 const EXPLORE_RECENT_DAYS: i64 = 120;
@@ -76,7 +74,7 @@ struct ExploreFeed {
     recent: Vec<SubjectCard>,
 }
 
-/// 本机时区的 ISO 星期号：周一 = 1 … 周日 = 7，和 Bangumi `/calendar` 的
+/// 本机时区的 ISO 星期号：周一 = 1 … 周日 = 7，和 Bangumi 日历接口的
 /// `weekday.id` 对齐。取本地时间而不是 UTC，晚上 20 点后不会串到前一天。
 fn local_weekday() -> i32 {
     let seconds = std::time::SystemTime::now()
@@ -481,7 +479,7 @@ impl Worker {
     /// 旧内容再到后台刷新。部分请求失败就保留对应那一块旧数据，避免首屏
     /// 因为一个接口抖动整块消失。
     fn explore(&mut self, generation: u64) {
-        let cached = self.cache.load::<ExploreFeed>("explore", EXPLORE_TTL);
+        let cached = self.cache.load::<ExploreFeed>("explore-v2", EXPLORE_TTL);
         if let Some(cached) = &cached {
             if cached.fresh {
                 self.emit_explore(generation, cached.data.clone(), None, true);
@@ -501,34 +499,13 @@ impl Worker {
         match local_date_days_ago(EXPLORE_RECENT_DAYS) {
             None => errors.push("近期注目：无法读取本机日期".to_owned()),
             Some(since) => {
-                let mut items = Vec::new();
-                let mut complete = true;
-                for page_index in 0..EXPLORE_RECENT_PAGES {
-                    let offset = page_index * EXPLORE_PAGE;
-                    match retry_api(|| self.api.recent_subjects(&since, EXPLORE_PAGE, offset)) {
-                        Ok(page) => {
-                            let short_page = page.data.len() < EXPLORE_PAGE as usize;
-                            for item in page.data.iter().map(SubjectCard::from) {
-                                if !items
-                                    .iter()
-                                    .any(|existing: &SubjectCard| existing.id == item.id)
-                                {
-                                    items.push(item);
-                                }
-                            }
-                            if short_page {
-                                break;
-                            }
-                        }
-                        Err(error) => {
-                            errors.push(format!("近期注目：{}", error.message));
-                            complete = false;
-                            break;
-                        }
+                match retry_api(|| self.api.recent_subjects(&since, EXPLORE_RECENT_LIMIT, 0)) {
+                    Ok(page) => {
+                        recent = Some(page.data.iter().map(SubjectCard::from).collect());
                     }
-                }
-                if complete {
-                    recent = Some(items);
+                    Err(error) => {
+                        errors.push(format!("近期注目：{}", error.message));
+                    }
                 }
             }
         }
@@ -583,7 +560,7 @@ impl Worker {
             );
             return;
         }
-        let _ = self.cache.store("explore", &feed);
+        let _ = self.cache.store("explore-v2", &feed);
         self.emit_explore(generation, feed, None, true);
     }
 
@@ -624,7 +601,7 @@ impl Worker {
         }
 
         let result = self.with_auth(|api, token| {
-            api.collections(&username, collection_type, COLLECTION_LIMIT, offset, token)
+            api.collections(collection_type, COLLECTION_LIMIT, offset, token)
         });
         match result {
             Ok(page) => self.emit_collections(generation, collection_type, offset, page, None),
@@ -686,12 +663,12 @@ impl Worker {
         });
     }
 
-    fn on_deck_collections(&mut self, username: &str) -> Result<Vec<CollectionCard>, AuthError> {
+    fn on_deck_collections(&mut self) -> Result<Vec<CollectionCard>, AuthError> {
         let items = self.with_auth(|api, token| {
             let mut items = Vec::new();
             let mut offset = 0;
             loop {
-                let page = api.collections(username, 3, ON_DECK_COLLECTION_LIMIT, offset, token)?;
+                let page = api.collections(3, ON_DECK_COLLECTION_LIMIT, offset, token)?;
                 let count = page.data.len();
                 items.extend(page.data);
                 offset += count as i32;
@@ -773,11 +750,11 @@ impl Worker {
     }
 
     fn on_deck(&mut self, generation: u64) {
-        let Some(username) = self.sessions.view().map(|view| view.username) else {
+        if self.sessions.view().is_none() {
             self.emit_on_deck_error(generation, "请先登录 Bangumi".to_owned());
             return;
-        };
-        let collections = match self.on_deck_collections(&username) {
+        }
+        let collections = match self.on_deck_collections() {
             Ok(collections) => collections,
             Err(error) => {
                 if error.expired {
@@ -1059,7 +1036,7 @@ impl Worker {
     }
 
     fn episode_states(&mut self, id: i32, generation: u64) {
-        let Some(username) = self.sessions.view().map(|view| view.username) else {
+        if self.sessions.view().is_none() {
             self.emit(Event::EpisodeStates {
                 generation,
                 id,
@@ -1072,9 +1049,9 @@ impl Worker {
                 final_event: true,
             });
             return;
-        };
+        }
 
-        let collection = self.with_auth(|api, token| api.user_collection(&username, id, token));
+        let collection = self.with_auth(|api, token| api.user_collection(id, token));
         match collection {
             Ok(None) => {
                 self.emit(Event::EpisodeStates {
@@ -1098,12 +1075,13 @@ impl Worker {
                     let mut states = Vec::new();
                     let mut offset = 0;
                     loop {
-                        let page = api.episode_collections(id, 1000, offset, token)?;
+                        let page = api.episodes(id, 1000, offset, token)?;
                         let count = page.data.len();
                         states.extend(
                             page.data
                                 .into_iter()
-                                .map(|item| (item.episode.id, item.state)),
+                                .filter(|episode| episode.collection_status != 0)
+                                .map(|episode| (episode.id, episode.collection_status)),
                         );
                         offset += count as i32;
                         if count == 0 || offset >= page.total {
@@ -1173,8 +1151,8 @@ impl Worker {
 
     fn set_episode_watched(&mut self, id: i32, episode_id: i32, watched: bool, generation: u64) {
         let state = if watched { 2 } else { 0 };
-        let result = self
-            .with_auth(|api, token| api.set_episode_collections(id, &[episode_id], state, token));
+        let result =
+            self.with_auth(|api, token| api.set_episode_collections(&[episode_id], state, token));
         let (error, retryable) = match result {
             Ok(()) => (None, false),
             Err(error) => {
@@ -1226,8 +1204,7 @@ impl Worker {
         }
         let collected = target == WatchTarget::AutoCollected;
         let collection_type = target.collection_type();
-        match self.with_auth(|api, token| api.set_episode_collections(id, &[episode_id], 2, token))
-        {
+        match self.with_auth(|api, token| api.set_episode_collections(&[episode_id], 2, token)) {
             Ok(()) => self.emit(Event::ResolvedEpisodeWatch {
                 id,
                 episode_id,
@@ -1258,11 +1235,11 @@ impl Worker {
         episode_type: i32,
         retry: bool,
     ) -> Result<WatchTarget, AuthError> {
-        let Some(username) = self.sessions.view().map(|view| view.username) else {
+        if self.sessions.view().is_none() {
             return Err(AuthError::transient("请先登录 Bangumi"));
-        };
+        }
         let collection = with_auth_on(&mut self.sessions, &self.api, retry, |api, token| {
-            api.user_collection(&username, subject_id, token)
+            api.user_collection(subject_id, token)
         })?;
         if let Some(collection) = collection {
             return Ok(WatchTarget::Collected(collection.collection_type));
@@ -1317,7 +1294,7 @@ impl Worker {
             return;
         }
         let result =
-            self.with_auth(|api, token| api.set_episode_collections(id, &episode_ids, 2, token));
+            self.with_auth(|api, token| api.set_episode_collections(&episode_ids, 2, token));
         let (error, retryable) = match result {
             Ok(()) => (None, false),
             Err(error) => {
@@ -1381,7 +1358,7 @@ impl Worker {
         let result = if episode_ids.is_empty() {
             Ok(())
         } else {
-            self.with_auth(|api, token| api.set_episode_collections(id, &episode_ids, 2, token))
+            self.with_auth(|api, token| api.set_episode_collections(&episode_ids, 2, token))
         };
         let (error, retryable) = match result {
             Ok(()) => (None, false),
@@ -1407,7 +1384,7 @@ impl Worker {
         });
     }
 
-    /// 重放断网期间排队的已看状态。按 (条目, 目标状态) 合并成一次请求，
+    /// 重放断网期间排队的已看状态。按 (条目, 目标状态) 顺序写入各章节，
     /// 遇到可重试错误就停下，剩下的留到下一轮，避免离线时反复打接口。
     fn replay_episode_watches(&mut self, items: Vec<PendingEpisodeWatch>) {
         if items.is_empty() {
@@ -1531,7 +1508,7 @@ impl Worker {
                 .collect::<Vec<_>>();
             let state = if watched { 2 } else { 0 };
             let result = with_auth_on(&mut self.sessions, &sync_api, false, |api, token| {
-                api.set_episode_collections(subject_id, &episode_ids, state, token)
+                api.set_episode_collections(&episode_ids, state, token)
             });
             match result {
                 Ok(()) => {
@@ -1816,32 +1793,105 @@ mod tests {
     #[test]
     fn explore_reuses_fresh_cache_without_new_requests() {
         let server = MockServer::start();
-        let search = server.mock(|when, then| {
-            when.method(POST).path("/v0/search/subjects");
+        let trending = server.mock(|when, then| {
+            when.method(GET)
+                .path("/p1/trending/subjects")
+                .query_param("limit", "40");
             then.status(200).json_body(serde_json::json!({
                 "total": 0,
-                "limit": 20,
-                "offset": 0,
                 "data": []
             }));
         });
         let calendar = server.mock(|when, then| {
-            when.method(GET).path("/calendar");
-            then.status(200).json_body(serde_json::json!([
-                {"weekday": {"id": 1, "cn": "周一"}, "items": []}
-            ]));
+            when.method(GET).path("/p1/calendar");
+            then.status(200).json_body(serde_json::json!({
+                "1": [], "2": [], "3": [], "4": [], "5": [], "6": [], "7": []
+            }));
         });
         let (mut worker, events) = replay_worker(&server);
 
         worker.explore(1);
-        assert_eq!(search.hits(), 1);
-        assert_eq!(calendar.hits(), 1);
+        assert_eq!(trending.calls(), 1);
+        assert_eq!(calendar.calls(), 1);
         assert_eq!(events.lock().expect("events").len(), 1);
 
         worker.explore(2);
-        assert_eq!(search.hits(), 1);
-        assert_eq!(calendar.hits(), 1);
+        assert_eq!(trending.calls(), 1);
+        assert_eq!(calendar.calls(), 1);
         assert_eq!(events.lock().expect("events").len(), 2);
+    }
+
+    #[test]
+    fn explore_combines_recent_subjects_with_today() {
+        let server = MockServer::start();
+        let today = local_date_days_ago(0).expect("today");
+        let recent_info = format!(
+            "12话 / {}年{}月{}日 / 作者",
+            &today[..4],
+            &today[5..7],
+            &today[8..]
+        );
+        let trending = server.mock(|when, then| {
+            when.method(GET).path("/p1/trending/subjects");
+            then.status(200).json_body(serde_json::json!({
+                "total": 1,
+                "data": [{
+                    "subject": {
+                        "id": 100,
+                        "type": 2,
+                        "name": "Recent",
+                        "nameCN": "近期热门",
+                        "info": recent_info
+                    },
+                    "count": 100
+                }]
+            }));
+        });
+        let calendar_item = serde_json::json!({
+            "subject": {
+                "id": 200,
+                "type": 2,
+                "name": "Today",
+                "nameCN": "今日动画",
+                "info": recent_info
+            }
+        });
+        let days = (1..=7).fold(serde_json::Map::new(), |mut days, weekday| {
+            days.insert(
+                weekday.to_string(),
+                serde_json::json!([calendar_item.clone()]),
+            );
+            days
+        });
+        let calendar = server.mock(|when, then| {
+            when.method(GET).path("/p1/calendar");
+            then.status(200).json_body(serde_json::Value::Object(days));
+        });
+        let (mut worker, events) = replay_worker(&server);
+
+        worker.explore(1);
+
+        trending.assert();
+        calendar.assert();
+        let mut events = events.lock().expect("events");
+        assert_eq!(events.len(), 1);
+        match events.pop().expect("explore event") {
+            Event::Explore {
+                today,
+                recent,
+                today_label,
+                error,
+                ..
+            } => {
+                assert_eq!(error, None);
+                assert_eq!(recent.len(), 1);
+                assert_eq!(recent[0].id, 100);
+                assert_eq!(today.len(), 1);
+                assert_eq!(today[0].id, 200);
+                assert!(!today_label.is_empty());
+            }
+            _ => panic!("unexpected event"),
+        }
     }
 
     fn pending(subject_id: i32, episode_id: i32, watched: bool) -> PendingEpisodeWatch {
@@ -1914,7 +1964,7 @@ mod tests {
 
     fn mock_me(server: &MockServer) -> httpmock::Mock<'_> {
         server.mock(|when, then| {
-            when.method(GET).path("/v0/me");
+            when.method(GET).path("/p1/me");
             then.status(200).json_body(serde_json::json!({
                 "id": 1,
                 "username": "tester",
@@ -1926,17 +1976,21 @@ mod tests {
     }
 
     #[test]
-    fn replay_groups_episodes_into_one_request() {
+    fn replay_writes_grouped_episodes_in_sequence() {
         let server = MockServer::start();
         let me = mock_me(&server);
-        let patch = server.mock(|when, then| {
+        let first = server.mock(|when, then| {
             when.method(PATCH)
-                .path("/v0/users/-/collections/42/episodes")
+                .path("/p1/collections/episodes/1")
                 .header("authorization", "Bearer token")
-                .json_body(serde_json::json!({
-                    "episode_id": [1, 2],
-                    "type": 2
-                }));
+                .json_body(serde_json::json!({"type": 2}));
+            then.status(204);
+        });
+        let second = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/p1/collections/episodes/2")
+                .header("authorization", "Bearer token")
+                .json_body(serde_json::json!({"type": 2}));
             then.status(204);
         });
         let (mut worker, events) = replay_worker(&server);
@@ -1944,8 +1998,8 @@ mod tests {
         worker.replay_episode_watches(vec![pending(42, 1, true), pending(42, 2, true)]);
 
         me.assert();
-        patch.assert();
-        assert_eq!(patch.calls(), 1);
+        first.assert();
+        second.assert();
         let events = events.lock().expect("events");
         let synced = events
             .iter()
@@ -1965,8 +2019,7 @@ mod tests {
         let server = MockServer::start();
         let me = mock_me(&server);
         let patch = server.mock(|when, then| {
-            when.method(PATCH)
-                .path("/v0/users/-/collections/42/episodes");
+            when.method(PATCH).path("/p1/collections/episodes/1");
             then.status(404)
                 .json_body(serde_json::json!({"title": "Not Found"}));
         });
@@ -1992,8 +2045,7 @@ mod tests {
         let server = MockServer::start();
         let me = mock_me(&server);
         let patch = server.mock(|when, then| {
-            when.method(PATCH)
-                .path("/v0/users/-/collections/42/episodes");
+            when.method(PATCH).path("/p1/collections/episodes/1");
             then.status(503);
         });
         let (mut worker, events) = replay_worker(&server);
@@ -2030,37 +2082,96 @@ mod tests {
             .expect("resolve event")
     }
 
-    fn mock_subject(server: &MockServer, total_episodes: i32) -> httpmock::Mock<'_> {
+    fn mock_subject(
+        server: &MockServer,
+        total_episodes: i32,
+        collection_type: i32,
+    ) -> httpmock::Mock<'_> {
+        let interest = (collection_type > 0)
+            .then(|| serde_json::json!({"type": collection_type, "epStatus": 3}));
         server.mock(|when, then| {
-            when.method(GET).path("/v0/subjects/42");
+            when.method(GET)
+                .path("/p1/subjects/42")
+                .header("authorization", "Bearer token");
             then.status(200).json_body(serde_json::json!({
                 "id": 42,
                 "type": 2,
                 "name": "Test",
-                "name_cn": "",
+                "nameCN": "",
                 "summary": "",
-                "total_episodes": total_episodes
+                "eps": total_episodes,
+                "interest": interest
             }));
         })
+    }
+
+    #[test]
+    fn episode_states_reads_private_interest_and_episode_pages() {
+        let server = MockServer::start();
+        let me = mock_me(&server);
+        let subject = mock_subject(&server, 12, 3);
+        let first = server.mock(|when, then| {
+            when.method(GET)
+                .path("/p1/subjects/42/episodes")
+                .query_param("limit", "1000")
+                .query_param("offset", "0");
+            then.status(200).json_body(serde_json::json!({
+                "total": 3,
+                "data": [
+                    {"id": 101, "subjectID": 42, "sort": 1, "collection": {"status": 2}},
+                    {"id": 102, "subjectID": 42, "sort": 2, "collection": {"status": 0}}
+                ]
+            }));
+        });
+        let second = server.mock(|when, then| {
+            when.method(GET)
+                .path("/p1/subjects/42/episodes")
+                .query_param("limit", "1000")
+                .query_param("offset", "2");
+            then.status(200).json_body(serde_json::json!({
+                "total": 3,
+                "data": [
+                    {"id": 103, "subjectID": 42, "sort": 3, "collection": {"status": 1}}
+                ]
+            }));
+        });
+        let (mut worker, events) = replay_worker(&server);
+
+        worker.restore_session();
+        worker.episode_states(42, 7);
+
+        me.assert();
+        subject.assert();
+        first.assert();
+        second.assert();
+        let events = events.lock().expect("events");
+        let state = events
+            .iter()
+            .find_map(|event| match event {
+                Event::EpisodeStates {
+                    states,
+                    collected,
+                    watched_total,
+                    collection_type,
+                    ..
+                } => Some((states.clone(), *collected, *watched_total, *collection_type)),
+                _ => None,
+            })
+            .expect("episode states");
+        assert_eq!(state, (Some(vec![(101, 2), (103, 1)]), true, 3, 3));
     }
 
     #[test]
     fn resolve_leaves_uncollected_multi_episode_on_device() {
         let server = MockServer::start();
         let me = mock_me(&server);
-        let collection = server.mock(|when, then| {
-            when.method(GET).path("/v0/users/tester/collections/42");
-            then.status(404)
-                .json_body(serde_json::json!({"title": "Not Found"}));
-        });
-        let subject = mock_subject(&server, 12);
+        let subject = mock_subject(&server, 12, 0);
         let create = server.mock(|when, then| {
-            when.method(POST).path("/v0/users/-/collections/42");
+            when.method(PUT).path("/p1/collections/subjects/42");
             then.status(204);
         });
         let patch = server.mock(|when, then| {
-            when.method(PATCH)
-                .path("/v0/users/-/collections/42/episodes");
+            when.method(PATCH).path("/p1/collections/episodes/7");
             then.status(204);
         });
         let (mut worker, events) = replay_worker(&server);
@@ -2069,8 +2180,7 @@ mod tests {
         worker.resolve_episode_watch(42, 7, 0);
 
         me.assert();
-        collection.assert();
-        subject.assert();
+        assert_eq!(subject.calls(), 2);
         assert_eq!(create.calls(), 0);
         assert_eq!(patch.calls(), 0);
         let (collected, collection_type, local_only, error) = resolved_event(&events);
@@ -2084,22 +2194,17 @@ mod tests {
     fn resolve_marks_uncollected_movie_as_watched() {
         let server = MockServer::start();
         let me = mock_me(&server);
-        let collection = server.mock(|when, then| {
-            when.method(GET).path("/v0/users/tester/collections/42");
-            then.status(404)
-                .json_body(serde_json::json!({"title": "Not Found"}));
-        });
-        let subject = mock_subject(&server, 1);
+        let subject = mock_subject(&server, 1, 0);
         let create = server.mock(|when, then| {
-            when.method(POST)
-                .path("/v0/users/-/collections/42")
+            when.method(PUT)
+                .path("/p1/collections/subjects/42")
                 .json_body(serde_json::json!({"type": 2}));
             then.status(204);
         });
         let patch = server.mock(|when, then| {
             when.method(PATCH)
-                .path("/v0/users/-/collections/42/episodes")
-                .json_body(serde_json::json!({"episode_id": [7], "type": 2}));
+                .path("/p1/collections/episodes/7")
+                .json_body(serde_json::json!({"type": 2}));
             then.status(204);
         });
         let (mut worker, events) = replay_worker(&server);
@@ -2108,8 +2213,7 @@ mod tests {
         worker.resolve_episode_watch(42, 7, 0);
 
         me.assert();
-        collection.assert();
-        subject.assert();
+        assert_eq!(subject.calls(), 2);
         create.assert();
         patch.assert();
         let (collected, collection_type, local_only, error) = resolved_event(&events);
@@ -2123,21 +2227,13 @@ mod tests {
     fn resolve_keeps_existing_collection_type() {
         let server = MockServer::start();
         let me = mock_me(&server);
-        let collection = server.mock(|when, then| {
-            when.method(GET).path("/v0/users/tester/collections/42");
-            then.status(200).json_body(serde_json::json!({
-                "subject_id": 42,
-                "type": 5,
-                "ep_status": 3
-            }));
-        });
+        let collection = mock_subject(&server, 12, 5);
         let create = server.mock(|when, then| {
-            when.method(POST).path("/v0/users/-/collections/42");
+            when.method(PUT).path("/p1/collections/subjects/42");
             then.status(204);
         });
         let patch = server.mock(|when, then| {
-            when.method(PATCH)
-                .path("/v0/users/-/collections/42/episodes");
+            when.method(PATCH).path("/p1/collections/episodes/7");
             then.status(204);
         });
         let (mut worker, events) = replay_worker(&server);
@@ -2160,14 +2256,9 @@ mod tests {
     fn resolve_keeps_special_episode_local() {
         let server = MockServer::start();
         let me = mock_me(&server);
-        let collection = server.mock(|when, then| {
-            when.method(GET).path("/v0/users/tester/collections/42");
-            then.status(404)
-                .json_body(serde_json::json!({"title": "Not Found"}));
-        });
+        let subject = mock_subject(&server, 12, 0);
         let patch = server.mock(|when, then| {
-            when.method(PATCH)
-                .path("/v0/users/-/collections/42/episodes");
+            when.method(PATCH).path("/p1/collections/episodes/1");
             then.status(204);
         });
         let (mut worker, events) = replay_worker(&server);
@@ -2176,7 +2267,7 @@ mod tests {
         worker.resolve_episode_watch(42, 7, 1);
 
         me.assert();
-        collection.assert();
+        subject.assert();
         assert_eq!(patch.calls(), 0);
         let (_, _, local_only, error) = resolved_event(&events);
         assert!(local_only);
@@ -2187,19 +2278,13 @@ mod tests {
     fn replay_moves_uncollected_multi_episode_to_local() {
         let server = MockServer::start();
         let me = mock_me(&server);
-        let collection = server.mock(|when, then| {
-            when.method(GET).path("/v0/users/tester/collections/42");
-            then.status(404)
-                .json_body(serde_json::json!({"title": "Not Found"}));
-        });
-        let subject = mock_subject(&server, 12);
+        let subject = mock_subject(&server, 12, 0);
         let create = server.mock(|when, then| {
-            when.method(POST).path("/v0/users/-/collections/42");
+            when.method(PUT).path("/p1/collections/subjects/42");
             then.status(204);
         });
         let patch = server.mock(|when, then| {
-            when.method(PATCH)
-                .path("/v0/users/-/collections/42/episodes");
+            when.method(PATCH).path("/p1/collections/episodes/1");
             then.status(204);
         });
         let (mut worker, events) = replay_worker(&server);
@@ -2209,8 +2294,7 @@ mod tests {
         worker.replay_episode_watches(vec![item]);
 
         me.assert();
-        collection.assert();
-        subject.assert();
+        assert_eq!(subject.calls(), 2);
         assert_eq!(create.calls(), 0);
         assert_eq!(patch.calls(), 0);
         let events = events.lock().expect("events");
@@ -2228,21 +2312,15 @@ mod tests {
     fn replay_marks_uncollected_movie_as_watched() {
         let server = MockServer::start();
         let me = mock_me(&server);
-        let collection = server.mock(|when, then| {
-            when.method(GET).path("/v0/users/tester/collections/42");
-            then.status(404)
-                .json_body(serde_json::json!({"title": "Not Found"}));
-        });
-        let subject = mock_subject(&server, 1);
+        let subject = mock_subject(&server, 1, 0);
         let create = server.mock(|when, then| {
-            when.method(POST)
-                .path("/v0/users/-/collections/42")
+            when.method(PUT)
+                .path("/p1/collections/subjects/42")
                 .json_body(serde_json::json!({"type": 2}));
             then.status(204);
         });
         let patch = server.mock(|when, then| {
-            when.method(PATCH)
-                .path("/v0/users/-/collections/42/episodes");
+            when.method(PATCH).path("/p1/collections/episodes/1");
             then.status(204);
         });
         let (mut worker, events) = replay_worker(&server);
@@ -2252,8 +2330,7 @@ mod tests {
         worker.replay_episode_watches(vec![item]);
 
         me.assert();
-        collection.assert();
-        subject.assert();
+        assert_eq!(subject.calls(), 2);
         create.assert();
         patch.assert();
         let events = events.lock().expect("events");
@@ -2272,16 +2349,15 @@ mod tests {
         let server = MockServer::start();
         let me = mock_me(&server);
         let collection = server.mock(|when, then| {
-            when.method(GET).path("/v0/users/tester/collections/42");
+            when.method(GET).path("/p1/subjects/42");
             then.status(503);
         });
         let create = server.mock(|when, then| {
-            when.method(POST).path("/v0/users/-/collections/42");
+            when.method(PUT).path("/p1/collections/subjects/42");
             then.status(204);
         });
         let patch = server.mock(|when, then| {
-            when.method(PATCH)
-                .path("/v0/users/-/collections/42/episodes");
+            when.method(PATCH).path("/p1/collections/episodes/1");
             then.status(204);
         });
         let (mut worker, events) = replay_worker(&server);
@@ -2306,17 +2382,21 @@ mod tests {
     }
 
     #[test]
-    fn upload_local_watches_sends_one_batch() {
+    fn upload_local_watches_writes_each_episode() {
         let server = MockServer::start();
         let me = mock_me(&server);
-        let patch = server.mock(|when, then| {
+        let first = server.mock(|when, then| {
             when.method(PATCH)
-                .path("/v0/users/-/collections/42/episodes")
+                .path("/p1/collections/episodes/1")
                 .header("authorization", "Bearer token")
-                .json_body(serde_json::json!({
-                    "episode_id": [1, 2],
-                    "type": 2
-                }));
+                .json_body(serde_json::json!({"type": 2}));
+            then.status(204);
+        });
+        let second = server.mock(|when, then| {
+            when.method(PATCH)
+                .path("/p1/collections/episodes/2")
+                .header("authorization", "Bearer token")
+                .json_body(serde_json::json!({"type": 2}));
             then.status(204);
         });
         let (mut worker, events) = replay_worker(&server);
@@ -2325,8 +2405,8 @@ mod tests {
         worker.upload_local_watches(42, vec![1, 2]);
 
         me.assert();
-        patch.assert();
-        assert_eq!(patch.calls(), 1);
+        first.assert();
+        second.assert();
         let events = events.lock().expect("events");
         let uploaded = events
             .iter()
