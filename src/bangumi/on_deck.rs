@@ -3,7 +3,7 @@
 //! 输入是在看收藏、当前放送日历和剧集列表，输出两类条目：
 //! - `update`：正在放送，且下一集已经播出但还没看；
 //! - `waiting`：正在放送但已经追平，等下一集播出；
-//! - `continue`：已不在放送表里，但最近更新过收藏进度、还有没看的集。
+//! - `continue`：已不在本周放送日历里，但最近更新过收藏进度、还有没看的集。
 //!
 //! 这里只做纯计算，网络与缓存留在 worker，方便用固定日期做测试。
 
@@ -17,7 +17,7 @@ use crate::bangumi::model::{CollectionCard, Episode};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OnDeckItem {
     /// `update`：正在放送且有新集；`waiting`：已追平、等下一集；`continue`：
-    /// 已完结但最近更新过进度、还有没看的集。
+    /// 不在本周放送日历里但最近更新过进度、还有没看的集。
     pub kind: String,
     pub subject_id: i32,
     pub title: String,
@@ -86,20 +86,29 @@ pub(crate) fn main_episodes(episodes: &[Episode]) -> Vec<&Episode> {
     main
 }
 
-fn is_aired(episode: &Episode, today: &str, schedule: Option<&AiringSchedule>, now: i64) -> bool {
-    if now > 0 {
-        if let Some(airing_at) = schedule.and_then(|schedule| schedule.airing_at(episode.ep)) {
-            return airing_at <= now;
-        }
-        if let Some(airing_at) = schedule.and_then(|schedule| schedule.airing_at(episode.sort)) {
-            return airing_at <= now;
-        }
-    }
+fn airdate_is_aired(episode: &Episode, today: &str) -> bool {
     episode
         .airdate
         .as_deref()
         .map(|airdate| airdate.is_empty() || airdate <= today)
         .unwrap_or(true)
+}
+
+fn schedule_airing_at(episode: &Episode, schedule: Option<&AiringSchedule>) -> Option<i64> {
+    schedule
+        .and_then(|schedule| schedule.airing_at(episode.ep))
+        .or_else(|| schedule.and_then(|schedule| schedule.airing_at(episode.sort)))
+}
+
+fn is_aired(episode: &Episode, today: &str, schedule: Option<&AiringSchedule>, now: i64) -> bool {
+    let airdate_aired = airdate_is_aired(episode, today);
+    if now > 0 {
+        if let Some(airing_at) = schedule_airing_at(episode, schedule) {
+            // 改档后 Bangumi 日期可能晚于 AniList 的旧时刻，两者都到点才算已播。
+            return airdate_aired && airing_at <= now;
+        }
+    }
+    airdate_aired
 }
 
 fn has_future_episode(
@@ -108,21 +117,25 @@ fn has_future_episode(
     schedule: Option<&AiringSchedule>,
     now: i64,
 ) -> bool {
-    episodes.iter().any(|episode| {
-        if now > 0 {
-            if let Some(airing_at) = schedule.and_then(|schedule| schedule.airing_at(episode.ep)) {
-                return airing_at > now;
-            }
-            if let Some(airing_at) = schedule.and_then(|schedule| schedule.airing_at(episode.sort))
-            {
-                return airing_at > now;
-            }
-        }
-        episode
-            .airdate
-            .as_deref()
-            .is_some_and(|airdate| !airdate.is_empty() && airdate > today)
-    })
+    episodes
+        .iter()
+        .any(|episode| !is_aired(episode, today, schedule, now))
+}
+
+/// 已播时刻与 Bangumi 日期冲突时不再返回旧时刻，让首页按日期等待。
+fn display_airing_at(
+    episode: &Episode,
+    today: &str,
+    schedule: Option<&AiringSchedule>,
+    now: i64,
+) -> i64 {
+    let Some(airing_at) = schedule_airing_at(episode, schedule) else {
+        return 0;
+    };
+    if now > 0 && airing_at <= now && !airdate_is_aired(episode, today) {
+        return 0;
+    }
+    airing_at
 }
 
 fn is_recent(updated_at: &str, cutoff: &str) -> bool {
@@ -176,9 +189,12 @@ pub fn build_on_deck_at(
             continue;
         }
 
-        let in_calendar = calendar.is_some_and(|ids| ids.contains(&subject.id));
         let schedule = airtimes.get(&subject.id);
-        let airing = in_calendar || has_future_episode(&main, today, schedule, now);
+        // 可用日历时以本周放送表为准，未来集日期可能是停播前的旧排期。
+        let airing = match calendar {
+            Some(ids) => ids.contains(&subject.id),
+            None => has_future_episode(&main, today, schedule, now),
+        };
         let watched = collection.ep_status.max(0) as usize;
         let aired = main
             .iter()
@@ -204,8 +220,8 @@ pub fn build_on_deck_at(
                 ("update", *latest, unwatched)
             }
         } else {
-            // 完结番只保留「最近更新过状态」的条目：用户刚补过进度，
-            // 但没看完；很久没动静的完结收藏不再占据首页。
+            // 停播或完结番只保留「最近更新过状态」的条目：用户刚补过进度，
+            // 但没看完；很久没动静的收藏不再占据首页。
             let recent =
                 recent_cutoff.is_some_and(|cutoff| is_recent(&collection.updated_at, cutoff));
             if !recent || watched >= main.len() {
@@ -230,11 +246,7 @@ pub fn build_on_deck_at(
             .and_then(|episode| episode.airdate.clone())
             .unwrap_or_default();
         let next_airing_at = next
-            .and_then(|episode| {
-                schedule
-                    .and_then(|schedule| schedule.airing_at(episode.ep))
-                    .or_else(|| schedule.and_then(|schedule| schedule.airing_at(episode.sort)))
-            })
+            .map(|episode| display_airing_at(episode, today, schedule, now))
             .unwrap_or(0);
         // 时间轴不受「当前还有未看集」影响：取本篇里第一集尚未播出的。
         let upcoming = main
@@ -255,11 +267,7 @@ pub fn build_on_deck_at(
             .and_then(|episode| episode.airdate.clone())
             .unwrap_or_default();
         let upcoming_airing_at = upcoming
-            .and_then(|episode| {
-                schedule
-                    .and_then(|schedule| schedule.airing_at(episode.ep))
-                    .or_else(|| schedule.and_then(|schedule| schedule.airing_at(episode.sort)))
-            })
+            .map(|episode| display_airing_at(episode, today, schedule, now))
             .unwrap_or(0);
 
         items.push(OnDeckItem {
@@ -619,6 +627,83 @@ mod tests {
         assert_eq!(items[0].next_episode, 2.0);
         assert_eq!(items[0].unwatched, 2);
         assert_eq!(items[0].total_episodes, 3);
+    }
+
+    #[test]
+    fn paused_show_with_future_episodes_is_kept_as_continue() {
+        let mut list = (1..=9)
+            .map(|number| {
+                let airdate = if number == 9 {
+                    "2026-11-09"
+                } else {
+                    "2026-10-05"
+                };
+                episode(number, number as f64, airdate)
+            })
+            .collect::<Vec<_>>();
+        list.push(episode(10, 10.0, "2026-11-23"));
+        let collections = [collection(1, 8, "2026-11-15T10:00:00+08:00")];
+        let items = build_on_deck(
+            &collections,
+            &episodes(list),
+            Some(&calendar(2)),
+            today(),
+            Some("2026-11-02"),
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, "continue");
+        assert_eq!(items[0].next_episode, 9.0);
+        assert_eq!(items[0].unwatched, 2);
+        assert!(build_backlog(&collections, &items).is_empty());
+    }
+
+    #[test]
+    fn paused_show_without_recent_progress_is_not_listed() {
+        let list = vec![episode(1, 1.0, "2026-11-09"), episode(2, 2.0, "2026-11-23")];
+        let collections = [collection(1, 1, "2026-10-15T10:00:00+08:00")];
+        let items = build_on_deck(
+            &collections,
+            &episodes(list),
+            Some(&calendar(2)),
+            today(),
+            Some("2026-11-02"),
+        );
+        assert!(items.is_empty());
+        let backlog = build_backlog(&collections, &items);
+        assert_eq!(backlog.len(), 1);
+        assert_eq!(backlog[0].subject_id, 1);
+    }
+
+    #[test]
+    fn bangumi_airdate_waits_when_anilist_schedule_is_stale() {
+        let list = (1..=9)
+            .map(|number| {
+                let airdate = if number == 9 {
+                    "2026-12-05"
+                } else {
+                    "2026-11-21"
+                };
+                episode(number, number as f64, airdate)
+            })
+            .collect::<Vec<_>>();
+        let now = 1_800_000_000;
+        let airtimes = schedule(1, &[(9, now - 3600)]);
+        let items = build_on_deck_at(
+            &[collection(1, 8, "2026-11-25T10:00:00+08:00")],
+            &episodes(list),
+            Some(&calendar(1)),
+            "2026-11-29",
+            None,
+            &airtimes,
+            now,
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, "waiting");
+        assert_eq!(items[0].next_episode, 9.0);
+        assert_eq!(items[0].next_airdate, "2026-12-05");
+        assert_eq!(items[0].next_airing_at, 0);
+        assert_eq!(items[0].latest_aired_number, "8");
+        assert_eq!(items[0].unwatched, 0);
     }
 
     #[test]

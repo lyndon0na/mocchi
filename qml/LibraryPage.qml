@@ -488,6 +488,7 @@ Item {
                 && (update.next_airing_at || 0) > 0
                 && (update.next_airing_at || 0) <= now
                 && (update.next_episode || 0) > 0
+                && (!update.next_airdate || update.next_airdate <= page.isoDayAt(now))
             if (dueWaiting) {
                 update = page.cloneObject(update)
                 update.kind = "update"

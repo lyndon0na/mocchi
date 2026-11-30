@@ -14,6 +14,7 @@ use crate::bangumi::model::{
 };
 
 const DEFAULT_PRIVATE_API_BASE: &str = "https://next.bgm.tv";
+const DEFAULT_PUBLIC_API_BASE: &str = "https://api.bgm.tv";
 const DEFAULT_OAUTH_BASE: &str = "https://bgm.tv";
 /// 两次请求之间的最小间隔。Bangumi 没有公开配额，宁可慢一点也不要连发。
 const DEFAULT_MIN_INTERVAL: Duration = Duration::from_millis(250);
@@ -499,6 +500,7 @@ pub struct BangumiClient {
     agent: ureq::Agent,
     gate: Arc<RequestGate>,
     private_base: String,
+    public_base: String,
     pub oauth_base: String,
     client_id: Option<String>,
     client_secret: Option<String>,
@@ -515,6 +517,10 @@ impl BangumiClient {
 
         let private_base = std::env::var("ANI_BANGUMI_PRIVATE_API")
             .unwrap_or_else(|_| DEFAULT_PRIVATE_API_BASE.to_owned())
+            .trim_end_matches('/')
+            .to_owned();
+        let public_base = std::env::var("ANI_BANGUMI_PUBLIC_API")
+            .unwrap_or_else(|_| DEFAULT_PUBLIC_API_BASE.to_owned())
             .trim_end_matches('/')
             .to_owned();
         let oauth_base = std::env::var("ANI_BANGUMI_OAUTH")
@@ -537,6 +543,7 @@ impl BangumiClient {
             agent: ureq::Agent::new_with_config(config),
             gate: Arc::new(RequestGate::new()),
             private_base,
+            public_base,
             oauth_base,
             client_id,
             client_secret,
@@ -559,6 +566,7 @@ impl BangumiClient {
             agent: ureq::Agent::new_with_config(config),
             gate: Arc::clone(&self.gate),
             private_base: self.private_base.clone(),
+            public_base: self.public_base.clone(),
             oauth_base: self.oauth_base.clone(),
             client_id: self.client_id.clone(),
             client_secret: self.client_secret.clone(),
@@ -764,7 +772,15 @@ impl BangumiClient {
 
     pub fn me(&self, token: &str) -> Result<User, ApiError> {
         let url = format!("{}/p1/me", self.private_base);
-        self.get(&url, Some(token))
+        match self.get(&url, Some(token)) {
+            // 2026-11-30 的私有接口更新后，带 Bearer 令牌访问 /p1/me 会返回 500；
+            // 会话校验先退回公开接口，避免整个账号相关界面都无法刷新。
+            Err(error) if (500..600).contains(&error.status) => {
+                let fallback = format!("{}/v0/me", self.public_base);
+                self.get(&fallback, Some(token))
+            }
+            result => result,
+        }
     }
 
     pub fn authorize_url(&self, redirect_uri: &str, state: &str) -> Result<String, ApiError> {
@@ -917,6 +933,7 @@ impl BangumiClient {
             agent: ureq::Agent::new_with_config(config),
             gate: Arc::new(RequestGate::disabled()),
             private_base: base.clone(),
+            public_base: base.clone(),
             oauth_base: base,
             client_id: Some("client".to_owned()),
             client_secret: Some("secret".to_owned()),
@@ -938,6 +955,10 @@ fn decode<T: DeserializeOwned>(
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
         let body = response.body_mut().read_to_string().unwrap_or_default();
+        if debug_enabled() {
+            let preview = body.chars().take(500).collect::<String>();
+            eprintln!("[bangumi] HTTP {status} 响应：{preview}");
+        }
         return Err(api_error_from_body(status, &body));
     }
     response
@@ -1093,6 +1114,7 @@ mod tests {
             agent: ureq::Agent::new_with_config(config),
             gate: Arc::new(gate),
             private_base: server.base_url(),
+            public_base: server.base_url(),
             oauth_base: server.base_url(),
             client_id: Some("client".to_owned()),
             client_secret: Some("secret".to_owned()),
@@ -1312,6 +1334,37 @@ mod tests {
         assert!(error.is_unauthorized());
         assert!(!error.message.contains("secret-token"));
         assert!(error.message.contains("need Login"));
+    }
+
+    #[test]
+    fn me_falls_back_to_public_profile_when_private_endpoint_errors() {
+        let server = MockServer::start();
+        let private = server.mock(|when, then| {
+            when.method(GET).path("/p1/me");
+            then.status(500).json_body(serde_json::json!({
+                "error": "Internal Server Error",
+                "statusCode": 500
+            }));
+        });
+        let public = server.mock(|when, then| {
+            when.method(GET)
+                .path("/v0/me")
+                .header("authorization", "Bearer token");
+            then.status(200).json_body(serde_json::json!({
+                "id": 42,
+                "username": "alice",
+                "nickname": "爱丽丝",
+                "avatar": {"medium": "https://example.invalid/a.jpg"},
+                "sign": ""
+            }));
+        });
+
+        let user = client(&server).me("token").expect("fallback profile");
+        assert_eq!(user.id, 42);
+        assert_eq!(user.username, "alice");
+        assert_eq!(user.nickname, "爱丽丝");
+        private.assert();
+        public.assert();
     }
 
     #[test]

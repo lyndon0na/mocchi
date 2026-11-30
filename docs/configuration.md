@@ -82,10 +82,12 @@ cargo test -p ani-bt
 - `ANI_BANGUMI_PRIVATE_API`：覆盖 Bangumi Private API 基地址（默认
   `https://next.bgm.tv`，搜索、日历、条目、剧集、收藏与章节吐槽均走 `/p1/*`；
   测试时可指向本地 mock）
+- `ANI_BANGUMI_PUBLIC_API`：覆盖 Bangumi 公开 API 基地址（默认
+  `https://api.bgm.tv`；仅当 `/p1/me` 服务端故障时，会话校验退回 `/v0/me`）
 - `ANI_BANGUMI_OAUTH`：覆盖 OAuth 地址（测试时指向本地 mock）
 - `ANI_BANGUMI_UA`：覆盖请求 User-Agent
 - `ANI_BANGUMI_DEBUG=1`：把每次 Bangumi 请求的地址、状态码与耗时打印到 stderr，
-  用于区分限流、超时和服务端错误
+  非 2xx 时附带截断的响应体，用于区分限流、超时和服务端错误
 - `ANI_ANILIST_API`：覆盖 AniList GraphQL 地址（默认
   `https://graphql.anilist.co`，测试时指向本地 mock）
 - `ANI_BANGUMI_EXTLINKER_URL`：覆盖 BangumiExtLinker 映射表地址（默认

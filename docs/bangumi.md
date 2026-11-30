@@ -48,6 +48,11 @@ M1 已支持剧集已看、收藏分类、评分与短评回写。写入需要 B
 按章节执行；批量操作会顺序发送多个 `PATCH /p1/collections/episodes/{id}`。
 离线补同步遇到可重试错误即停止，余下章节保留在队列里等待下一轮。
 
+2026-11-30 的接口更新后，携带 Bearer 令牌访问 `/p1/me` 会返回 500（同版本的
+`/p1/users/{username}` 也一样），而收藏、条目等其余带鉴权的 `/p1/*` 接口仍正常。
+会话校验遇到 `/p1/me` 的 5xx 时会退回公开接口 `https://api.bgm.tv/v0/me`
+读取昵称与头像；401 仍然表示令牌失效，不会触发回退。
+
 ## BangumiExtLinker + AniList 放送时刻
 
 Bangumi 的 `episode.airdate` 只有日期，subject infobox 也没有 AniList ID。
@@ -62,7 +67,9 @@ ID 也要按原文标题、开始年份和集数校验，指向同一系列的�
 新增集数或失败退避到期时重新查询。已经建立过映射的条目，资源搜索也会复用缓存里
 的 AniList 原文 / 罗马音 / 英文标题，不会为搜索额外请求 AniList。
 `airingAt` 转成本机时区显示；没有可靠时刻的番仍按 Bangumi 日期判断
-（`airdate <= 今天` 算已播），不会因为 AniList 缺数据晚一天。
+（`airdate <= 今天` 算已播），不会因为 AniList 缺数据晚一天。Bangumi 改档后
+AniList 可能仍保留旧时刻，因此只有 Bangumi 日期和 `airingAt` 都到点才算已播；
+冲突时首页按 Bangumi 日期等待，不会提前进入待看。
 
 首页打开、窗口重新获得焦点时会按当前时间重算；一直开着时，按最近的 `airingAt`
 设置一次性定时器，到点后把已播的「等更新」条目挪回待看，再排下一个时刻，不做
