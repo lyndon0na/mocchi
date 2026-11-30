@@ -18,6 +18,7 @@ use crate::bangumi::on_deck::{
     build_backlog, build_on_deck_at, main_episodes, BacklogItem, OnDeckItem,
 };
 use crate::bangumi::snapshot::{CollectionSnapshot, PendingEpisodeWatch, SnapshotStore};
+use crate::bangumi::thumbnails::ThumbnailResolver;
 
 const SEARCH_LIMIT: i32 = 24;
 const EXPLORE_RECENT_LIMIT: i32 = 40;
@@ -118,6 +119,10 @@ pub enum Command {
     Episodes {
         id: i32,
         offset: i32,
+        generation: u64,
+    },
+    EpisodeThumbnails {
+        id: i32,
         generation: u64,
     },
     EpisodeComments {
@@ -255,6 +260,12 @@ pub enum Event {
         error: Option<String>,
         final_event: bool,
     },
+    EpisodeThumbnails {
+        generation: u64,
+        id: i32,
+        /// 集号 -> 缩略图 URL；没有可靠数据时为空。
+        thumbs: Vec<(i32, String)>,
+    },
     EpisodeComments {
         generation: u64,
         episode_id: i32,
@@ -345,6 +356,7 @@ pub fn spawn(events: Arc<Mutex<Vec<Event>>>) -> Sender<Command> {
 struct Worker {
     api: BangumiClient,
     airtime: AirtimeResolver,
+    thumbs: ThumbnailResolver,
     sessions: SessionManager,
     cache: Cache,
     snapshot: SnapshotStore,
@@ -356,6 +368,7 @@ impl Worker {
         Self {
             api: BangumiClient::new(),
             airtime: AirtimeResolver::new(),
+            thumbs: ThumbnailResolver::new(),
             sessions: SessionManager::with_keyring(),
             cache: Cache::new(),
             snapshot: SnapshotStore::new(),
@@ -980,6 +993,43 @@ impl Worker {
                 });
             }
         }
+    }
+
+    /// AniList 分集缩略图。条目映射复用放送时刻的缓存；没有匹配时返回
+    /// 空表，界面继续用占位图。
+    fn episode_thumbnails(&mut self, id: i32, generation: u64) {
+        let request = self
+            .cache
+            .load::<SubjectDetail>(&format!("subject-{id}"), Duration::ZERO)
+            .map(|cached| cached.data)
+            .map(|subject| AirtimeRequest {
+                subject_id: id,
+                title: if subject.name.trim().is_empty() {
+                    subject.title().to_owned()
+                } else {
+                    subject.name
+                },
+                year: subject
+                    .date
+                    .as_deref()
+                    .and_then(|date| date.get(0..4))
+                    .and_then(|year| year.parse::<i32>().ok()),
+                episodes: if subject.total_episodes > 0 {
+                    subject.total_episodes
+                } else {
+                    subject.eps
+                },
+            });
+        let thumbs = request
+            .and_then(|request| self.airtime.media_id(&request))
+            .and_then(|media_id| self.thumbs.resolve(media_id))
+            .map(|map| map.by_episode.into_iter().collect::<Vec<_>>())
+            .unwrap_or_default();
+        self.emit(Event::EpisodeThumbnails {
+            generation,
+            id,
+            thumbs,
+        });
     }
 
     /// 章节吐槽：先出 30 分钟内的缓存，再补一次网络刷新。
@@ -1663,6 +1713,9 @@ fn run(receiver: Receiver<Command>, events: Arc<Mutex<Vec<Event>>>) {
                 offset,
                 generation,
             } => worker.episodes(id, offset, generation),
+            Command::EpisodeThumbnails { id, generation } => {
+                worker.episode_thumbnails(id, generation)
+            }
             Command::EpisodeComments {
                 episode_id,
                 generation,
@@ -1774,6 +1827,7 @@ mod tests {
     use crate::bangumi::cache::Cache;
     use crate::bangumi::snapshot::PendingEpisodeWatch;
     use crate::bangumi::snapshot::SnapshotStore;
+    use crate::bangumi::thumbnails::ThumbnailResolver;
     use crate::secret::MemoryStore;
 
     #[test]
@@ -1952,6 +2006,7 @@ mod tests {
         let worker = Worker {
             api: BangumiClient::for_test(server.base_url()),
             airtime: crate::bangumi::airtime::AirtimeResolver::disabled(),
+            thumbs: ThumbnailResolver::disabled(),
             sessions: SessionManager::with_store(Box::new(MemoryStore::with_secret(
                 &stored_session(),
             ))),

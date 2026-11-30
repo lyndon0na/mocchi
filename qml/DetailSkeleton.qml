@@ -19,6 +19,7 @@ Item {
     property int gridColumns: Math.max(4, Math.min(10, Math.floor(gridWidth / 160)))
     property real tileWidth: gridColumns > 0
         ? (gridWidth - gridColumns * theme.gapSm) / gridColumns : 0
+    property bool compactTiles: true
 
     function videoBar(alpha) {
         return Qt.rgba(theme.videoText.r, theme.videoText.g,
@@ -206,6 +207,7 @@ Item {
                 delegate: EpisodeSkeletonTile {
                     theme: root.theme
                     tileWidth: root.tileWidth
+                    compact: root.compactTiles
                 }
             }
         }

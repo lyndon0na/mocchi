@@ -72,7 +72,12 @@ Item {
     // 预留滚动条宽度，避免最右一列被悬浮滚动条压住。
     readonly property real gridWidth: Math.max(0, contentWidth - theme.gapLg * 2
                                                - theme.scrollBarThickness)
-    readonly property int gridColumns: Math.max(4, Math.min(10, Math.floor(gridWidth / 160)))
+    // 只有本篇可能带 AniList 缩略图；其余分类固定用紧凑网格。
+    readonly property bool episodeThumbsActive: activeType === 0
+        && (bangumi ? bangumi.episodeThumbsActive === true : false)
+    readonly property int gridColumns: page.episodeThumbsActive
+        ? Math.max(2, Math.min(8, Math.floor(gridWidth / 220)))
+        : Math.max(4, Math.min(10, Math.floor(gridWidth / 160)))
     readonly property real tileWidth: gridColumns > 0
         ? (gridWidth - gridColumns * theme.gapSm) / gridColumns : 0
 
@@ -289,6 +294,7 @@ Item {
         bangumi.ensureSession()
         bangumi.loadSubject(subjectId)
         bangumi.loadEpisodes(subjectId, 0)
+        bangumi.loadEpisodeThumbnails(subjectId)
     }
 
     // 播放器右侧面板可能从“继续观看”进入，此时详情页不一定是同一条目。
@@ -815,6 +821,7 @@ Item {
             gridWidth: page.gridWidth
             gridColumns: page.gridColumns
             tileWidth: page.tileWidth
+            compactTiles: !page.episodeThumbsActive
         }
 
         StatusView {
@@ -1330,6 +1337,7 @@ Item {
                                     required property var modelData
 
                                     width: page.tileWidth
+                                    compact: !page.episodeThumbsActive
                                     item: modelData
                                     theme: page.theme
                                     unaired: page.isUnaired(modelData)
@@ -1365,6 +1373,7 @@ Item {
                                 delegate: EpisodeSkeletonTile {
                                     theme: page.theme
                                     tileWidth: page.tileWidth
+                                    compact: !page.episodeThumbsActive
                                 }
                             }
 

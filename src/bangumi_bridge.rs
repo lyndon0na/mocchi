@@ -69,6 +69,7 @@ pub mod qobject {
         #[qproperty(i32, episodes_offset, cxx_name = "episodesOffset", READ, NOTIFY = changed)]
         #[qproperty(bool, episodes_has_more, cxx_name = "episodesHasMore", READ, NOTIFY = changed)]
         #[qproperty(bool, episodes_loading, cxx_name = "episodesLoading", READ, NOTIFY = changed)]
+        #[qproperty(bool, episode_thumbs_active, cxx_name = "episodeThumbsActive", READ, NOTIFY = changed)]
         #[qproperty(QString, episode_comments_json, cxx_name = "episodeCommentsJson", READ, NOTIFY = changed)]
         #[qproperty(i32, episode_comments_episode_id, cxx_name = "episodeCommentsEpisodeId", READ, NOTIFY = changed)]
         #[qproperty(bool, episode_comments_loading, cxx_name = "episodeCommentsLoading", READ, NOTIFY = changed)]
@@ -139,6 +140,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "loadEpisodes"]
         fn load_episodes(self: Pin<&mut Self>, id: i32, offset: i32);
+
+        #[qinvokable]
+        #[cxx_name = "loadEpisodeThumbnails"]
+        fn load_episode_thumbnails(self: Pin<&mut Self>, id: i32);
 
         #[qinvokable]
         #[cxx_name = "loadEpisodeComments"]
@@ -260,6 +265,11 @@ pub struct BangumiRust {
     episodes_has_more: bool,
     episodes_loading: bool,
     episodes_subject_id: i32,
+    /// AniList 分集缩略图：集号 -> URL，只作用于本篇。
+    episode_thumbs: BTreeMap<i32, String>,
+    episode_thumbs_subject_id: i32,
+    /// 当前条目是否拿到任何分集缩略图；为假时详情页回退紧凑网格。
+    episode_thumbs_active: bool,
     episode_comments_json: QString,
     episode_comments_episode_id: i32,
     episode_comments_loading: bool,
@@ -294,6 +304,7 @@ pub struct BangumiRust {
     collections_generation: u64,
     subject_generation: u64,
     episodes_generation: u64,
+    episode_thumbs_generation: u64,
     episode_comments_generation: u64,
     on_deck_generation: u64,
     episode_states_generation: u64,
@@ -429,6 +440,9 @@ impl Default for BangumiRust {
             episodes_has_more: false,
             episodes_loading: false,
             episodes_subject_id: 0,
+            episode_thumbs: BTreeMap::new(),
+            episode_thumbs_subject_id: 0,
+            episode_thumbs_active: false,
             episode_comments_json: QString::from("[]"),
             episode_comments_episode_id: 0,
             episode_comments_loading: false,
@@ -462,6 +476,7 @@ impl Default for BangumiRust {
             collections_generation: 0,
             subject_generation: 0,
             episodes_generation: 0,
+            episode_thumbs_generation: 0,
             episode_comments_generation: 0,
             on_deck_generation: 0,
             episode_states_generation: 0,
@@ -547,10 +562,26 @@ impl BangumiRust {
             total,
             |left, right| left.id == right.id,
         );
-        self.episodes_json = json_qstring(&self.episode_items);
+        self.apply_episode_thumbnails();
         self.episodes_total = cursor.total;
         self.episodes_offset = cursor.offset;
         self.episodes_has_more = cursor.has_more;
+    }
+
+    /// 把已拿到的 AniList 缩略图按集号挂到本篇剧集上，并重新序列化。
+    fn apply_episode_thumbnails(&mut self) {
+        let thumbs = &self.episode_thumbs;
+        for item in &mut self.episode_items {
+            item.thumbnail = if item.ep_type == 0 {
+                thumbs
+                    .get(&(item.ep.round() as i32))
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+        }
+        self.episodes_json = json_qstring(&self.episode_items);
     }
 
     fn start_session_check(&mut self) {
@@ -1584,6 +1615,9 @@ impl qobject::Bangumi {
         let same_subject = rust.episodes_subject_id == id;
         if !same_subject {
             rust.episode_items.clear();
+            rust.episode_thumbs.clear();
+            rust.episode_thumbs_subject_id = 0;
+            rust.episode_thumbs_active = false;
             rust.episodes_json = QString::from("[]");
             rust.episodes_total = 0;
             rust.episodes_offset = 0;
@@ -1611,6 +1645,23 @@ impl qobject::Bangumi {
             offset,
             generation,
         });
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    pub fn load_episode_thumbnails(mut self: Pin<&mut Self>, id: i32) {
+        if id <= 0 {
+            return;
+        }
+        let mut rust = self.as_mut().rust_mut();
+        if rust.episode_thumbs_subject_id != id {
+            rust.episode_thumbs.clear();
+            rust.episode_thumbs_subject_id = id;
+            rust.episode_thumbs_active = false;
+        }
+        rust.episode_thumbs_generation = rust.episode_thumbs_generation.wrapping_add(1);
+        let generation = rust.episode_thumbs_generation;
+        rust.enqueue(Command::EpisodeThumbnails { id, generation });
         drop(rust);
         self.as_mut().notify();
     }
@@ -2361,6 +2412,20 @@ impl qobject::Bangumi {
                     if final_event {
                         rust.finish_one();
                     }
+                }
+                Event::EpisodeThumbnails {
+                    generation,
+                    id,
+                    thumbs,
+                } => {
+                    if generation == rust.episode_thumbs_generation
+                        && id == rust.episode_thumbs_subject_id
+                    {
+                        rust.episode_thumbs_active = !thumbs.is_empty();
+                        rust.episode_thumbs = thumbs.into_iter().collect();
+                        rust.apply_episode_thumbnails();
+                    }
+                    rust.finish_one();
                 }
                 Event::EpisodeComments {
                     generation,

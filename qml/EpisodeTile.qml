@@ -13,18 +13,20 @@ Rectangle {
     property bool pending: false
     property bool locked: false
     property real progress: 0
+    // 没有分集缩略图的条目回退为只显示文字的小格子。
+    property bool compact: false
 
     signal activated(var item)
     signal watchedToggled(var item, bool watched)
     signal menuRequested(var item, var anchor)
 
-    implicitHeight: 58
+    readonly property real imageHeight: Math.round(width * 9 / 16)
+    readonly property bool hovered: hover.hovered
+
+    implicitHeight: compact ? 58 : imageHeight + 48
     radius: theme.radiusControl
     color: current ? theme.selected
-        : (hover.hovered ? theme.hover : theme.surfaceRaised)
-    border.width: 1
-    border.color: current ? theme.accent
-        : (hover.hovered ? theme.accent : theme.hairline)
+        : (hovered ? theme.hover : theme.surfaceRaised)
     opacity: unaired ? 0.45 : 1
 
     Accessible.role: Accessible.Button
@@ -49,9 +51,57 @@ Rectangle {
         }
     }
 
+    // 缩略图。没有图或还在加载时显示集号占位，避免大片空白。
+    RoundedImage {
+        id: picture
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: tile.imageHeight
+        radius: tile.theme.radiusControl
+        borderWidth: 0
+        backgroundColor: tile.theme.surfaceRaised
+        source: tile.item.thumbnail || ""
+        asynchronous: true
+        cache: true
+        fillMode: Image.PreserveAspectCrop
+        visible: !tile.compact
+    }
+
     Text {
+        anchors.centerIn: picture
+        visible: !tile.compact && picture.status !== Image.Ready
+        text: tile.item.number !== undefined ? tile.item.number : "?"
+        color: tile.theme.textMuted
+        font.pixelSize: Math.max(18, Math.round(tile.width * 0.12))
+        font.bold: true
+        font.family: "monospace"
+    }
+
+    Rectangle {
+        anchors.fill: picture
+        radius: tile.theme.radiusControl
+        color: tile.current ? Qt.rgba(tile.theme.accent.r, tile.theme.accent.g,
+                                      tile.theme.accent.b, 0.14)
+            : (tile.hovered ? Qt.rgba(tile.theme.accent.r, tile.theme.accent.g,
+                                      tile.theme.accent.b, 0.08) : "transparent")
+        visible: !tile.compact
+    }
+
+    // 边框画在图片之上，悬停/当前状态才不会被缩略图盖住。
+    Rectangle {
+        anchors.fill: parent
+        radius: tile.radius
+        color: "transparent"
+        border.width: 1
+        border.color: tile.current || tile.hovered
+            ? tile.theme.accent : tile.theme.hairline
+    }
+
+    Text {
+        id: numberText
         x: 12
-        y: 8
+        y: tile.compact ? 8 : tile.imageHeight + 6
         text: tile.item.number !== undefined ? tile.item.number : ""
         color: tile.watched ? tile.theme.textMuted : tile.theme.textPrimary
         font.pixelSize: 15
@@ -61,7 +111,7 @@ Rectangle {
 
     Text {
         x: 12
-        y: 31
+        y: tile.compact ? 31 : tile.imageHeight + 25
         width: tile.width - 44
         text: tile.item.title || tile.item.name || ""
         color: tile.watched ? tile.theme.textMuted : tile.theme.textSecondary
@@ -71,23 +121,25 @@ Rectangle {
 
     Rectangle {
         anchors.right: parent.right
-        anchors.rightMargin: 9
+        anchors.rightMargin: tile.compact ? 9 : 8
         anchors.top: parent.top
-        anchors.topMargin: 9
-        width: 16
-        height: 16
-        radius: 8
-        color: tile.watched ? tile.theme.accent : "transparent"
+        anchors.topMargin: tile.compact ? 9 : 8
+        width: tile.compact ? 16 : 20
+        height: width
+        radius: width / 2
+        color: tile.watched ? tile.theme.accent
+            : (tile.compact ? "transparent" : tile.theme.scrim)
         border.width: tile.watched ? 0 : 1.5
         border.color: dotHover.hovered ? tile.theme.accent : tile.theme.hairline
-        opacity: !tile.markable ? 0 : (tile.watched ? 0.7 : 1)
+        opacity: !tile.markable ? 0
+            : (tile.watched ? (tile.compact ? 0.7 : 0.85) : (tile.compact ? 1 : 0.9))
 
         Text {
             anchors.centerIn: parent
             visible: tile.watched
             text: "✓"
             color: tile.theme.accentForeground
-            font.pixelSize: 10
+            font.pixelSize: tile.compact ? 10 : 11
             font.bold: true
         }
 
@@ -125,6 +177,6 @@ Rectangle {
         }
     }
 
-    ToolTip.visible: hover.hovered && tile.unaired
+    ToolTip.visible: hovered && tile.unaired
     ToolTip.text: "未开播"
 }

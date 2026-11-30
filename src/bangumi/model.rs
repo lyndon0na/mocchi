@@ -477,6 +477,9 @@ pub struct EpisodeItem {
     pub airdate: String,
     pub duration: String,
     pub desc: String,
+    /// AniList 分集缩略图；只有本篇可能有，且可能为空。
+    #[serde(default)]
+    pub thumbnail: String,
 }
 
 impl From<&Episode> for EpisodeItem {
@@ -494,6 +497,7 @@ impl From<&Episode> for EpisodeItem {
             airdate: episode.airdate.clone().unwrap_or_default(),
             duration: episode.duration.clone().unwrap_or_default(),
             desc: episode.desc.clone().unwrap_or_default(),
+            thumbnail: String::new(),
         }
     }
 }

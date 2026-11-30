@@ -49,6 +49,16 @@ query ($id: Int, $page: Int) {
 }
 "#;
 
+const STREAMING_QUERY: &str = r#"
+query ($id: Int) {
+  Media(id: $id, type: ANIME) {
+    id
+    episodes
+    streamingEpisodes { title thumbnail url site }
+  }
+}
+"#;
+
 const MEDIA_INFO_QUERY: &str = r#"
 query ($id: Int) {
   Media(id: $id) {
@@ -136,6 +146,31 @@ pub struct AiringNode {
     pub episode: i32,
     #[serde(default, rename = "airingAt")]
     pub airing_at: i64,
+}
+
+/// AniList 的 `streamingEpisodes` 没有集号字段，编号只在标题里
+/// （`Episode 1 - ...`）；列表也可能混入同系列其它季的集。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct StreamingEpisode {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub thumbnail: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub site: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct StreamingListing {
+    #[serde(default)]
+    pub media_id: i64,
+    /// AniList 记录的本季总集数；未知时为空。
+    #[serde(default)]
+    pub episodes: Option<i32>,
+    #[serde(default)]
+    pub items: Vec<StreamingEpisode>,
 }
 
 /// 可替换的网络层。测试实现不访问真实 AniList。
@@ -233,6 +268,34 @@ impl AniListClient {
         envelope
             .data
             .ok_or_else(|| "AniList 响应缺少 data".to_owned())
+    }
+
+    /// 某条 AniList 条目的流媒体分集（含缩略图）。条目不存在时返回空列表。
+    pub fn streaming_listing(&self, media_id: i64) -> Result<StreamingListing, String> {
+        #[derive(Deserialize)]
+        struct Data {
+            #[serde(default, rename = "Media")]
+            media: Option<Media>,
+        }
+        #[derive(Deserialize)]
+        struct Media {
+            #[serde(default)]
+            id: i64,
+            #[serde(default)]
+            episodes: Option<i32>,
+            #[serde(default, rename = "streamingEpisodes")]
+            streaming_episodes: Vec<StreamingEpisode>,
+        }
+
+        let data: Data = self.post(STREAMING_QUERY, serde_json::json!({ "id": media_id }))?;
+        Ok(data
+            .media
+            .map(|media| StreamingListing {
+                media_id: media.id,
+                episodes: media.episodes,
+                items: media.streaming_episodes,
+            })
+            .unwrap_or_default())
     }
 }
 
@@ -409,6 +472,20 @@ impl AirtimeResolver {
         resolved
     }
 
+    /// 只做 Bangumi -> AniList 的条目映射，不拉放送时刻。分集缩略图等
+    /// 其它 AniList 数据复用同一份映射缓存。
+    pub fn media_id(&self, request: &AirtimeRequest) -> Option<i64> {
+        if !self.enabled || request.title.trim().is_empty() {
+            return None;
+        }
+        let now = now_secs();
+        let season = local_season_key(now);
+        let links = self.linker.snapshot();
+        let mut source_failed = false;
+        self.ensure_mapping(request, now, &season, &mut source_failed, &links)
+            .map(|(mapping, _)| mapping.media_id)
+    }
+
     fn resolve_one(
         &self,
         request: &AirtimeRequest,
@@ -417,6 +494,53 @@ impl AirtimeResolver {
         source_failed: &mut bool,
         links: &LinkMap,
     ) -> Option<AiringSchedule> {
+        let (mapping, mapped_now) =
+            self.ensure_mapping(request, now, season, source_failed, links)?;
+        let schedule_key = schedule_key(mapping.media_id);
+        let schedule_fail_key = failure_key("schedule", mapping.media_id);
+        let schedule_failed = self.backing_off(&schedule_fail_key, now);
+        let cached_schedule = self
+            .cache
+            .load::<AiringSchedule>(&schedule_key, Duration::ZERO);
+        let need_schedule = mapped_now
+            || cached_schedule
+                .as_ref()
+                .is_none_or(|cached| schedule_stale(&cached.data, request));
+        if need_schedule && !schedule_failed {
+            match self.source.airing_schedule(mapping.media_id) {
+                Ok(nodes) => {
+                    let schedule = AiringSchedule {
+                        media_id: mapping.media_id,
+                        nodes: nodes
+                            .into_iter()
+                            .filter(|node| node.episode > 0 && node.airing_at > 0)
+                            .map(|node| (node.episode, node.airing_at))
+                            .collect(),
+                        episode_count: request.episodes,
+                        fetched_at: now,
+                    };
+                    let _ = self.cache.store(&schedule_key, &schedule);
+                    let _ = self.cache.remove(&schedule_fail_key);
+                    return Some(schedule);
+                }
+                Err(error) => {
+                    *source_failed = true;
+                    self.record_failure(&schedule_fail_key, now, &error);
+                }
+            }
+        }
+        cached_schedule.map(|cached| cached.data)
+    }
+
+    /// 返回映射和本次是否重新做了映射（决定排期要不要重拉）。
+    fn ensure_mapping(
+        &self,
+        request: &AirtimeRequest,
+        now: u64,
+        season: &str,
+        source_failed: &mut bool,
+        links: &LinkMap,
+    ) -> Option<(Mapping, bool)> {
         let map_key = mapping_key(request.subject_id);
         let map_fail_key = failure_key("map", request.subject_id as i64);
         let mut mapping = self.cache.load::<Mapping>(&map_key, Duration::ZERO);
@@ -483,41 +607,7 @@ impl AirtimeResolver {
             mapped_now = true;
         }
 
-        let mapping = mapping?.data;
-        let schedule_key = schedule_key(mapping.media_id);
-        let schedule_fail_key = failure_key("schedule", mapping.media_id);
-        let schedule_failed = self.backing_off(&schedule_fail_key, now);
-        let cached_schedule = self
-            .cache
-            .load::<AiringSchedule>(&schedule_key, Duration::ZERO);
-        let need_schedule = mapped_now
-            || cached_schedule
-                .as_ref()
-                .is_none_or(|cached| schedule_stale(&cached.data, request));
-        if need_schedule && !schedule_failed {
-            match self.source.airing_schedule(mapping.media_id) {
-                Ok(nodes) => {
-                    let schedule = AiringSchedule {
-                        media_id: mapping.media_id,
-                        nodes: nodes
-                            .into_iter()
-                            .filter(|node| node.episode > 0 && node.airing_at > 0)
-                            .map(|node| (node.episode, node.airing_at))
-                            .collect(),
-                        episode_count: request.episodes,
-                        fetched_at: now,
-                    };
-                    let _ = self.cache.store(&schedule_key, &schedule);
-                    let _ = self.cache.remove(&schedule_fail_key);
-                    return Some(schedule);
-                }
-                Err(error) => {
-                    *source_failed = true;
-                    self.record_failure(&schedule_fail_key, now, &error);
-                }
-            }
-        }
-        cached_schedule.map(|cached| cached.data)
+        mapping.map(|cached| (cached.data, mapped_now))
     }
 
     fn backing_off(&self, key: &str, now: u64) -> bool {
