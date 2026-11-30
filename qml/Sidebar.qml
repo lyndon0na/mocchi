@@ -13,7 +13,7 @@ Rectangle {
     readonly property real minimumWidth: 60
     readonly property real maximumWidth: defaultWidth
     readonly property var navItems: [
-        { label: "首页", route: 0, icon: "layout-grid" },
+        { label: "继续", route: 0, icon: "layout-grid" },
         { label: "追番", route: 5, icon: "heart" },
         { label: "探索", route: 1, icon: "compass" },
         { label: "下载", route: 6, icon: "download" },

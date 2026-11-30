@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// 首页：一条主推卡 + 待看 / 等更新 / 继续 / 本机播放 四段。
+// 继续：一条主推卡 + 待看 / 等更新 / 继续 / 本机播放 四段。
 // 所有展示文案（徽标、集数、相对时间）都在 rebuild() 里一次算好，
 // 卡片组件只负责画，不再各自解析日期。
 Item {
@@ -60,13 +60,10 @@ Item {
         return page.pendingAll.length > 0 ? page.pendingAll[0] : null
     }
 
-    // 与待看网格同一套列宽公式，避免宽屏边缘多出一列却只有半行卡片。
-    readonly property real homeCardGap: theme ? theme.gapCard : 16
-    readonly property int pendingColumns: Math.max(1, Math.min(5, Math.floor(
-        (page.homeContentWidth + page.homeCardGap) / (280 + page.homeCardGap))))
+    // 待看网格按列宽自然换行，活跃条目全部显示，不再只排一行。
     readonly property var pendingItems: page.pendingAll.filter(function (item) {
         return item !== page.heroItem
-    }).slice(0, page.pendingColumns)
+    })
 
     // subject_id -> 隐藏时间（秒）。条目是否重新出现由 rebuild 比较时间决定。
     readonly property var hiddenMap: {
@@ -115,32 +112,6 @@ Item {
         for (var i = 0; i < page.waitingGroups.length; i++)
             rows = Math.max(rows, page.waitingGroups[i].items.length)
         return Math.max(1, rows)
-    }
-
-    readonly property string statsLine: {
-        var pending = page.pendingAll.length
-        var waiting = page.timelineItems.length
-        var local = page.localItems.length
-        var backlog = page.continueItems.length
-        var parts = []
-        if (pending > 0)
-            parts.push("待看 " + pending + " 部")
-        if (waiting > 0)
-            parts.push("等更新 " + waiting + " 部")
-        if (backlog > 0)
-            parts.push("继续 " + backlog + " 部")
-        if (local > 0)
-            parts.push("本机 " + local + " 条")
-        return parts.join(" · ")
-    }
-
-    // 依赖 active：每次切回首页重算当天日期。
-    readonly property string dateTitle: {
-        page.active
-        var now = new Date()
-        var names = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
-        return (now.getMonth() + 1) + " 月 " + now.getDate() + " 日 · "
-            + names[now.getDay()]
     }
 
     function parseItems(text) {
@@ -941,123 +912,6 @@ Item {
         anchors.topMargin: page.homeMargin
         anchors.bottomMargin: page.homeMargin
         spacing: theme.gapMd
-
-        RowLayout {
-            Layout.fillWidth: true
-            // 右边距只留给内容，Flickable 才能铺到窗口右边，滚动条贴边显示。
-            Layout.rightMargin: page.homeMargin
-            spacing: theme.gapSm
-
-            ColumnLayout {
-                spacing: 5
-
-                Label {
-                    text: page.dateTitle
-                    color: theme.textPrimary
-                    font.pixelSize: theme.fontHomeTitle
-                    font.bold: true
-                }
-
-                RowLayout {
-                    spacing: 7
-
-                    Label {
-                        text: "待看"
-                        color: theme.textMuted
-                        font.pixelSize: theme.fontHomeMeta
-                    }
-                    Label {
-                        text: page.pendingAll.length + " 部"
-                        color: theme.textSecondary
-                        font.pixelSize: theme.fontHomeMeta
-                        font.bold: true
-                    }
-                    Label {
-                        text: "·"
-                        color: theme.textMuted
-                        font.pixelSize: theme.fontHomeMeta
-                    }
-                    Label {
-                        text: "等更新"
-                        color: theme.textMuted
-                        font.pixelSize: theme.fontHomeMeta
-                    }
-                    Label {
-                        text: page.timelineItems.length + " 部"
-                        color: theme.textSecondary
-                        font.pixelSize: theme.fontHomeMeta
-                        font.bold: true
-                    }
-                    Label {
-                        text: "·"
-                        color: theme.textMuted
-                        font.pixelSize: theme.fontHomeMeta
-                    }
-                    Label {
-                        text: "继续"
-                        color: theme.textMuted
-                        font.pixelSize: theme.fontHomeMeta
-                    }
-                    Label {
-                        text: page.continueItems.length + " 部"
-                        color: theme.textSecondary
-                        font.pixelSize: theme.fontHomeMeta
-                        font.bold: true
-                    }
-                    Label {
-                        visible: page.localItems.length > 0
-                        text: "· 本机 " + page.localItems.length
-                        color: theme.textMuted
-                        font.pixelSize: theme.fontHomeMeta
-                    }
-                }
-            }
-
-            Item { Layout.fillWidth: true }
-
-            Label {
-                visible: text.length > 0
-                text: {
-                    var ago = page.agoPhrase(bangumi ? bangumi.onDeckUpdatedAt : 0)
-                    return ago.length > 0 ? ago + "更新" : ""
-                }
-                color: theme.textMuted
-                font.pixelSize: theme.fontHomeMeta
-            }
-
-            Rectangle {
-                id: pendingChip
-                readonly property int count: bangumi ? bangumi.pendingWatchCount : 0
-                visible: count > 0
-                Layout.preferredHeight: 24
-                Layout.preferredWidth: pendingLabel.implicitWidth + theme.gapMd
-                radius: 12
-                color: theme.selected
-
-                Label {
-                    id: pendingLabel
-                    anchors.centerIn: parent
-                    text: pendingChip.count + " 条待同步"
-                    color: page.theme.accentText
-                    font.pixelSize: theme.fontCaption
-                }
-            }
-
-            Label {
-                visible: bangumi && bangumi.onDeckError.length > 0
-                text: "更新失败，显示上次内容"
-                color: theme.textMuted
-                font.pixelSize: theme.fontHomeMeta
-            }
-
-            RefreshButton {
-                visible: bangumi && bangumi.loggedIn
-                theme: page.theme
-                busy: bangumi ? bangumi.onDeckLoading : false
-                enabled: bangumi && bangumi.loggedIn && !bangumi.onDeckLoading
-                onClicked: page.requestRefresh(true)
-            }
-        }
 
         Item {
             Layout.fillWidth: true

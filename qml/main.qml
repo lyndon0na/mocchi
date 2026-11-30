@@ -14,7 +14,7 @@ ApplicationWindow {
     visible: true
     readonly property string sectionTitle: {
         switch (root.route) {
-        case 0: return "首页"
+        case 0: return "继续"
         case 1: return "探索"
         case 2: return "番剧详情"
         case 4: return "设置"
@@ -75,7 +75,7 @@ ApplicationWindow {
         id: downloads
     }
 
-    // 0 首页 / 1 探索 / 2 详情 / 3 播放器 / 4 设置 / 5 追番 / 6 下载
+    // 0 继续 / 1 探索 / 2 详情 / 3 播放器 / 4 设置 / 5 追番 / 6 下载
     property int route: 0
     property int previousRoute: 0
     property int detailReturnRoute: 0
