@@ -23,6 +23,8 @@ const SCORE_THRESHOLD: i32 = 60;
 const FAILURE_BACKOFF_START: u64 = 6 * 60 * 60;
 const FAILURE_BACKOFF_MAX: u64 = 24 * 60 * 60;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
+/// 停播、改档不会改变集数，排期必须定期重拉才能跟上 AniList 的调整。
+const SCHEDULE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 
 const SEARCH_QUERY: &str = r#"
 query ($search: String, $perPage: Int) {
@@ -400,8 +402,8 @@ impl AirtimeSource for DisabledSource {
     }
 }
 
-/// 映射与整季时刻都落在 `ANI_CACHE_DIR` 下。这里不设时间型轮询；
-/// 只有换季、新增集数或上次失败退避结束才会重新访问 AniList。
+/// 映射与整季时刻都落在 `ANI_CACHE_DIR` 下。映射只在换季时重新校验；
+/// 排期每 6 小时、新增集数或上次失败退避结束后重新访问 AniList。
 pub struct AirtimeResolver {
     cache: Cache,
     source: Arc<dyn AirtimeSource>,
@@ -505,7 +507,7 @@ impl AirtimeResolver {
         let need_schedule = mapped_now
             || cached_schedule
                 .as_ref()
-                .is_none_or(|cached| schedule_stale(&cached.data, request));
+                .is_none_or(|cached| schedule_stale(&cached.data, request, now));
         if need_schedule && !schedule_failed {
             match self.source.airing_schedule(mapping.media_id) {
                 Ok(nodes) => {
@@ -757,8 +759,11 @@ fn search_terms(title: &str) -> Vec<String> {
     terms
 }
 
-fn schedule_stale(schedule: &AiringSchedule, request: &AirtimeRequest) -> bool {
-    request.episodes > 0 && schedule.episode_count > 0 && request.episodes > schedule.episode_count
+fn schedule_stale(schedule: &AiringSchedule, request: &AirtimeRequest, now: u64) -> bool {
+    now.saturating_sub(schedule.fetched_at) >= SCHEDULE_TTL.as_secs()
+        || (request.episodes > 0
+            && schedule.episode_count > 0
+            && request.episodes > schedule.episode_count)
 }
 
 /// 标题相似度、开播年份、集数三项相加；低于阈值不采用。
@@ -1305,6 +1310,53 @@ mod tests {
         assert_eq!(source.search_hits.load(Ordering::SeqCst), 1);
         assert_eq!(source.schedule_hits.load(Ordering::SeqCst), 2);
         assert_eq!(resolved[&1].airing_at(3.0), Some(1_800_600_000));
+    }
+
+    #[test]
+    fn schedule_refreshes_after_ttl_even_when_episode_count_is_unchanged() {
+        let wanted = request("测试番", 2025, 12);
+        let schedule = AiringSchedule {
+            media_id: 42,
+            episode_count: 12,
+            fetched_at: 1_800_000_000,
+            ..AiringSchedule::default()
+        };
+        assert!(!schedule_stale(
+            &schedule,
+            &wanted,
+            schedule.fetched_at + SCHEDULE_TTL.as_secs() - 1
+        ));
+        assert!(schedule_stale(
+            &schedule,
+            &wanted,
+            schedule.fetched_at + SCHEDULE_TTL.as_secs()
+        ));
+    }
+
+    #[test]
+    fn expired_schedule_is_refetched_without_searching_again() {
+        let source = Arc::new(MockSource::new());
+        let (resolver, _dir) = resolver(Arc::clone(&source));
+        let wanted = request("测试番", 2025, 12);
+        resolver.resolve_many(&[wanted.clone()]);
+
+        let key = schedule_key(42);
+        let mut cached = resolver
+            .cache
+            .load::<AiringSchedule>(&key, Duration::ZERO)
+            .expect("cached schedule")
+            .data;
+        cached.fetched_at = now_secs().saturating_sub(SCHEDULE_TTL.as_secs());
+        resolver.cache.store(&key, &cached).expect("store expires");
+        *source.nodes.lock().expect("nodes") = vec![AiringNode {
+            episode: 2,
+            airing_at: 1_800_600_000,
+        }];
+
+        let resolved = resolver.resolve_many(&[wanted]);
+        assert_eq!(source.search_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(source.schedule_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(resolved[&1].airing_at(2.0), Some(1_800_600_000));
     }
 
     #[test]
