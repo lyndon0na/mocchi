@@ -28,7 +28,7 @@ const STORE_VERSION: u32 = 1;
 const SAVE_INTERVAL: Duration = Duration::from_secs(1);
 const UPLOAD_ACTIVITY_HOLD: Duration = Duration::from_secs(5);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum DownloadStatus {
     Preparing,
@@ -261,6 +261,25 @@ struct CacheGroupView {
     items: Vec<CacheItemView>,
 }
 
+/// 下载任务列表的 JSON 缓存；只有可见字段真正变化时才重新序列化。
+struct TaskJsonCache {
+    text: String,
+    dirty: bool,
+    #[cfg(test)]
+    rebuilds: usize,
+}
+
+impl Default for TaskJsonCache {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            dirty: true,
+            #[cfg(test)]
+            rebuilds: 0,
+        }
+    }
+}
+
 pub struct Downloads {
     path: PathBuf,
     tasks: Vec<Task>,
@@ -271,6 +290,7 @@ pub struct Downloads {
     download_limit_bps: Option<u32>,
     /// 所有 BT 上传共享的上传总量；`None` 表示不限速。
     upload_limit_bps: Option<u32>,
+    json: TaskJsonCache,
     /// 最近一次磁盘扫描得到的缓存快照；做种统计变化只重建展示，不重扫磁盘。
     resources: Vec<CachedResource>,
     library_json: String,
@@ -376,6 +396,7 @@ impl Downloads {
             foreground: ForegroundTransfers::default(),
             download_limit_bps: kbps_to_bps(prefs.download_limit_kbps),
             upload_limit_bps: kbps_to_bps(prefs.upload_limit_kbps),
+            json: TaskJsonCache::default(),
             resources: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
@@ -645,6 +666,7 @@ impl Downloads {
                 upload_base: 0,
             });
         }
+        self.json.dirty = true;
         self.rebalance_bandwidth();
         self.save_now();
         id
@@ -657,6 +679,7 @@ impl Downloads {
         let mut changed = false;
         let mut completed = false;
         let mut seed_stats_changed = false;
+        let mut json_dirty = false;
         for task in &mut self.tasks {
             let events = {
                 let mut queue = task
@@ -669,6 +692,7 @@ impl Downloads {
                 continue;
             }
             for event in events {
+                let before = json_stamp(&task.record);
                 match event {
                     BtEvent::Resolving => {
                         if task.record.status.active() {
@@ -869,7 +893,13 @@ impl Downloads {
                         changed = true;
                     }
                 }
+                if before != json_stamp(&task.record) {
+                    json_dirty = true;
+                }
             }
+        }
+        if json_dirty {
+            self.json.dirty = true;
         }
         if seed_stats_changed {
             self.seed_stats_dirty = true;
@@ -897,7 +927,14 @@ impl Downloads {
         changed
     }
 
-    pub fn json(&self) -> String {
+    pub fn json(&mut self) -> &str {
+        if self.json.dirty {
+            self.rebuild_json();
+        }
+        &self.json.text
+    }
+
+    fn rebuild_json(&mut self) {
         let mut tasks = self
             .tasks
             .iter()
@@ -967,7 +1004,12 @@ impl Downloads {
                 })
             })
             .collect::<Vec<_>>();
-        serde_json::to_string(&views).unwrap_or_else(|_| "[]".to_owned())
+        self.json.text = serde_json::to_string(&views).unwrap_or_else(|_| "[]".to_owned());
+        self.json.dirty = false;
+        #[cfg(test)]
+        {
+            self.json.rebuilds += 1;
+        }
     }
 
     pub fn active_count(&self) -> i32 {
@@ -1046,6 +1088,9 @@ impl Downloads {
             .collect::<Vec<_>>();
         let (groups, cache_keys) =
             Self::build_library(&self.resources, &task_records, &self.history);
+        if self.cache_keys != cache_keys {
+            self.json.dirty = true;
+        }
         self.cache_keys = cache_keys;
         self.library_json = serde_json::to_string(&groups).unwrap_or_else(|_| "[]".to_owned());
         self.library_view_dirty = false;
@@ -1250,8 +1295,8 @@ impl Downloads {
         (groups, cache_keys)
     }
 
-    pub fn library_json(&self) -> String {
-        self.library_json.clone()
+    pub fn library_json(&self) -> &str {
+        &self.library_json
     }
 
     pub fn remove_cached(&mut self, path: &str) {
@@ -1287,6 +1332,7 @@ impl Downloads {
         if !remove_tasks.is_empty() {
             self.tasks
                 .retain(|task| !remove_tasks.contains(&task.record.id));
+            self.json.dirty = true;
             self.save_now();
         }
         self.library_dirty = true;
@@ -1313,6 +1359,7 @@ impl Downloads {
         task.record.bytes_per_second = 0;
         task.record.upload_bytes_per_second = 0;
         task.record.updated_at = store::now_secs();
+        self.json.dirty = true;
         if was_seeding {
             self.library_dirty = true;
         }
@@ -1350,6 +1397,7 @@ impl Downloads {
             }
         }
         if changed {
+            self.json.dirty = true;
             self.library_dirty |= library_changed;
             self.save_now();
         }
@@ -1380,6 +1428,7 @@ impl Downloads {
             self.tasks[index].record.status = DownloadStatus::Failed;
             self.tasks[index].record.paused_seed = false;
             self.tasks[index].record.error = String::from("下载来源为空");
+            self.json.dirty = true;
             return;
         }
         if (record.status.paused() && record.paused_seed)
@@ -1387,6 +1436,7 @@ impl Downloads {
         {
             let config = self.bt_config(false, true);
             self.launch_seed_session(index, &config, "正在校验本地缓存，校验后继续做种");
+            self.json.dirty = true;
             self.library_dirty = true;
             self.save_now();
             return;
@@ -1419,6 +1469,7 @@ impl Downloads {
                 self.tasks[index].record.updated_at = store::now_secs();
             }
         }
+        self.json.dirty = true;
         self.rebalance_bandwidth();
         self.save_now();
     }
@@ -1496,6 +1547,7 @@ impl Downloads {
             self.tasks.len() - 1
         };
         self.launch_seed_session(index, &config, "正在校验本地缓存");
+        self.json.dirty = true;
         self.library_dirty = true;
         self.save_now();
         true
@@ -1553,6 +1605,7 @@ impl Downloads {
                 upload_base: 0,
             });
         }
+        self.json.dirty = true;
         self.library_dirty = true;
         if start {
             self.resume(&id);
@@ -1581,6 +1634,7 @@ impl Downloads {
                 remove_empty_parents(&path, &config.download_dir);
             }
         }
+        self.json.dirty = true;
         self.library_dirty = true;
         self.save_now();
     }
@@ -1615,6 +1669,7 @@ impl Downloads {
             task.record.bytes_per_second = 0;
             task.record.upload_bytes_per_second = 0;
         }
+        self.json.dirty = true;
         self.save_now();
     }
 
@@ -1633,6 +1688,38 @@ fn push_event(events: &Arc<Mutex<Vec<BtEvent>>>, event: BtEvent) {
     if let Ok(mut queue) = events.lock() {
         queue.push(event);
     }
+}
+
+/// 参与任务 JSON 的可见字段指纹；`updated_at` 单独排除，避免只有时间戳
+/// 变化时重算整份 JSON。
+fn json_stamp(record: &TaskRecord) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = DefaultHasher::new();
+    record.id.hash(&mut hasher);
+    record.media.title.hash(&mut hasher);
+    record.media.subject_title.hash(&mut hasher);
+    record.media.episode.to_bits().hash(&mut hasher);
+    record.media.episode_label.hash(&mut hasher);
+    record.media.cover.hash(&mut hasher);
+    record.file_name.hash(&mut hasher);
+    record.bytes.hash(&mut hasher);
+    record.total_bytes.hash(&mut hasher);
+    record.bytes_per_second.hash(&mut hasher);
+    record.uploaded_bytes.hash(&mut hasher);
+    record.upload_bytes_per_second.hash(&mut hasher);
+    record.peers.hash(&mut hasher);
+    record.leechers.hash(&mut hasher);
+    record.listen_port.hash(&mut hasher);
+    record.tracker_count.hash(&mut hasher);
+    record.dht_enabled.hash(&mut hasher);
+    record.dht_nodes.hash(&mut hasher);
+    record.status.hash(&mut hasher);
+    record.paused_seed.hash(&mut hasher);
+    record.error.hash(&mut hasher);
+    record.note.hash(&mut hasher);
+    hasher.finish()
 }
 
 fn task_id(source: &str, episode: f64) -> String {
@@ -1861,6 +1948,27 @@ mod tests {
         }
     }
 
+    fn empty_downloads(dir: &tempfile::TempDir) -> Downloads {
+        Downloads {
+            path: dir.path().join("downloads.json"),
+            tasks: Vec::new(),
+            history: Vec::new(),
+            foreground: ForegroundTransfers::default(),
+            download_limit_bps: None,
+            upload_limit_bps: None,
+            json: TaskJsonCache::default(),
+            resources: Vec::new(),
+            library_json: String::from("[]"),
+            cache_keys: HashSet::new(),
+            library_dirty: false,
+            library_view_dirty: false,
+            seed_refreshed_at: Instant::now(),
+            seed_stats_dirty: false,
+            dirty: false,
+            saved_at: Instant::now(),
+        }
+    }
+
     #[test]
     fn global_bandwidth_is_split_across_all_active_transfer_legs() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1875,6 +1983,7 @@ mod tests {
             foreground: ForegroundTransfers::default(),
             download_limit_bps: Some(1200),
             upload_limit_bps: Some(900),
+            json: TaskJsonCache::default(),
             resources: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
@@ -1946,6 +2055,7 @@ mod tests {
             },
             download_limit_bps: None,
             upload_limit_bps: None,
+            json: TaskJsonCache::default(),
             resources: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
@@ -2139,6 +2249,7 @@ mod tests {
             foreground: ForegroundTransfers::default(),
             download_limit_bps: None,
             upload_limit_bps: None,
+            json: TaskJsonCache::default(),
             resources: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
@@ -2194,6 +2305,7 @@ mod tests {
             foreground: ForegroundTransfers::default(),
             download_limit_bps: None,
             upload_limit_bps: None,
+            json: TaskJsonCache::default(),
             resources: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
@@ -2232,6 +2344,7 @@ mod tests {
             foreground: ForegroundTransfers::default(),
             download_limit_bps: None,
             upload_limit_bps: None,
+            json: TaskJsonCache::default(),
             resources: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
@@ -2274,6 +2387,7 @@ mod tests {
             foreground: ForegroundTransfers::default(),
             download_limit_bps: None,
             upload_limit_bps: None,
+            json: TaskJsonCache::default(),
             resources: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
@@ -2361,6 +2475,7 @@ mod tests {
             foreground: ForegroundTransfers::default(),
             download_limit_bps: None,
             upload_limit_bps: None,
+            json: TaskJsonCache::default(),
             resources: vec![cached_resource(source, "seed-stats", "Show")],
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
@@ -2428,6 +2543,7 @@ mod tests {
             foreground: ForegroundTransfers::default(),
             download_limit_bps: None,
             upload_limit_bps: None,
+            json: TaskJsonCache::default(),
             resources: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
@@ -2492,6 +2608,7 @@ mod tests {
             foreground: ForegroundTransfers::default(),
             download_limit_bps: None,
             upload_limit_bps: None,
+            json: TaskJsonCache::default(),
             resources: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
@@ -2534,6 +2651,7 @@ mod tests {
             foreground: ForegroundTransfers::default(),
             download_limit_bps: None,
             upload_limit_bps: None,
+            json: TaskJsonCache::default(),
             resources: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
@@ -2573,6 +2691,7 @@ mod tests {
             foreground: ForegroundTransfers::default(),
             download_limit_bps: None,
             upload_limit_bps: None,
+            json: TaskJsonCache::default(),
             resources: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
@@ -2605,6 +2724,7 @@ mod tests {
             foreground: ForegroundTransfers::default(),
             download_limit_bps: None,
             upload_limit_bps: None,
+            json: TaskJsonCache::default(),
             resources: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
@@ -2643,6 +2763,7 @@ mod tests {
             foreground: ForegroundTransfers::default(),
             download_limit_bps: None,
             upload_limit_bps: None,
+            json: TaskJsonCache::default(),
             resources: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
@@ -2674,6 +2795,72 @@ mod tests {
             "Renamed",
         )]);
         assert!(downloads.library_view_dirty);
+    }
+
+    #[test]
+    fn task_json_is_reused_until_a_visible_field_changes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut downloads = empty_downloads(&dir);
+        downloads
+            .tasks
+            .push(task("magnet:?xt=urn:btih:json-cache", DownloadStatus::Downloading));
+
+        let initial = downloads.json().to_owned();
+        assert_eq!(downloads.json.rebuilds, 1);
+        assert!(initial.contains("\"bytes\":100"));
+
+        assert!(!downloads.tick());
+        assert_eq!(downloads.json().to_owned(), initial);
+        assert_eq!(downloads.json.rebuilds, 1);
+
+        downloads.tasks[0].events = Arc::new(Mutex::new(vec![BtEvent::Progress {
+            bytes: 250,
+            total_bytes: 1000,
+            bytes_per_second: 10,
+            uploaded_bytes: 0,
+            upload_bytes_per_second: 0,
+            peers: 0,
+            leechers: 0,
+            listen_port: 0,
+            tracker_count: 0,
+            dht_enabled: false,
+            dht_nodes: 0,
+            finished: false,
+        }]));
+        assert!(downloads.tick());
+        assert!(downloads.json.dirty);
+
+        let updated = downloads.json().to_owned();
+        assert_ne!(updated, initial);
+        assert!(updated.contains("\"bytes\":250"));
+        assert_eq!(downloads.json.rebuilds, 2);
+        assert!(!downloads.json.dirty);
+    }
+
+    #[test]
+    fn task_json_invalidates_when_the_task_list_changes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut downloads = empty_downloads(&dir);
+        let record = task_record(
+            "magnet:?xt=urn:btih:json-list",
+            42,
+            DownloadStatus::Downloading,
+        );
+        let id = record.id.clone();
+        downloads.tasks.push(Task {
+            record,
+            session: None,
+            events: Arc::new(Mutex::new(Vec::new())),
+            upload_base: 0,
+        });
+        assert!(downloads.json().contains("\"downloading\""));
+
+        downloads.cancel(&id);
+
+        assert!(downloads.json.dirty);
+        let updated = downloads.json().to_owned();
+        assert!(updated.contains("\"cancelled\""));
+        assert_eq!(downloads.json.rebuilds, 2);
     }
 }
 
@@ -2801,44 +2988,25 @@ impl Default for DownloadsRust {
 
 impl DownloadsRust {
     fn sync(&mut self) {
-        let (
-            json,
-            library_json,
-            active_count,
-            resumable_count,
-            total_count,
-            seeding_count,
-            paused_seed_count,
-            seed_uploaded_bytes,
-            seed_uploaded_speed,
-        ) = {
-            let mut manager = service()
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            manager.ensure_library_view();
-            (
-                manager.json(),
-                manager.library_json(),
-                manager.active_count(),
-                manager.resumable_count(),
-                manager.total_count(),
-                manager.seeding_count(),
-                manager.paused_seed_count(),
-                manager.seed_uploaded_bytes(),
-                manager.seed_uploaded_speed(),
-            )
-        };
-        if self.json.to_string() != json {
-            self.json = QString::from(json.as_str());
+        let mut manager = service()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        manager.ensure_library_view();
+        let json_changed = self.json.to_string() != manager.json();
+        let library_changed = self.library_json.to_string() != manager.library_json();
+        if json_changed {
+            self.json = QString::from(manager.json());
         }
-        self.library_json = QString::from(library_json.as_str());
-        self.active_count = active_count;
-        self.resumable_count = resumable_count;
-        self.total_count = total_count;
-        self.seeding_count = seeding_count;
-        self.paused_seed_count = paused_seed_count;
-        self.seed_uploaded_bytes = seed_uploaded_bytes;
-        self.seed_uploaded_speed = seed_uploaded_speed;
+        if library_changed {
+            self.library_json = QString::from(manager.library_json());
+        }
+        self.active_count = manager.active_count();
+        self.resumable_count = manager.resumable_count();
+        self.total_count = manager.total_count();
+        self.seeding_count = manager.seeding_count();
+        self.paused_seed_count = manager.paused_seed_count();
+        self.seed_uploaded_bytes = manager.seed_uploaded_bytes();
+        self.seed_uploaded_speed = manager.seed_uploaded_speed();
     }
 }
 
@@ -2848,45 +3016,24 @@ impl qobject::Downloads {
     }
 
     fn sync_props(mut self: Pin<&mut Self>) {
-        let (
-            json,
-            library_json,
-            active_count,
-            resumable_count,
-            total_count,
-            seeding_count,
-            paused_seed_count,
-            seed_uploaded_bytes,
-            seed_uploaded_speed,
-        ) = {
-            let mut manager = service()
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            manager.ensure_library_view();
-            (
-                manager.json(),
-                manager.library_json(),
-                manager.active_count(),
-                manager.resumable_count(),
-                manager.total_count(),
-                manager.seeding_count(),
-                manager.paused_seed_count(),
-                manager.seed_uploaded_bytes(),
-                manager.seed_uploaded_speed(),
-            )
-        };
+        let mut manager = service()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        manager.ensure_library_view();
         let mut rust = self.as_mut().rust_mut();
-        if rust.json.to_string() != json {
-            rust.json = QString::from(json.as_str());
+        if rust.json.to_string() != manager.json() {
+            rust.json = QString::from(manager.json());
         }
-        rust.library_json = QString::from(library_json.as_str());
-        rust.active_count = active_count;
-        rust.resumable_count = resumable_count;
-        rust.total_count = total_count;
-        rust.seeding_count = seeding_count;
-        rust.paused_seed_count = paused_seed_count;
-        rust.seed_uploaded_bytes = seed_uploaded_bytes;
-        rust.seed_uploaded_speed = seed_uploaded_speed;
+        if rust.library_json.to_string() != manager.library_json() {
+            rust.library_json = QString::from(manager.library_json());
+        }
+        rust.active_count = manager.active_count();
+        rust.resumable_count = manager.resumable_count();
+        rust.total_count = manager.total_count();
+        rust.seeding_count = manager.seeding_count();
+        rust.paused_seed_count = manager.paused_seed_count();
+        rust.seed_uploaded_bytes = manager.seed_uploaded_bytes();
+        rust.seed_uploaded_speed = manager.seed_uploaded_speed();
     }
 
     pub fn tick(mut self: Pin<&mut Self>) {
