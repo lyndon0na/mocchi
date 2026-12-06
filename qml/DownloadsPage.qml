@@ -26,18 +26,10 @@ Item {
         return item.status !== "preparing" && item.status !== "downloading"
                 && item.status !== "verifying" && item.status !== "seeding"
     })
-    readonly property int seedingCount: page.items.filter(function (item) {
-        return item.status === "seeding"
-    }).length
-    readonly property int pausedSeedCount: page.items.filter(function (item) {
-        return item.paused_seed === true
-    }).length
-    readonly property real seedUploadedBytes: page.items.reduce(function (total, item) {
-        return total + (item.uploaded_bytes || 0)
-    }, 0)
-    readonly property real seedUploadedSpeed: page.items.reduce(function (total, item) {
-        return total + (item.upload_bytes_per_second || 0)
-    }, 0)
+    readonly property int seedingCount: page.downloads ? page.downloads.seedingCount : 0
+    readonly property int pausedSeedCount: page.downloads ? page.downloads.pausedSeedCount : 0
+    readonly property real seedUploadedBytes: page.downloads ? page.downloads.seedUploadedBytes : 0
+    readonly property real seedUploadedSpeed: page.downloads ? page.downloads.seedUploadedSpeed : 0
 
     function formatBytes(value) {
         if (!isFinite(value) || value <= 0)

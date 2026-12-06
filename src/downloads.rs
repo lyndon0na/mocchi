@@ -782,6 +782,34 @@ impl Downloads {
             .count() as i32
     }
 
+    pub fn seeding_count(&self) -> i32 {
+        self.tasks
+            .iter()
+            .filter(|task| task.record.status.seeding())
+            .count() as i32
+    }
+
+    pub fn paused_seed_count(&self) -> i32 {
+        self.tasks
+            .iter()
+            .filter(|task| task.record.status.paused() && task.record.paused_seed)
+            .count() as i32
+    }
+
+    pub fn seed_uploaded_bytes(&self) -> f64 {
+        self.tasks
+            .iter()
+            .map(|task| task.record.uploaded_bytes)
+            .sum::<u64>() as f64
+    }
+
+    pub fn seed_uploaded_speed(&self) -> f64 {
+        self.tasks
+            .iter()
+            .map(|task| task.record.upload_bytes_per_second)
+            .sum::<u64>() as f64
+    }
+
     pub fn total_count(&self) -> i32 {
         self.tasks.len() as i32
     }
@@ -2252,6 +2280,10 @@ pub mod qobject {
         #[qproperty(i32, active_count, cxx_name = "activeCount", READ, NOTIFY = changed)]
         #[qproperty(i32, resumable_count, cxx_name = "resumableCount", READ, NOTIFY = changed)]
         #[qproperty(i32, total_count, cxx_name = "totalCount", READ, NOTIFY = changed)]
+        #[qproperty(i32, seeding_count, cxx_name = "seedingCount", READ, NOTIFY = changed)]
+        #[qproperty(i32, paused_seed_count, cxx_name = "pausedSeedCount", READ, NOTIFY = changed)]
+        #[qproperty(f64, seed_uploaded_bytes, cxx_name = "seedUploadedBytes", READ, NOTIFY = changed)]
+        #[qproperty(f64, seed_uploaded_speed, cxx_name = "seedUploadedSpeed", READ, NOTIFY = changed)]
         type Downloads = super::DownloadsRust;
 
         #[qsignal]
@@ -2327,6 +2359,10 @@ pub struct DownloadsRust {
     active_count: i32,
     resumable_count: i32,
     total_count: i32,
+    seeding_count: i32,
+    paused_seed_count: i32,
+    seed_uploaded_bytes: f64,
+    seed_uploaded_speed: f64,
 }
 
 impl Default for DownloadsRust {
@@ -2337,6 +2373,10 @@ impl Default for DownloadsRust {
             active_count: 0,
             resumable_count: 0,
             total_count: 0,
+            seeding_count: 0,
+            paused_seed_count: 0,
+            seed_uploaded_bytes: 0.0,
+            seed_uploaded_speed: 0.0,
         };
         rust.sync();
         rust
@@ -2345,7 +2385,17 @@ impl Default for DownloadsRust {
 
 impl DownloadsRust {
     fn sync(&mut self) {
-        let (json, library_json, active_count, resumable_count, total_count) = {
+        let (
+            json,
+            library_json,
+            active_count,
+            resumable_count,
+            total_count,
+            seeding_count,
+            paused_seed_count,
+            seed_uploaded_bytes,
+            seed_uploaded_speed,
+        ) = {
             let mut manager = service()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -2358,6 +2408,10 @@ impl DownloadsRust {
                 manager.active_count(),
                 manager.resumable_count(),
                 manager.total_count(),
+                manager.seeding_count(),
+                manager.paused_seed_count(),
+                manager.seed_uploaded_bytes(),
+                manager.seed_uploaded_speed(),
             )
         };
         if self.json.to_string() != json {
@@ -2367,6 +2421,10 @@ impl DownloadsRust {
         self.active_count = active_count;
         self.resumable_count = resumable_count;
         self.total_count = total_count;
+        self.seeding_count = seeding_count;
+        self.paused_seed_count = paused_seed_count;
+        self.seed_uploaded_bytes = seed_uploaded_bytes;
+        self.seed_uploaded_speed = seed_uploaded_speed;
     }
 }
 
@@ -2376,7 +2434,17 @@ impl qobject::Downloads {
     }
 
     fn sync_props(mut self: Pin<&mut Self>) {
-        let (json, library_json, active_count, resumable_count, total_count) = {
+        let (
+            json,
+            library_json,
+            active_count,
+            resumable_count,
+            total_count,
+            seeding_count,
+            paused_seed_count,
+            seed_uploaded_bytes,
+            seed_uploaded_speed,
+        ) = {
             let mut manager = service()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -2389,6 +2457,10 @@ impl qobject::Downloads {
                 manager.active_count(),
                 manager.resumable_count(),
                 manager.total_count(),
+                manager.seeding_count(),
+                manager.paused_seed_count(),
+                manager.seed_uploaded_bytes(),
+                manager.seed_uploaded_speed(),
             )
         };
         let mut rust = self.as_mut().rust_mut();
@@ -2399,6 +2471,10 @@ impl qobject::Downloads {
         rust.active_count = active_count;
         rust.resumable_count = resumable_count;
         rust.total_count = total_count;
+        rust.seeding_count = seeding_count;
+        rust.paused_seed_count = paused_seed_count;
+        rust.seed_uploaded_bytes = seed_uploaded_bytes;
+        rust.seed_uploaded_speed = seed_uploaded_speed;
     }
 
     pub fn tick(mut self: Pin<&mut Self>) {
