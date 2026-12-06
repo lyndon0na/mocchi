@@ -198,7 +198,6 @@ Rectangle {
         case "seeding":
             return "做种中 · " + peerText(item.peers, item.leechers)
                     + " · ↑ " + formatSpeed(item.upload_bytes_per_second)
-                    + " · 已上传 " + formatBytes(item.uploaded_bytes)
                     + " · " + seedDiagnostics(item)
         case "complete":
             return "已完成 · " + formatBytes(item.total_bytes)

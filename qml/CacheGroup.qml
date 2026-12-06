@@ -175,7 +175,6 @@ Rectangle {
                                   : (modelData.seeding
                                   ? "做种中 · " + group.peerText(modelData.peers, modelData.leechers)
                                     + " · ↑ " + group.formatSpeed(modelData.upload_bytes_per_second)
-                                    + " · 已上传 " + group.formatBytes(modelData.uploaded_bytes)
                                   : (modelData.paused
                                      ? "已暂停做种 · 可继续做种"
                                      : (modelData.complete

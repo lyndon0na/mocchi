@@ -26,6 +26,53 @@ Item {
         return item.status !== "preparing" && item.status !== "downloading"
                 && item.status !== "verifying" && item.status !== "seeding"
     })
+    readonly property int seedingCount: page.items.filter(function (item) {
+        return item.status === "seeding"
+    }).length
+    readonly property int pausedSeedCount: page.items.filter(function (item) {
+        return item.paused_seed === true
+    }).length
+    readonly property real seedUploadedBytes: page.items.reduce(function (total, item) {
+        return total + (item.uploaded_bytes || 0)
+    }, 0)
+    readonly property real seedUploadedSpeed: page.items.reduce(function (total, item) {
+        return total + (item.upload_bytes_per_second || 0)
+    }, 0)
+
+    function formatBytes(value) {
+        if (!isFinite(value) || value <= 0)
+            return "0 B"
+        var units = ["B", "KiB", "MiB", "GiB", "TiB"]
+        var amount = value
+        var unit = 0
+        while (amount >= 1024 && unit < units.length - 1) {
+            amount /= 1024
+            unit += 1
+        }
+        var digits = unit === 0 ? 0 : (amount >= 10 ? 0 : 1)
+        return amount.toFixed(digits) + " " + units[unit]
+    }
+
+    function formatSpeed(value) {
+        return page.formatBytes(value) + "/s"
+    }
+
+    function seedSummaryText() {
+        var parts = []
+        if (page.seedingCount > 0) {
+            parts.push("做种中 " + page.seedingCount + " 个")
+            if (page.pausedSeedCount > 0)
+                parts.push("已暂停 " + page.pausedSeedCount + " 个")
+        } else if (page.pausedSeedCount > 0) {
+            parts.push("已暂停做种 " + page.pausedSeedCount + " 个")
+        } else {
+            parts.push("未做种")
+        }
+        if (page.seedUploadedSpeed > 0)
+            parts.push("↑ " + page.formatSpeed(page.seedUploadedSpeed))
+        parts.push("累计上传 " + page.formatBytes(page.seedUploadedBytes))
+        return parts.join(" · ")
+    }
 
     function parseItems(text) {
         try {
@@ -78,29 +125,47 @@ Item {
             spacing: theme.gapSm
 
             ColumnLayout {
+                Layout.fillWidth: true
                 spacing: 2
 
-                Label {
-                    text: "下载"
-                    color: theme.textPrimary
-                    font.pixelSize: theme.fontDisplay
-                    font.bold: true
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: theme.gapSm
+
+                    Label {
+                        text: "下载"
+                        color: theme.textPrimary
+                        font.pixelSize: theme.fontDisplay
+                        font.bold: true
+                    }
+
+                    Rectangle {
+                        Layout.alignment: Qt.AlignVCenter
+                        Layout.preferredWidth: 1
+                        Layout.preferredHeight: 18
+                        color: theme.hairline
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        Layout.alignment: Qt.AlignVCenter
+                        text: page.seedSummaryText()
+                        color: theme.textSecondary
+                        font.pixelSize: theme.fontMeta
+                        elide: Text.ElideRight
+                        maximumLineCount: 1
+                    }
                 }
 
                 Label {
-                    text: "BT 后台任务与本地缓存"
+                    Layout.fillWidth: true
+                    text: "BT 后台任务与本地缓存 · 后台 "
+                          + (page.downloads ? page.downloads.activeCount : 0)
+                          + " · 缓存 " + page.groups.length + " 部"
                     color: theme.textMuted
                     font.pixelSize: theme.fontMeta
+                    elide: Text.ElideRight
                 }
-            }
-
-            Item { Layout.fillWidth: true }
-
-            Label {
-                text: (page.downloads ? "后台 " + page.downloads.activeCount : "后台 0")
-                      + " · 缓存 " + page.groups.length + " 部"
-                color: theme.textSecondary
-                font.pixelSize: theme.fontMeta
             }
 
             KFlatButton {
