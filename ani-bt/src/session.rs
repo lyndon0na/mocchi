@@ -2,16 +2,16 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
 use librqbit::{
-    limits::LimitsConfig, AddTorrent, AddTorrentOptions, DhtSessionConfig, ListenerOptions, Magnet,
-    ManagedTorrent, Session as RqbitSession, SessionOptions,
+    api::TorrentIdOrHash, limits::LimitsConfig, AddTorrent, AddTorrentOptions, DhtSessionConfig,
+    ListenerOptions, Magnet, ManagedTorrent, Session as RqbitSession, SessionOptions,
 };
 use tokio::io::AsyncReadExt;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, OnceCell, RwLock as AsyncRwLock};
 
 use crate::config::Config;
 use crate::select::{auto_video, safe_file_name, selection, video_files, video_title};
@@ -25,11 +25,22 @@ const META_CACHE_LIMIT: usize = 256;
 const BACKGROUND_RUNTIME_WORKERS: usize = 2;
 
 static BACKGROUND_RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+static SHARED_SESSION: OnceCell<Arc<RqbitSession>> = OnceCell::const_new();
+static SHARED_LIMITS: Mutex<SharedLimits> = Mutex::new(SharedLimits {
+    download_bps: 0,
+    upload_bps: 0,
+});
+static TORRENT_ADDS: AsyncRwLock<()> = AsyncRwLock::const_new(());
+static TORRENT_LEASES: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+static TORRENT_LOCKS: OnceLock<Mutex<HashMap<String, Arc<AsyncMutex<()>>>>> = OnceLock::new();
 
-/// 后台下载共用一个 tokio runtime，避免每个任务都创建 2 个 I/O 线程。
-///
-/// librqbit 的 `Session` 仍按任务独立创建，这样暂停、继续和动态限速不会互相
-/// 影响；播放器前台会话也不经过这里，保持自己的生命周期。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SharedLimits {
+    download_bps: u32,
+    upload_bps: u32,
+}
+
+/// 所有 BT 任务共用一个 tokio runtime，避免每个任务都创建 I/O 线程。
 fn background_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
     if let Some(runtime) = BACKGROUND_RUNTIME.get() {
         return Ok(runtime);
@@ -44,6 +55,85 @@ fn background_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
     BACKGROUND_RUNTIME
         .get()
         .ok_or_else(|| "后台 BT 运行时初始化失败".to_owned())
+}
+
+fn shared_limits() -> SharedLimits {
+    *SHARED_LIMITS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn apply_limits(session: &RqbitSession, limits: SharedLimits) {
+    session
+        .ratelimits
+        .set_download_bps(NonZeroU32::new(limits.download_bps));
+    session
+        .ratelimits
+        .set_upload_bps(NonZeroU32::new(limits.upload_bps));
+}
+
+/// 设置所有 BT torrent 共用的总量限额。`None` 表示不限速。
+pub fn set_shared_limits(download: Option<u32>, upload: Option<u32>) {
+    let next = SharedLimits {
+        download_bps: download.unwrap_or(0),
+        upload_bps: upload.unwrap_or(0),
+    };
+    let mut current = SHARED_LIMITS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let previous = *current;
+    if previous == next {
+        return;
+    }
+    *current = next;
+    if let Some(session) = SHARED_SESSION.get() {
+        if previous.download_bps != next.download_bps {
+            session
+                .ratelimits
+                .set_download_bps(NonZeroU32::new(next.download_bps));
+        }
+        if previous.upload_bps != next.upload_bps {
+            session
+                .ratelimits
+                .set_upload_bps(NonZeroU32::new(next.upload_bps));
+        }
+    }
+}
+
+async fn shared_session(config: &Config) -> Result<Arc<RqbitSession>, String> {
+    let initial = shared_limits();
+    let session = SHARED_SESSION
+        .get_or_try_init(|| async {
+            RqbitSession::new_with_opts(
+                config.download_dir.clone(),
+                SessionOptions {
+                    dht: Some(DhtSessionConfig {
+                        persistence: None,
+                        ..DhtSessionConfig::default()
+                    }),
+                    listen: Some(ListenerOptions::default()),
+                    ratelimits: LimitsConfig {
+                        download_bps: NonZeroU32::new(initial.download_bps),
+                        upload_bps: NonZeroU32::new(initial.upload_bps),
+                    },
+                    runtime_worker_threads: Some(BACKGROUND_RUNTIME_WORKERS),
+                    ..SessionOptions::default()
+                },
+            )
+            .await
+            .map_err(|err| format!("BT 会话启动失败：{err}"))
+        })
+        .await
+        .map(Arc::clone)?;
+
+    // 初始化期间限速可能已经变化；发布共享会话后，在锁内再应用一次最新值。
+    let current = SHARED_LIMITS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if *current != initial {
+        apply_limits(&session, *current);
+    }
+    Ok(session)
 }
 
 /// 跨线程停止标记；不依赖 tokio，界面线程可以直接置位。
@@ -551,8 +641,6 @@ pub struct Session {
     stop: Arc<StopToken>,
     choice: Arc<Choice>,
     download: Arc<DownloadState>,
-    download_limit_bps: Arc<AtomicU32>,
-    upload_limit_bps: Arc<AtomicU32>,
 }
 
 #[derive(Debug, Default)]
@@ -605,49 +693,21 @@ impl Session {
         let thread_choice = Arc::clone(&choice);
         let download = Arc::new(DownloadState::default());
         let thread_download = Arc::clone(&download);
-        let download_limit_bps = Arc::new(AtomicU32::new(config.download_limit_bps.unwrap_or(0)));
-        let thread_download_limit_bps = Arc::clone(&download_limit_bps);
-        let upload_limit_bps = Arc::new(AtomicU32::new(config.upload_limit_bps.unwrap_or(0)));
-        let thread_upload_limit_bps = Arc::clone(&upload_limit_bps);
         let notify = Arc::new(notify);
-        if download_only {
-            background_runtime()?.spawn(run_task(
-                source,
-                config,
-                episode,
-                thread_stop,
-                thread_choice,
-                notify,
-                true,
-                thread_download,
-                thread_download_limit_bps,
-                thread_upload_limit_bps,
-            ));
-        } else {
-            std::thread::Builder::new()
-                .name("ani-qt-bt".to_owned())
-                .spawn(move || {
-                    run(
-                        source,
-                        config,
-                        episode,
-                        thread_stop,
-                        thread_choice,
-                        notify,
-                        false,
-                        thread_download,
-                        thread_download_limit_bps,
-                        thread_upload_limit_bps,
-                    )
-                })
-                .map_err(|err| format!("无法启动 BT 后台线程：{err}"))?;
-        }
+        background_runtime()?.spawn(run_task(
+            source,
+            config,
+            episode,
+            thread_stop,
+            thread_choice,
+            notify,
+            download_only,
+            thread_download,
+        ));
         Ok(Self {
             stop,
             choice,
             download,
-            download_limit_bps,
-            upload_limit_bps,
         })
     }
 
@@ -657,20 +717,6 @@ impl Session {
 
     pub fn start_downloading(&self) {
         self.download.request();
-    }
-
-    /// 动态调整下载限速；`None` 表示不限速。已在运行的 BT 会话会在下一次
-    /// 进度轮询时应用。
-    pub fn set_download_limit_bps(&self, limit: Option<u32>) {
-        self.download_limit_bps
-            .store(limit.unwrap_or(0), Ordering::Relaxed);
-    }
-
-    /// 动态调整上传限速；`None` 表示不限速。已在运行的 BT 会话会在下一次
-    /// 进度轮询时应用。
-    pub fn set_upload_limit_bps(&self, limit: Option<u32>) {
-        self.upload_limit_bps
-            .store(limit.unwrap_or(0), Ordering::Relaxed);
     }
 
     /// 在收到 [`Event::Candidates`] 后选择要播放的文件。
@@ -697,45 +743,155 @@ impl Drop for Session {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run(
-    source: String,
-    config: Config,
-    episode: Option<u32>,
-    stop: Arc<StopToken>,
-    choice: Arc<Choice>,
-    notify: Arc<dyn Fn(Event) + Send + Sync>,
-    download_only: bool,
-    download: Arc<DownloadState>,
-    download_limit_bps: Arc<AtomicU32>,
-    upload_limit_bps: Arc<AtomicU32>,
-) {
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .thread_name("ani-qt-bt-io")
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(err) => {
-            notify(Event::Failed(format!("无法启动 BT 运行时：{err}")));
-            notify(Event::Stopped);
+struct TorrentCleanup {
+    session: Arc<RqbitSession>,
+    handle: Arc<ManagedTorrent>,
+}
+
+fn torrent_leases() -> &'static Mutex<HashMap<String, usize>> {
+    TORRENT_LEASES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn torrent_lock(key: &str) -> Arc<AsyncMutex<()>> {
+    let mut locks = TORRENT_LOCKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    Arc::clone(locks.entry(key.to_owned()).or_default())
+}
+
+fn retain_torrent(handle: &ManagedTorrent) {
+    let key = handle.info_hash().as_string();
+    let mut leases = torrent_leases()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *leases.entry(key).or_default() += 1;
+}
+
+async fn release_torrent(session: Arc<RqbitSession>, handle: Arc<ManagedTorrent>) {
+    let key = handle.info_hash().as_string();
+    // 新任务添加期间持有读锁。删除拿到写锁后，才能安全判断是否还有新任务
+    // 正在添加同一个 torrent。
+    let _adds = TORRENT_ADDS.write().await;
+    let lock = torrent_lock(&key);
+    let _torrent = lock.lock().await;
+    let remove = {
+        let mut leases = torrent_leases()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(count) = leases.get_mut(&key) else {
             return;
+        };
+        *count = count.saturating_sub(1);
+        if *count > 0 {
+            false
+        } else {
+            leases.remove(&key);
+            true
         }
     };
-    runtime.block_on(run_task(
-        source,
-        config,
-        episode,
-        stop,
-        choice,
-        notify,
-        download_only,
-        download,
-        download_limit_bps,
-        upload_limit_bps,
-    ));
-    runtime.shutdown_timeout(Duration::from_secs(2));
+    if !remove {
+        return;
+    }
+    if let Err(err) = session
+        .delete(TorrentIdOrHash::Hash(handle.info_hash()), false)
+        .await
+    {
+        eprintln!("[ani-qt] 移除共享 BT 任务失败：{err}");
+    }
+}
+
+impl Drop for TorrentCleanup {
+    fn drop(&mut self) {
+        let session = Arc::clone(&self.session);
+        let handle = Arc::clone(&self.handle);
+        match background_runtime() {
+            Ok(runtime) => {
+                runtime.spawn(release_torrent(session, handle));
+            }
+            Err(err) => eprintln!("[ani-qt] 无法回收共享 BT 任务：{err}"),
+        }
+    }
+}
+
+fn torrent_key_hint(source: &str, cached: Option<&[u8]>) -> Option<String> {
+    if source.to_ascii_lowercase().starts_with("magnet:") {
+        return Magnet::parse(source)
+            .ok()?
+            .as_id20()
+            .map(|id| id.as_string());
+    }
+    let torrent = librqbit::torrent_from_bytes(cached?).ok()?;
+    Some(torrent.info_hash.as_string())
+}
+
+async fn add_and_retain(
+    session: &Arc<RqbitSession>,
+    source: &str,
+    cached: Option<Vec<u8>>,
+    stop: &StopToken,
+    meta_dir: &Path,
+    meta_key: &str,
+) -> Result<Option<Arc<ManagedTorrent>>, String> {
+    let added = if let Some(bytes) = cached {
+        match session
+            .add_torrent(
+                AddTorrent::TorrentFileBytes(bytes.into()),
+                Some(add_options()),
+            )
+            .await
+        {
+            Ok(added) => added,
+            Err(err) => {
+                eprintln!("[ani-qt] 种子元数据缓存不可用，重新解析：{err}");
+                let _ = fs::remove_file(meta_path(meta_dir, meta_key));
+                tokio::select! {
+                    result = session.add_torrent(
+                        AddTorrent::from_url(source),
+                        Some(add_options()),
+                    ) => result.map_err(|err| format!("添加种子失败：{err}"))?,
+                    _ = wait_stopped(stop) => {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+    } else {
+        tokio::select! {
+            result = session.add_torrent(
+                AddTorrent::from_url(source),
+                Some(add_options()),
+            ) => result.map_err(|err| format!("添加种子失败：{err}"))?,
+            _ = wait_stopped(stop) => {
+                return Ok(None);
+            }
+        }
+    };
+    let handle = added
+        .into_handle()
+        .ok_or_else(|| "磁力没有返回可管理的种子".to_owned())?;
+    retain_torrent(&handle);
+    Ok(Some(handle))
+}
+
+async fn add_with_lifecycle(
+    session: &Arc<RqbitSession>,
+    source: &str,
+    cached: Option<Vec<u8>>,
+    stop: &StopToken,
+    meta_dir: &Path,
+    meta_key: &str,
+) -> Result<Option<Arc<ManagedTorrent>>, String> {
+    // 同一 infohash 的添加串行；不同任务仍可并行解析磁力或下载 .torrent。
+    // 添加期间持读锁，最后一个引用释放后的删除必须等所有正在添加的任务完成。
+    let _adds = TORRENT_ADDS.read().await;
+    let key = torrent_key_hint(source, cached.as_deref());
+    let lock = key.map(|key| torrent_lock(&key));
+    let _torrent = match lock.as_ref() {
+        Some(lock) => Some(lock.lock().await),
+        None => None,
+    };
+    add_and_retain(session, source, cached, stop, meta_dir, meta_key).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -748,8 +904,6 @@ async fn run_task(
     notify: Arc<dyn Fn(Event) + Send + Sync>,
     download_only: bool,
     download: Arc<DownloadState>,
-    download_limit_bps: Arc<AtomicU32>,
-    upload_limit_bps: Arc<AtomicU32>,
 ) {
     let result = run_inner(
         &source,
@@ -760,8 +914,6 @@ async fn run_task(
         Arc::clone(&notify),
         download_only,
         download,
-        download_limit_bps,
-        upload_limit_bps,
     )
     .await;
     if let Err(reason) = result {
@@ -782,74 +934,26 @@ async fn run_inner(
     notify: Arc<dyn Fn(Event) + Send + Sync>,
     download_only: bool,
     download: Arc<DownloadState>,
-    download_limit_bps: Arc<AtomicU32>,
-    upload_limit_bps: Arc<AtomicU32>,
 ) -> Result<(), String> {
-    let initial_download_limit = download_limit_bps.load(Ordering::Relaxed);
-    let initial_upload_limit = upload_limit_bps.load(Ordering::Relaxed);
     let meta_key = meta_key(source);
     let cached = read_cached_torrent(&config.meta_dir, &meta_key);
     let cached_hit = cached.is_some();
     if !cached_hit {
         notify(Event::Resolving);
     }
-    let session = RqbitSession::new_with_opts(
-        config.download_dir.clone(),
-        SessionOptions {
-            dht: Some(DhtSessionConfig {
-                persistence: None,
-                ..DhtSessionConfig::default()
-            }),
-            listen: Some(ListenerOptions::default()),
-            ratelimits: LimitsConfig {
-                download_bps: NonZeroU32::new(initial_download_limit),
-                upload_bps: NonZeroU32::new(initial_upload_limit),
-            },
-            ..SessionOptions::default()
-        },
-    )
-    .await
-    .map_err(|err| format!("BT 会话启动失败：{err}"))?;
+    let session = shared_session(&config).await?;
 
-    let added = if let Some(bytes) = cached {
-        match session
-            .add_torrent(
-                AddTorrent::TorrentFileBytes(bytes.into()),
-                Some(add_options()),
-            )
-            .await
+    let handle =
+        match add_with_lifecycle(&session, source, cached, &stop, &config.meta_dir, &meta_key)
+            .await?
         {
-            Ok(added) => added,
-            Err(err) => {
-                eprintln!("[ani-qt] 种子元数据缓存不可用，重新解析：{err}");
-                let _ = fs::remove_file(meta_path(&config.meta_dir, &meta_key));
-                tokio::select! {
-                    result = session.add_torrent(
-                        AddTorrent::from_url(source),
-                        Some(add_options()),
-                    ) => result.map_err(|err| format!("添加种子失败：{err}"))?,
-                    _ = wait_stopped(&stop) => {
-                        session.stop().await;
-                        return Ok(());
-                    }
-                }
-            }
-        }
-    } else {
-        tokio::select! {
-            result = session.add_torrent(
-                AddTorrent::from_url(source),
-                Some(add_options()),
-            ) => result.map_err(|err| format!("添加种子失败：{err}"))?,
-            _ = wait_stopped(&stop) => {
-                session.stop().await;
-                return Ok(());
-            }
-        }
+            Some(handle) => handle,
+            None => return Ok(()),
+        };
+    let _cleanup = TorrentCleanup {
+        session: Arc::clone(&session),
+        handle: Arc::clone(&handle),
     };
-    let handle = added
-        .into_handle()
-        .ok_or_else(|| "磁力没有返回可管理的种子".to_owned())?;
 
     tokio::select! {
         result = handle.wait_until_initialized() => {
@@ -862,12 +966,10 @@ async fn run_inner(
             })?;
         }
         _ = wait_stopped(&stop) => {
-            session.stop().await;
             return Ok(());
         }
     }
     if stop.is_stopped() {
-        session.stop().await;
         return Ok(());
     }
 
@@ -924,7 +1026,6 @@ async fn run_inner(
                 episode_hint: episode,
             });
             let Some(index) = wait_for_choice(&stop, &choice).await else {
-                session.stop().await;
                 return Ok(());
             };
             let video = candidates
@@ -949,7 +1050,6 @@ async fn run_inner(
         download.start(&session, &handle).await?;
     }
     if stop.is_stopped() {
-        session.stop().await;
         return Ok(());
     }
 
@@ -989,7 +1089,6 @@ async fn run_inner(
         .await?;
         if stop.is_stopped() {
             stream_server.shutdown();
-            session.stop().await;
             return Ok(());
         }
         notify(Event::Streaming {
@@ -1007,8 +1106,6 @@ async fn run_inner(
     let mut subtitles_started = false;
 
     let mut interval = tokio::time::interval(PROGRESS_INTERVAL);
-    let mut applied_download_limit = initial_download_limit;
-    let mut applied_upload_limit = initial_upload_limit;
     loop {
         if stop.is_stopped() {
             break;
@@ -1027,20 +1124,6 @@ async fn run_inner(
         }
         tokio::select! {
             _ = interval.tick() => {
-                let requested = download_limit_bps.load(Ordering::Relaxed);
-                if requested != applied_download_limit {
-                    session
-                        .ratelimits
-                        .set_download_bps(NonZeroU32::new(requested));
-                    applied_download_limit = requested;
-                }
-                let requested = upload_limit_bps.load(Ordering::Relaxed);
-                if requested != applied_upload_limit {
-                    session
-                        .ratelimits
-                        .set_upload_bps(NonZeroU32::new(requested));
-                    applied_upload_limit = requested;
-                }
                 if !download_only && download.requested() && !download.started() {
                     if let Err(reason) = download.start(&session, &handle).await {
                         notify(Event::Failed(reason));
@@ -1115,7 +1198,6 @@ async fn run_inner(
     if let Some(server) = server {
         server.shutdown();
     }
-    session.stop().await;
     Ok(())
 }
 
@@ -1353,8 +1435,6 @@ mod tests {
             meta_dir: dir.join("meta"),
             subtitle_dir: dir.join("subs"),
             subtitle_tags: vec!["chs".to_owned()],
-            download_limit_bps: None,
-            upload_limit_bps: None,
         }
     }
 
@@ -1363,28 +1443,22 @@ mod tests {
             stop: Arc::new(StopToken::default()),
             choice: Arc::new(Choice::default()),
             download: Arc::new(DownloadState::default()),
-            download_limit_bps: Arc::new(AtomicU32::new(0)),
-            upload_limit_bps: Arc::new(AtomicU32::new(0)),
         }
     }
 
     #[test]
-    fn background_tasks_share_runtime_but_stop_and_throttle_independently() {
+    fn background_tasks_share_runtime_and_stop_independently() {
         let runtime = background_runtime().expect("background runtime");
         let first = background_session();
         let second = background_session();
-        first.set_download_limit_bps(Some(128 * 1024));
-        first.set_upload_limit_bps(Some(32 * 1024));
-        second.set_download_limit_bps(Some(256 * 1024));
-        second.set_upload_limit_bps(Some(64 * 1024));
-
-        assert_eq!(first.download_limit_bps.load(Ordering::Relaxed), 128 * 1024);
+        set_shared_limits(Some(128 * 1024), Some(32 * 1024));
         assert_eq!(
-            second.download_limit_bps.load(Ordering::Relaxed),
-            256 * 1024
+            shared_limits(),
+            SharedLimits {
+                download_bps: 128 * 1024,
+                upload_bps: 32 * 1024,
+            }
         );
-        assert_eq!(first.upload_limit_bps.load(Ordering::Relaxed), 32 * 1024);
-        assert_eq!(second.upload_limit_bps.load(Ordering::Relaxed), 64 * 1024);
 
         let first_stop = Arc::clone(&first.stop);
         let second_stop = Arc::clone(&second.stop);
@@ -1447,6 +1521,23 @@ mod tests {
     }
 
     #[test]
+    fn torrent_key_hint_uses_a_magnets_infohash() {
+        let source = "magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567&dn=a";
+        assert_eq!(
+            torrent_key_hint(source, None),
+            Some("0123456789abcdef0123456789abcdef01234567".to_owned())
+        );
+    }
+
+    #[test]
+    fn torrent_key_hint_ignores_invalid_url_metadata() {
+        assert_eq!(
+            torrent_key_hint("https://example.com/a.torrent", Some(b"not-bencode")),
+            None
+        );
+    }
+
+    #[test]
     fn cached_torrent_is_discarded_when_it_is_not_a_bencode_dict() {
         let dir = temp_dir("meta-read");
         let key = meta_key("https://example.com/a.torrent");
@@ -1506,8 +1597,6 @@ mod tests {
             meta_dir: root.join("meta"),
             subtitle_dir: root.join("subs"),
             subtitle_tags: Vec::new(),
-            download_limit_bps: None,
-            upload_limit_bps: None,
         };
         std::fs::create_dir_all(&config.meta_dir).unwrap();
         std::fs::write(
@@ -1566,8 +1655,6 @@ mod tests {
             meta_dir: root.join("meta"),
             subtitle_dir: root.join("subs"),
             subtitle_tags: Vec::new(),
-            download_limit_bps: None,
-            upload_limit_bps: None,
         };
         std::fs::create_dir_all(&config.meta_dir).unwrap();
 
@@ -1670,8 +1757,6 @@ mod tests {
             meta_dir: root.join("meta"),
             subtitle_dir: root.join("subs"),
             subtitle_tags: Vec::new(),
-            download_limit_bps: None,
-            upload_limit_bps: None,
         };
         std::fs::create_dir_all(&config.meta_dir).unwrap();
         std::fs::write(
@@ -1684,8 +1769,9 @@ mod tests {
         let tx = Mutex::new(tx);
         let stop = Arc::new(StopToken::default());
         let thread_stop = Arc::clone(&stop);
-        let thread = std::thread::spawn(move || {
-            run(
+        background_runtime()
+            .expect("background runtime")
+            .spawn(run_task(
                 source.to_owned(),
                 config,
                 None,
@@ -1696,10 +1782,7 @@ mod tests {
                 }),
                 false,
                 Arc::new(DownloadState::default()),
-                Arc::new(AtomicU32::new(0)),
-                Arc::new(AtomicU32::new(0)),
-            )
-        });
+            ));
 
         let mut resolving = false;
         let mut streaming = false;
@@ -1713,7 +1796,13 @@ mod tests {
         }
         assert!(!resolving, "cached metadata must not emit Resolving");
         stop.stop();
-        thread.join().unwrap();
+        loop {
+            match rx.recv_timeout(Duration::from_secs(10)).expect("bt event") {
+                Event::Stopped => break,
+                Event::Failed(reason) => panic!("unexpected failure: {reason}"),
+                _ => {}
+            }
+        }
     }
 
     #[tokio::test]

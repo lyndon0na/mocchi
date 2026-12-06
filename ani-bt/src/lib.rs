@@ -18,8 +18,8 @@ mod session;
 
 pub use config::{default_subtitle_tags, Config};
 pub use session::{
-    cache_key, cached_file, cached_ranges, cached_resources, local_cache, CacheIndex, CacheState,
-    CachedResource, Event, Session, StopToken,
+    cache_key, cached_file, cached_ranges, cached_resources, local_cache, set_shared_limits,
+    CacheIndex, CacheState, CachedResource, Event, Session, StopToken,
 };
 
 /// 种子里的一个文件。

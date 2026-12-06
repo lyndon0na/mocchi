@@ -11,10 +11,6 @@ pub struct Config {
     pub subtitle_dir: PathBuf,
     /// 字幕语言偏好，顺序即优先级。
     pub subtitle_tags: Vec<String>,
-    /// BT 下载限速（字节/秒）；`None` 表示不限速。
-    pub download_limit_bps: Option<u32>,
-    /// BT 上传限速（字节/秒）；`None` 表示不限速。
-    pub upload_limit_bps: Option<u32>,
 }
 
 impl Config {
@@ -37,8 +33,6 @@ impl Config {
             meta_dir,
             subtitle_dir,
             subtitle_tags,
-            download_limit_bps: None,
-            upload_limit_bps: None,
         }
     }
 

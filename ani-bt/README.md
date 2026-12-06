@@ -16,16 +16,13 @@ ani-qt 的按需 BT 资源：磁力或 `.torrent` URL → 选视频 → 只下�
 
 - 一次只服务一个视频文件；`Session::start_download` 可只下载不串流。
   任务列表、持久化和续传由调用方管理，本 crate 不做 RSS 或自动搜源。
-- 播放会话使用独立运行时；所有 `start_download` 后台任务共享一个进程级
-  tokio runtime，但每条任务仍有自己的 librqbit 会话、DHT 与 listener，
-  以便独立暂停、继续和动态限速。
+- 所有前台播放与后台下载任务共享一个进程级 librqbit `Session`、tokio runtime、
+  DHT 与 listener；任务独立停止，最后一个使用某个 torrent 的任务结束时才移除它。
 - 只下载选中的视频与字幕；不会整包缓存。下载完成后会话保持运行，调用方
   可以让它继续上传已有分片，但不是完整种子。
-- `Config::download_limit_bps` / `upload_limit_bps` 设置初始 BT 下载 / 上传
-  限速；运行中可用 `Session::set_download_limit_bps` /
-  `Session::set_upload_limit_bps` 动态调整，`None` 表示不限速。这里是单个
-  BT 会话的限额；ani-qt 会把全局额度优先分给近期有实际流量的传输，空闲链路
-  只留探测额度，并保证总和不超全局设置。
+- 全局限速通过 `set_shared_limits` 设置共享 BT 会话的下载 / 上传额度，运行中
+  动态调整，`None` 表示不限速。ani-qt 只把全局额度分给 BT 与 PikPak，BT 内部
+  所有 torrent 共享同一额度，不再为单条任务建立限速器。
 - 播放模式先建立 Range 串流并保持种子暂停；首个有效 GET 定位后才启动下载，
   优先当前播放位置及前方窗口，其余分块随后缓存。HEAD 与无效 Range 不会启动下载。
 - 解析成功后的 `.torrent` 元数据按 BTIH 缓存（URL 资源按地址），续播直接加载；

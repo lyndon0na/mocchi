@@ -82,8 +82,8 @@ QML 或根 crate。`ani-bt` / `ani-pikpak` / `ani-source` 内部不启动 mpv，
 | Bangumi worker | 进程 | Bangumi API、OAuth、钥匙串、缓存与快照、写回重试 | 播放与 UI |
 | Source worker | 进程 | 并行查询 RSS、合并排序、内存缓存 | 下载与解析视频 |
 | PikPak worker | 进程（单例） | 账号会话、磁力解析、秒传、取链、刷新直链 | UI、BT |
-| BT 前台会话线程 | 每次播放 | librqbit 会话；独立 2 线程 tokio runtime | 界面 |
-| BT 后台运行时 | 进程（单例） | 所有后台下载共享的 2 线程 tokio runtime | 各任务的 Rqbit Session / DHT / listener |
+| BT 共享运行时 | 进程（单例） | 所有播放与下载任务共享的 2 线程 tokio runtime | 界面 |
+| BT 共享 Session | 进程（单例） | 单一 librqbit Session、DHT、listener 与全局限速 | 各 torrent 的选片与生命周期 |
 | BT Range 服务 | 每次串流 | `127.0.0.1` 上的 axum Range 服务 | 选片与下载策略 |
 | PikPak Range 代理 | 每次 PikPak 串流 | tiny_http 接入 + 8 个分块下载线程 + 首块对冲线程 | 账号与取链 |
 | mpv 线程 | 每次内嵌播放 | libmpv 事件循环、属性、字幕、进度汇总 | Qt 窗口 |
@@ -222,13 +222,13 @@ SubjectPage 选定集数
 ```
 
 播放退出时，已选定文件的 BT 会话可以转成后台任务；`Downloads` 接管会话与
-事件队列，继续在后台下载。后台任务共享一个进程级 tokio runtime，避免每个任务
-都创建独立的 2 线程 I/O 池；每个任务仍保留自己的 librqbit `Session`、DHT 和
-listener，因此暂停、继续、动态限速与做种生命周期互不影响。下载完成后会话不
-停止，任务转入「做种中」，继续上传已有分片；不做种时由用户停止或进程退出时
-停止。任务元数据写入 state 目录，进程退出后未完成任务在下次启动时标记为
-「已中断」，由用户决定继续或删除；做种任务会记录做种意图，下次启动重新校验
-完整缓存后自动恢复上传。
+事件队列，继续在后台下载。所有 BT 任务共享一个进程级 librqbit `Session`、
+tokio runtime、DHT 和 listener，全局限速只设在共享会话上；任务独立停止、选片
+和做种，同一 torrent 由引用计数管理，最后一个使用者结束时才移除。下载完成后
+任务转入「做种中」，继续上传已有分片；不做种时由用户停止或进程退出时停止。
+任务元数据写入 state 目录，进程退出后
+未完成任务在下次启动时标记为「已中断」，由用户决定继续或删除；做种任务会记录
+做种意图，下次启动重新校验完整缓存后自动恢复上传。
 
 缓存库需要的历史信息由 `PlayerRust` 在历史变化时推送快照，`Downloads` 不再
 单独打开一份 `HistoryStore`；只有影响归组的变化才标脏，下一次 `tick` 再重建

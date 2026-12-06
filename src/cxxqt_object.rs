@@ -34,8 +34,6 @@ const PIKPAK_RESOLVE_TIMEOUT: Duration = Duration::from_secs(75);
 const AUTO_PIKPAK_TIMEOUT: Duration = Duration::from_secs(25);
 /// 自动选源等 PikPak 缓存探测的上限；超时就按普通排序直接开播。
 const AUTO_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
-/// 播放器 BT 上传停止后仍保留活跃份额的时间，避免测速抖动反复改限额。
-const BT_UPLOAD_ACTIVE_HOLD: Duration = Duration::from_secs(5);
 /// BT 拿到 metadata / 首帧的上限；超时视为「慢失败」，不自动换源。
 const AUTO_BT_START_TIMEOUT: Duration = Duration::from_secs(20);
 /// 自动播放最多保留的候选数，手动换源也受这个上限约束。
@@ -467,7 +465,6 @@ pub struct PlayerRust {
     bt_subtitle_slot: Option<SubtitleSlot>,
     bt_speed: u64,
     bt_upload_speed: u64,
-    bt_upload_active_until: Instant,
     bt_note: String,
     resolving: bool,
     resolve_status: QString,
@@ -561,7 +558,6 @@ impl Default for PlayerRust {
             bt_subtitle_slot: None,
             bt_speed: 0,
             bt_upload_speed: 0,
-            bt_upload_active_until: Instant::now(),
             bt_note: String::new(),
             resolving: false,
             resolve_status: QString::default(),
@@ -839,7 +835,6 @@ impl PlayerRust {
         self.bt_active = false;
         self.bt_progress = 0.0;
         self.bt_upload_speed = 0;
-        self.bt_upload_active_until = Instant::now();
         self.bt_status = QString::default();
         self.bt_picker_json = QString::default();
         self.bt_picker_hint = 0.0;
@@ -879,28 +874,15 @@ impl PlayerRust {
         ForegroundTransfers {
             bt_download: self.bt_active && self.bt.is_some() && !self.local_cache_complete,
             bt_upload: self.bt_active && self.bt.is_some(),
-            bt_upload_active: self.bt_upload_active_until > Instant::now(),
             pikpak_download: self.pikpak_proxy.is_some(),
             bt_upload_bytes_per_second: self.bt_upload_speed,
         }
     }
 
     fn apply_bandwidth_shares(&mut self, foreground: ForegroundTransfers, shares: BandwidthShares) {
-        if let Some(session) = self.bt.as_ref() {
-            session.set_download_limit_bps(if foreground.bt_download {
-                shares.player_download
-            } else {
-                None
-            });
-            session.set_upload_limit_bps(if foreground.bt_upload {
-                shares.player_upload
-            } else {
-                None
-            });
-        }
         if let Some(proxy) = self.pikpak_proxy.as_ref() {
             proxy.set_download_limit_bps(if foreground.pikpak_download {
-                shares.player_download
+                shares.pikpak_download
             } else {
                 None
             });
@@ -1225,9 +1207,6 @@ impl PlayerRust {
                     }
                     self.bt_speed = bytes_per_second;
                     self.bt_upload_speed = upload_bytes_per_second;
-                    if upload_bytes_per_second > 0 {
-                        self.bt_upload_active_until = Instant::now() + BT_UPLOAD_ACTIVE_HOLD;
-                    }
                     let status = if finished {
                         bt_seed_status_text(upload_bytes_per_second)
                     } else {
@@ -1433,7 +1412,7 @@ impl PlayerRust {
                     } else {
                         let mut foreground = self.foreground_transfers();
                         foreground.pikpak_download = true;
-                        plan_transfer_bandwidth(foreground).player_download
+                        plan_transfer_bandwidth(foreground).pikpak_download
                     };
                     let play_url = if stream_disabled {
                         eprintln!("[ani-qt] ANI_PIKPAK_STREAM 已关闭本地多连接串流，使用直链");
@@ -1957,7 +1936,6 @@ impl qobject::Player {
         rust.bt_subtitle_slot = None;
         rust.bt_speed = 0;
         rust.bt_upload_speed = 0;
-        rust.bt_upload_active_until = Instant::now();
         rust.bt_note.clear();
         rust.local_cache_complete = false;
         rust.local_cache_ranges_json = QString::from("[]");
@@ -2761,14 +2739,12 @@ impl qobject::Player {
         let foreground = ForegroundTransfers {
             bt_download: !local_cache_complete,
             bt_upload: true,
-            bt_upload_active: false,
             pikpak_download: false,
             bt_upload_bytes_per_second: 0,
         };
-        let shares = plan_transfer_bandwidth(foreground);
+        // 先更新共享 BT 会话与 PikPak 的全局额度，再把 BT 会话挂到该会话上。
+        let _ = plan_transfer_bandwidth(foreground);
         let mut config = BtConfig::from_env();
-        config.download_limit_bps = shares.player_download;
-        config.upload_limit_bps = shares.player_upload;
         let preferred = PreferredLanguage::parse(&self.sub_lang.to_string()).tags();
         if !preferred.names.is_empty() {
             config.subtitle_tags = preferred.names;
@@ -2806,7 +2782,6 @@ impl qobject::Player {
             rust.bt_tags = tags;
             rust.bt_speed = 0;
             rust.bt_upload_speed = 0;
-            rust.bt_upload_active_until = Instant::now();
             rust.bt_events = bt_events;
             if let Some(plan) = rust.auto_plan.as_mut() {
                 if plan.phase == AutoPhase::Starting {
@@ -3179,7 +3154,6 @@ impl qobject::Player {
                     rust.bt_subtitle_slot = None;
                     rust.bt_speed = 0;
                     rust.bt_upload_speed = 0;
-                    rust.bt_upload_active_until = Instant::now();
                     rust.bt_note.clear();
                     Some((session, events, draft))
                 } else {
@@ -3250,7 +3224,6 @@ impl qobject::Player {
         rust.bt_subtitle_slot = None;
         rust.bt_speed = 0;
         rust.bt_upload_speed = 0;
-        rust.bt_upload_active_until = Instant::now();
         rust.bt_note.clear();
         Some((session, events, draft))
     }
