@@ -271,9 +271,14 @@ pub struct Downloads {
     download_limit_bps: Option<u32>,
     /// 所有 BT 上传共享的上传总量；`None` 表示不限速。
     upload_limit_bps: Option<u32>,
+    /// 最近一次磁盘扫描得到的缓存快照；做种统计变化只重建展示，不重扫磁盘。
+    resources: Vec<CachedResource>,
     library_json: String,
     cache_keys: HashSet<String>,
+    /// 缓存快照需要重新扫描磁盘后才能用于展示。
     library_dirty: bool,
+    /// 只需用现有快照重建分组和 JSON，不需要碰磁盘。
+    library_view_dirty: bool,
     /// 最近一次因做种上传统计重建缓存库的时间，与持久化保存解耦。
     seed_refreshed_at: Instant,
     /// 做种连接/上传统计有变化，等待下一次允许的缓存库刷新。
@@ -371,9 +376,11 @@ impl Downloads {
             foreground: ForegroundTransfers::default(),
             download_limit_bps: kbps_to_bps(prefs.download_limit_kbps),
             upload_limit_bps: kbps_to_bps(prefs.upload_limit_kbps),
+            resources: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: true,
+            library_view_dirty: false,
             seed_refreshed_at: Instant::now(),
             seed_stats_dirty: false,
             dirty: false,
@@ -453,10 +460,10 @@ impl Downloads {
     }
 
     /// 接收播放器当前的内存历史；只有影响缓存归组的字段变化时才标脏，
-    /// 避免播放进度更新触发全量缓存扫描。
+    /// 避免播放进度更新触发全量缓存扫描。归组变化只重建展示，磁盘快照仍有效。
     pub fn set_history(&mut self, items: Vec<HistoryItem>) {
         if !same_library_owners(&self.history, &items) {
-            self.library_dirty = true;
+            self.library_view_dirty = true;
         }
         self.history = items;
     }
@@ -867,15 +874,19 @@ impl Downloads {
         if seed_stats_changed {
             self.seed_stats_dirty = true;
         }
-        let refresh_library_now = completed || (self.seed_stats_dirty && refresh_seed_stats);
-        if refresh_library_now {
+        if completed {
             self.library_dirty = true;
+            self.library_view_dirty = true;
             self.dirty = true;
             self.seed_stats_dirty = false;
             self.seed_refreshed_at = Instant::now();
-            if completed {
-                self.save_now();
-            }
+            self.save_now();
+        } else if self.seed_stats_dirty && refresh_seed_stats {
+            // 做种统计只改变展示字段；复用上次磁盘快照重建分组和 JSON。
+            self.library_view_dirty = true;
+            self.dirty = true;
+            self.seed_stats_dirty = false;
+            self.seed_refreshed_at = Instant::now();
         } else if changed {
             self.dirty = true;
         }
@@ -1015,20 +1026,42 @@ impl Downloads {
     /// 重新扫描本地缓存，并按观看历史 / 下载任务里的番剧信息分组。
     pub fn refresh_library(&mut self) {
         let resources = cached_resources(&BtConfig::from_env());
+        self.apply_library_snapshot(resources);
+    }
+
+    fn apply_library_snapshot(&mut self, resources: Vec<CachedResource>) {
+        self.resources = resources;
+        self.rebuild_library_view();
+        self.library_dirty = false;
+        self.seed_stats_dirty = false;
+        self.seed_refreshed_at = Instant::now();
+    }
+
+    /// 用最近一次磁盘快照重建分组和展示 JSON；不读取元数据，也不扫描文件区。
+    fn rebuild_library_view(&mut self) {
         let task_records = self
             .tasks
             .iter()
             .map(|task| task.record.clone())
             .collect::<Vec<_>>();
-        let (groups, cache_keys) = Self::build_library(resources, &task_records, &self.history);
+        let (groups, cache_keys) =
+            Self::build_library(&self.resources, &task_records, &self.history);
         self.cache_keys = cache_keys;
         self.library_json = serde_json::to_string(&groups).unwrap_or_else(|_| "[]".to_owned());
-        self.library_dirty = false;
+        self.library_view_dirty = false;
+    }
+
+    fn ensure_library_view(&mut self) {
+        if self.library_dirty {
+            self.refresh_library();
+        } else if self.library_view_dirty {
+            self.rebuild_library_view();
+        }
     }
 
     /// 把缓存资源按番剧归组。不碰磁盘和 `self`，便于用假数据测试。
     fn build_library(
-        resources: Vec<CachedResource>,
+        resources: &[CachedResource],
         task_records: &[TaskRecord],
         history: &[HistoryItem],
     ) -> (Vec<CacheGroupView>, HashSet<String>) {
@@ -1060,7 +1093,7 @@ impl Downloads {
         // 字幕组 / 集数 / 画质后的文件名匹配一次，让 06、07 这类后补缓存
         // 也能归到已有条目下面。
         let mut subject_owners = HashMap::<String, CacheOwner>::new();
-        for resource in &resources {
+        for resource in resources {
             let Some(owner) = owners.get(&resource.cache_key) else {
                 continue;
             };
@@ -1842,9 +1875,11 @@ mod tests {
             foreground: ForegroundTransfers::default(),
             download_limit_bps: Some(1200),
             upload_limit_bps: Some(900),
+            resources: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: false,
+            library_view_dirty: false,
             seed_refreshed_at: Instant::now(),
             seed_stats_dirty: false,
             dirty: false,
@@ -1911,9 +1946,11 @@ mod tests {
             },
             download_limit_bps: None,
             upload_limit_bps: None,
+            resources: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: false,
+            library_view_dirty: false,
             seed_refreshed_at: Instant::now(),
             seed_stats_dirty: false,
             dirty: false,
@@ -1968,7 +2005,7 @@ mod tests {
         let history_key = resource_key(&history_resource.cache_key, history_resource.episode);
 
         let (groups, keys) = Downloads::build_library(
-            vec![task_resource, history_resource],
+            &[task_resource, history_resource],
             &[task_record(task_source, 42, DownloadStatus::Complete)],
             &[history_item(history_source, 7, "Other")],
         );
@@ -1997,7 +2034,7 @@ mod tests {
         let item_key = resource_key(&resource.cache_key, resource.episode);
 
         let (groups, keys) = Downloads::build_library(
-            vec![resource],
+            &[resource],
             &[task_record(source, 42, DownloadStatus::Downloading)],
             &[],
         );
@@ -2021,7 +2058,7 @@ mod tests {
         record.dht_enabled = true;
         record.dht_nodes = 12;
 
-        let (groups, keys) = Downloads::build_library(vec![resource], &[record], &[]);
+        let (groups, keys) = Downloads::build_library(&[resource], &[record], &[]);
 
         assert!(keys.contains(&item_key));
         let group = groups
@@ -2054,7 +2091,7 @@ mod tests {
         let mut record = task_record(source, 42, DownloadStatus::Paused);
         record.paused_seed = true;
 
-        let (groups, keys) = Downloads::build_library(vec![resource], &[record], &[]);
+        let (groups, keys) = Downloads::build_library(&[resource], &[record], &[]);
 
         assert!(keys.contains(&item_key));
         let item = groups
@@ -2074,7 +2111,7 @@ mod tests {
         let item_key = resource_key(&resource.cache_key, resource.episode);
         let record = task_record(source, 42, DownloadStatus::Verifying);
 
-        let (groups, keys) = Downloads::build_library(vec![resource], &[record], &[]);
+        let (groups, keys) = Downloads::build_library(&[resource], &[record], &[]);
 
         assert!(keys.contains(&item_key));
         let group = groups
@@ -2102,9 +2139,11 @@ mod tests {
             foreground: ForegroundTransfers::default(),
             download_limit_bps: None,
             upload_limit_bps: None,
+            resources: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: false,
+            library_view_dirty: false,
             seed_refreshed_at: Instant::now(),
             seed_stats_dirty: false,
             dirty: false,
@@ -2155,9 +2194,11 @@ mod tests {
             foreground: ForegroundTransfers::default(),
             download_limit_bps: None,
             upload_limit_bps: None,
+            resources: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: false,
+            library_view_dirty: false,
             seed_refreshed_at: Instant::now(),
             seed_stats_dirty: false,
             dirty: false,
@@ -2191,9 +2232,11 @@ mod tests {
             foreground: ForegroundTransfers::default(),
             download_limit_bps: None,
             upload_limit_bps: None,
+            resources: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: false,
+            library_view_dirty: false,
             seed_refreshed_at: Instant::now(),
             seed_stats_dirty: false,
             dirty: false,
@@ -2231,9 +2274,11 @@ mod tests {
             foreground: ForegroundTransfers::default(),
             download_limit_bps: None,
             upload_limit_bps: None,
+            resources: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: false,
+            library_view_dirty: false,
             seed_refreshed_at: Instant::now(),
             seed_stats_dirty: false,
             dirty: false,
@@ -2308,6 +2353,7 @@ mod tests {
     #[test]
     fn seeding_upload_progress_refreshes_the_cache_library() {
         let dir = tempfile::tempdir().expect("tempdir");
+        let source = "magnet:?xt=urn:btih:seed-stats";
         let mut downloads = Downloads {
             path: dir.path().join("downloads.json"),
             tasks: Vec::new(),
@@ -2315,19 +2361,17 @@ mod tests {
             foreground: ForegroundTransfers::default(),
             download_limit_bps: None,
             upload_limit_bps: None,
+            resources: vec![cached_resource(source, "seed-stats", "Show")],
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: false,
+            library_view_dirty: false,
             seed_refreshed_at: Instant::now() - Duration::from_secs(2),
             seed_stats_dirty: false,
             dirty: false,
             saved_at: Instant::now() - Duration::from_secs(2),
         };
-        let record = task_record(
-            "magnet:?xt=urn:btih:seed-stats",
-            42,
-            DownloadStatus::Seeding,
-        );
+        let record = task_record(source, 42, DownloadStatus::Seeding);
         let events = Arc::new(Mutex::new(vec![BtEvent::Progress {
             bytes: 100,
             total_bytes: 100,
@@ -2351,7 +2395,9 @@ mod tests {
 
         assert!(downloads.tick());
 
-        assert!(downloads.library_dirty);
+        // 统计变化只重建展示，不应该要求重新扫描磁盘。
+        assert!(!downloads.library_dirty);
+        assert!(downloads.library_view_dirty);
         assert_eq!(downloads.tasks[0].record.uploaded_bytes, 3048);
         assert_eq!(downloads.tasks[0].record.upload_bytes_per_second, 64);
         assert_eq!(downloads.tasks[0].record.peers, 2);
@@ -2360,6 +2406,16 @@ mod tests {
             .record
             .upload_active_until
             .is_some_and(|until| until > Instant::now()));
+
+        downloads.rebuild_library_view();
+        let groups: serde_json::Value =
+            serde_json::from_str(&downloads.library_json).expect("library json");
+        let item = &groups[0]["items"][0];
+        assert_eq!(item["seeding"], true);
+        assert_eq!(item["uploaded_bytes"], 3048);
+        assert_eq!(item["upload_bytes_per_second"], 64);
+        assert_eq!(item["peers"], 2);
+        assert!(!downloads.library_view_dirty);
     }
 
     #[test]
@@ -2372,9 +2428,11 @@ mod tests {
             foreground: ForegroundTransfers::default(),
             download_limit_bps: None,
             upload_limit_bps: None,
+            resources: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: false,
+            library_view_dirty: false,
             seed_refreshed_at: Instant::now(),
             seed_stats_dirty: false,
             dirty: false,
@@ -2419,7 +2477,8 @@ mod tests {
         downloads.seed_refreshed_at = Instant::now() - Duration::from_secs(2);
         downloads.tasks[0].events = progress();
         assert!(downloads.tick());
-        assert!(downloads.library_dirty);
+        assert!(!downloads.library_dirty);
+        assert!(downloads.library_view_dirty);
         assert!(!downloads.seed_stats_dirty);
     }
 
@@ -2433,9 +2492,11 @@ mod tests {
             foreground: ForegroundTransfers::default(),
             download_limit_bps: None,
             upload_limit_bps: None,
+            resources: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: false,
+            library_view_dirty: false,
             seed_refreshed_at: Instant::now(),
             seed_stats_dirty: false,
             dirty: false,
@@ -2473,9 +2534,11 @@ mod tests {
             foreground: ForegroundTransfers::default(),
             download_limit_bps: None,
             upload_limit_bps: None,
+            resources: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: false,
+            library_view_dirty: false,
             seed_refreshed_at: Instant::now(),
             seed_stats_dirty: false,
             dirty: false,
@@ -2510,9 +2573,11 @@ mod tests {
             foreground: ForegroundTransfers::default(),
             download_limit_bps: None,
             upload_limit_bps: None,
+            resources: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: false,
+            library_view_dirty: false,
             seed_refreshed_at: Instant::now(),
             seed_stats_dirty: false,
             dirty: false,
@@ -2540,9 +2605,11 @@ mod tests {
             foreground: ForegroundTransfers::default(),
             download_limit_bps: None,
             upload_limit_bps: None,
+            resources: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: false,
+            library_view_dirty: false,
             seed_refreshed_at: Instant::now(),
             seed_stats_dirty: false,
             dirty: false,
@@ -2576,9 +2643,11 @@ mod tests {
             foreground: ForegroundTransfers::default(),
             download_limit_bps: None,
             upload_limit_bps: None,
+            resources: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: false,
+            library_view_dirty: false,
             seed_refreshed_at: Instant::now(),
             seed_stats_dirty: false,
             dirty: false,
@@ -2590,21 +2659,21 @@ mod tests {
             7,
             "Other",
         )]);
-        assert!(downloads.library_dirty);
+        assert!(downloads.library_view_dirty);
 
-        downloads.library_dirty = false;
+        downloads.library_view_dirty = false;
         let mut advanced = history_item("magnet:?xt=urn:btih:history", 7, "Other");
         advanced.position += 30;
         advanced.updated_at += 30;
         downloads.set_history(vec![advanced]);
-        assert!(!downloads.library_dirty);
+        assert!(!downloads.library_view_dirty);
 
         downloads.set_history(vec![history_item(
             "magnet:?xt=urn:btih:history",
             7,
             "Renamed",
         )]);
-        assert!(downloads.library_dirty);
+        assert!(downloads.library_view_dirty);
     }
 }
 
@@ -2746,9 +2815,7 @@ impl DownloadsRust {
             let mut manager = service()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if manager.library_dirty {
-                manager.refresh_library();
-            }
+            manager.ensure_library_view();
             (
                 manager.json(),
                 manager.library_json(),
@@ -2795,9 +2862,7 @@ impl qobject::Downloads {
             let mut manager = service()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if manager.library_dirty {
-                manager.refresh_library();
-            }
+            manager.ensure_library_view();
             (
                 manager.json(),
                 manager.library_json(),
