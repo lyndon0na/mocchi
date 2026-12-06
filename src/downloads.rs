@@ -31,6 +31,7 @@ const SAVE_INTERVAL: Duration = Duration::from_secs(1);
 enum DownloadStatus {
     Preparing,
     Downloading,
+    Paused,
     Verifying,
     Seeding,
     Complete,
@@ -52,14 +53,25 @@ impl DownloadStatus {
         matches!(self, Self::Verifying)
     }
 
+    fn paused(self) -> bool {
+        matches!(self, Self::Paused)
+    }
+
     fn running(self) -> bool {
         self.active() || self.seeding() || self.verifying()
+    }
+
+    fn resumable(self) -> bool {
+        matches!(
+            self,
+            Self::Complete | Self::Paused | Self::Cancelled | Self::Interrupted | Self::Failed
+        )
     }
 
     fn rank(self) -> u8 {
         match self {
             Self::Preparing | Self::Downloading | Self::Verifying | Self::Seeding => 0,
-            Self::Interrupted => 1,
+            Self::Paused | Self::Interrupted => 1,
             Self::Failed => 2,
             Self::Complete => 3,
             Self::Cancelled => 4,
@@ -95,6 +107,9 @@ struct TaskRecord {
     /// 上次退出时仍在做种；下次启动自动恢复上传。
     #[serde(default)]
     seed_on_restart: bool,
+    /// 暂停前在做种 / 校验；继续时恢复做种而不是下载。
+    #[serde(default)]
+    paused_seed: bool,
     status: DownloadStatus,
     error: String,
     note: String,
@@ -164,6 +179,7 @@ struct CacheItemView {
     complete: bool,
     verifying: bool,
     seeding: bool,
+    paused: bool,
     uploaded_bytes: u64,
     upload_bytes_per_second: u64,
     peers: u32,
@@ -229,6 +245,12 @@ impl Downloads {
 
         let config = BtConfig::from_env();
         for task in &mut tasks {
+            if task.record.status.paused() {
+                task.record.bytes_per_second = 0;
+                task.record.upload_bytes_per_second = 0;
+                continue;
+            }
+            task.record.paused_seed = false;
             let wants_seed = task.record.seed_on_restart
                 || task.record.status.seeding()
                 || task.record.status.verifying();
@@ -339,6 +361,7 @@ impl Downloads {
                 task.upload_base = task.record.uploaded_bytes;
                 task.record.status = DownloadStatus::Verifying;
                 task.record.seed_on_restart = true;
+                task.record.paused_seed = false;
                 task.record.bytes_per_second = 0;
                 task.record.upload_bytes_per_second = 0;
                 task.record.error.clear();
@@ -348,6 +371,7 @@ impl Downloads {
             Err(reason) => {
                 task.record.status = DownloadStatus::Complete;
                 task.record.seed_on_restart = false;
+                task.record.paused_seed = false;
                 task.record.bytes_per_second = 0;
                 task.record.upload_bytes_per_second = 0;
                 task.record.error = reason.clone();
@@ -391,6 +415,8 @@ impl Downloads {
             } else {
                 DownloadStatus::Downloading
             };
+            task.record.seed_on_restart = false;
+            task.record.paused_seed = false;
             task.record.error.clear();
             task.record.note.clear();
             task.record.updated_at = now;
@@ -417,6 +443,7 @@ impl Downloads {
                     dht_enabled: true,
                     dht_nodes: 0,
                     seed_on_restart: false,
+                    paused_seed: false,
                     status,
                     error: String::new(),
                     note: String::new(),
@@ -447,6 +474,9 @@ impl Downloads {
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 std::mem::take(&mut *queue)
             };
+            if task.record.status.paused() {
+                continue;
+            }
             for event in events {
                 match event {
                     BtEvent::Resolving => {
@@ -670,8 +700,9 @@ impl Downloads {
             .tasks
             .iter()
             .filter(|task| {
-                !(task.record.status == DownloadStatus::Complete
-                    && self.cache_keys.contains(&task.record.cache_item_key()))
+                let hidden_in_cache = task.record.status == DownloadStatus::Complete
+                    || (task.record.status.paused() && task.record.paused_seed);
+                !(hidden_in_cache && self.cache_keys.contains(&task.record.cache_item_key()))
             })
             .collect::<Vec<_>>();
         tasks.sort_by(|left, right| {
@@ -726,6 +757,8 @@ impl Downloads {
                     "dht_nodes": record.dht_nodes,
                     "progress": progress,
                     "status": record.status,
+                    "paused": record.status.paused(),
+                    "paused_seed": record.paused_seed,
                     "error": record.error,
                     "note": record.note,
                     "updated_at": record.updated_at,
@@ -739,6 +772,13 @@ impl Downloads {
         self.tasks
             .iter()
             .filter(|task| task.record.status.running())
+            .count() as i32
+    }
+
+    pub fn resumable_count(&self) -> i32 {
+        self.tasks
+            .iter()
+            .filter(|task| task.record.status.resumable())
             .count() as i32
     }
 
@@ -814,6 +854,7 @@ impl Downloads {
                 record.status != DownloadStatus::Complete
                     && !record.status.seeding()
                     && !record.status.verifying()
+                    && !(record.status.paused() && record.paused_seed)
             })
             .map(|record| record.cache_item_key())
             .collect::<HashSet<_>>();
@@ -828,6 +869,11 @@ impl Downloads {
             .filter(|record| record.status.verifying())
             .map(|record| (record.cache_item_key(), record))
             .collect::<HashMap<_, _>>();
+        let paused_seed_records = task_records
+            .iter()
+            .filter(|record| record.status.paused() && record.paused_seed)
+            .map(|record| (record.cache_item_key(), record))
+            .collect::<HashMap<_, _>>();
         let mut cache_keys = HashSet::new();
         for resource in resources {
             let item_key = resource_key(&resource.cache_key, resource.episode);
@@ -836,7 +882,8 @@ impl Downloads {
             }
             let seeding = seeding_records.get(&item_key).copied();
             let verifying = verifying_records.get(&item_key).copied();
-            let seed_record = seeding.or(verifying);
+            let paused = paused_seed_records.get(&item_key).copied();
+            let seed_record = seeding.or(verifying).or(paused);
             let direct_owner = owners.get(&resource.cache_key);
             let matched_owner = subject_owners.get(&release_title_key(&resource.file_name));
             let owner = direct_owner
@@ -900,6 +947,7 @@ impl Downloads {
                 complete: resource.complete,
                 verifying: verifying.is_some(),
                 seeding: seeding.is_some(),
+                paused: paused.is_some(),
                 uploaded_bytes: seed_record.map(|record| record.uploaded_bytes).unwrap_or(0),
                 upload_bytes_per_second: seed_record
                     .map(|record| record.upload_bytes_per_second)
@@ -1012,6 +1060,55 @@ impl Downloads {
         self.save_now();
     }
 
+    /// 暂停所有正在进行的任务；继续时按暂停前的类型恢复下载或做种。
+    pub fn pause_all(&mut self) {
+        let now = store::now_secs();
+        let mut changed = false;
+        let mut library_changed = false;
+        for task in &mut self.tasks {
+            if !task.record.status.running() {
+                continue;
+            }
+            let paused_seed = task.record.status.seeding() || task.record.status.verifying();
+            if let Some(session) = task.session.take() {
+                session.stop();
+            }
+            task.record.status = DownloadStatus::Paused;
+            task.record.paused_seed = paused_seed;
+            task.record.seed_on_restart = false;
+            task.record.error.clear();
+            task.record.note = if paused_seed {
+                String::from("已暂停做种，可继续做种")
+            } else {
+                String::from("已暂停，可继续下载")
+            };
+            task.record.bytes_per_second = 0;
+            task.record.upload_bytes_per_second = 0;
+            task.record.updated_at = now;
+            changed = true;
+            if paused_seed {
+                library_changed = true;
+            }
+        }
+        if changed {
+            self.library_dirty |= library_changed;
+            self.save_now();
+        }
+    }
+
+    /// 继续所有已暂停、已中断、失败或已完成的任务；做种任务会重新校验后上传。
+    pub fn resume_all(&mut self) {
+        let ids = self
+            .tasks
+            .iter()
+            .filter(|task| task.record.status.resumable())
+            .map(|task| task.record.id.clone())
+            .collect::<Vec<_>>();
+        for id in ids {
+            self.resume(&id);
+        }
+    }
+
     pub fn resume(&mut self, id: &str) {
         let Some(index) = self.tasks.iter().position(|task| task.record.id == id) else {
             return;
@@ -1022,7 +1119,17 @@ impl Downloads {
         let record = self.tasks[index].record.clone();
         if record.media.source.trim().is_empty() {
             self.tasks[index].record.status = DownloadStatus::Failed;
+            self.tasks[index].record.paused_seed = false;
             self.tasks[index].record.error = String::from("下载来源为空");
+            return;
+        }
+        if (record.status.paused() && record.paused_seed)
+            || record.status == DownloadStatus::Complete
+        {
+            let config = BtConfig::from_env();
+            self.launch_seed_session(index, &config, "正在校验本地缓存，校验后继续做种");
+            self.library_dirty = true;
+            self.save_now();
             return;
         }
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -1039,6 +1146,8 @@ impl Downloads {
                 self.tasks[index].events = events;
                 self.tasks[index].upload_base = record.uploaded_bytes;
                 self.tasks[index].record.status = DownloadStatus::Preparing;
+                self.tasks[index].record.seed_on_restart = false;
+                self.tasks[index].record.paused_seed = false;
                 self.tasks[index].record.error.clear();
                 self.tasks[index].record.note = String::from("正在准备下载");
                 self.tasks[index].record.updated_at = store::now_secs();
@@ -1085,6 +1194,7 @@ impl Downloads {
             }
             task.record.status = DownloadStatus::Verifying;
             task.record.seed_on_restart = true;
+            task.record.paused_seed = false;
             task.record.error.clear();
             task.record.note = String::from("正在校验本地缓存");
             task.record.bytes_per_second = 0;
@@ -1109,6 +1219,7 @@ impl Downloads {
                     dht_enabled: true,
                     dht_nodes: 0,
                     seed_on_restart: true,
+                    paused_seed: false,
                     status: DownloadStatus::Verifying,
                     error: String::new(),
                     note: String::from("正在校验本地缓存"),
@@ -1142,6 +1253,8 @@ impl Downloads {
             }
             if start {
                 task.record.status = DownloadStatus::Preparing;
+                task.record.seed_on_restart = false;
+                task.record.paused_seed = false;
                 task.record.error.clear();
                 task.record.note = String::from("正在准备下载");
                 task.record.updated_at = now;
@@ -1164,6 +1277,7 @@ impl Downloads {
                     dht_enabled: true,
                     dht_nodes: 0,
                     seed_on_restart: false,
+                    paused_seed: false,
                     status: DownloadStatus::Preparing,
                     error: String::new(),
                     note: String::from("正在准备下载"),
@@ -1464,6 +1578,7 @@ mod tests {
             dht_enabled: true,
             dht_nodes: 0,
             seed_on_restart: matches!(status, DownloadStatus::Seeding | DownloadStatus::Verifying),
+            paused_seed: false,
             status,
             error: String::new(),
             note: String::new(),
@@ -1591,6 +1706,27 @@ mod tests {
         assert!(item.dht_enabled);
         assert_eq!(item.dht_nodes, 12);
         assert_eq!(item.task_id, "task:magnet:?xt=urn:btih:seeding");
+    }
+
+    #[test]
+    fn paused_seed_stays_in_cache_for_batch_resume() {
+        let source = "magnet:?xt=urn:btih:paused-seed";
+        let resource = cached_resource(source, "paused-seed", "Show");
+        let item_key = resource_key(&resource.cache_key, resource.episode);
+        let mut record = task_record(source, 42, DownloadStatus::Paused);
+        record.paused_seed = true;
+
+        let (groups, keys) = Downloads::build_library(vec![resource], &[record], &[]);
+
+        assert!(keys.contains(&item_key));
+        let item = groups
+            .iter()
+            .find(|group| group.subject_id == 42)
+            .and_then(|group| group.items.iter().find(|item| item.id == item_key))
+            .expect("paused seed item");
+        assert!(item.complete);
+        assert!(item.paused);
+        assert!(!item.seeding);
     }
 
     #[test]
@@ -1735,6 +1871,87 @@ mod tests {
         assert_eq!(record.status, DownloadStatus::Complete);
         assert_eq!(record.note, "已停止做种");
         assert!(!record.seed_on_restart);
+        assert!(downloads.library_dirty);
+    }
+
+    #[test]
+    fn pausing_all_stops_downloads_and_seeding() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut downloads = Downloads {
+            path: dir.path().join("downloads.json"),
+            tasks: Vec::new(),
+            history: Vec::new(),
+            library_json: String::from("[]"),
+            cache_keys: HashSet::new(),
+            library_dirty: false,
+            seed_refreshed_at: Instant::now(),
+            seed_stats_dirty: false,
+            dirty: false,
+            saved_at: Instant::now(),
+        };
+        for (source, status) in [
+            (
+                "magnet:?xt=urn:btih:pause-downloading",
+                DownloadStatus::Downloading,
+            ),
+            (
+                "magnet:?xt=urn:btih:pause-preparing",
+                DownloadStatus::Preparing,
+            ),
+            ("magnet:?xt=urn:btih:pause-seeding", DownloadStatus::Seeding),
+            (
+                "magnet:?xt=urn:btih:pause-verifying",
+                DownloadStatus::Verifying,
+            ),
+            (
+                "magnet:?xt=urn:btih:pause-cancelled",
+                DownloadStatus::Cancelled,
+            ),
+            (
+                "magnet:?xt=urn:btih:pause-complete",
+                DownloadStatus::Complete,
+            ),
+        ] {
+            let record = task_record(source, 42, status);
+            downloads.tasks.push(Task {
+                record,
+                session: None,
+                events: Arc::new(Mutex::new(Vec::new())),
+                upload_base: 0,
+            });
+        }
+
+        downloads.pause_all();
+
+        let statuses = downloads
+            .tasks
+            .iter()
+            .map(|task| {
+                (
+                    task.record.status,
+                    task.record.paused_seed,
+                    task.record.note.as_str(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(statuses[0].0, DownloadStatus::Paused);
+        assert!(!statuses[0].1);
+        assert_eq!(statuses[0].2, "已暂停，可继续下载");
+        assert_eq!(statuses[1].0, DownloadStatus::Paused);
+        assert!(!statuses[1].1);
+        assert_eq!(statuses[2].0, DownloadStatus::Paused);
+        assert!(statuses[2].1);
+        assert_eq!(statuses[2].2, "已暂停做种，可继续做种");
+        assert_eq!(statuses[3].0, DownloadStatus::Paused);
+        assert!(statuses[3].1);
+        assert_eq!(statuses[4].0, DownloadStatus::Cancelled);
+        assert!(!statuses[4].1);
+        assert!(statuses[4].2.is_empty());
+        assert_eq!(statuses[5].0, DownloadStatus::Complete);
+        assert!(!statuses[5].1);
+        assert!(statuses[5].2.is_empty());
+        assert_eq!(downloads.active_count(), 0);
+        assert_eq!(downloads.resumable_count(), 6);
         assert!(downloads.library_dirty);
     }
 
@@ -2033,6 +2250,7 @@ pub mod qobject {
         #[qproperty(QString, json, READ, NOTIFY = changed)]
         #[qproperty(QString, library_json, cxx_name = "libraryJson", READ, NOTIFY = changed)]
         #[qproperty(i32, active_count, cxx_name = "activeCount", READ, NOTIFY = changed)]
+        #[qproperty(i32, resumable_count, cxx_name = "resumableCount", READ, NOTIFY = changed)]
         #[qproperty(i32, total_count, cxx_name = "totalCount", READ, NOTIFY = changed)]
         type Downloads = super::DownloadsRust;
 
@@ -2051,6 +2269,14 @@ pub mod qobject {
 
         #[qinvokable]
         fn cancel(self: Pin<&mut Self>, id: QString);
+
+        #[qinvokable]
+        #[cxx_name = "pauseAll"]
+        fn pause_all(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "resumeAll"]
+        fn resume_all(self: Pin<&mut Self>);
 
         #[qinvokable]
         fn resume(self: Pin<&mut Self>, id: QString);
@@ -2099,6 +2325,7 @@ pub struct DownloadsRust {
     json: QString,
     library_json: QString,
     active_count: i32,
+    resumable_count: i32,
     total_count: i32,
 }
 
@@ -2108,6 +2335,7 @@ impl Default for DownloadsRust {
             json: QString::from("[]"),
             library_json: QString::from("[]"),
             active_count: 0,
+            resumable_count: 0,
             total_count: 0,
         };
         rust.sync();
@@ -2117,7 +2345,7 @@ impl Default for DownloadsRust {
 
 impl DownloadsRust {
     fn sync(&mut self) {
-        let (json, library_json, active_count, total_count) = {
+        let (json, library_json, active_count, resumable_count, total_count) = {
             let mut manager = service()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -2128,6 +2356,7 @@ impl DownloadsRust {
                 manager.json(),
                 manager.library_json(),
                 manager.active_count(),
+                manager.resumable_count(),
                 manager.total_count(),
             )
         };
@@ -2136,6 +2365,7 @@ impl DownloadsRust {
         }
         self.library_json = QString::from(library_json.as_str());
         self.active_count = active_count;
+        self.resumable_count = resumable_count;
         self.total_count = total_count;
     }
 }
@@ -2146,7 +2376,7 @@ impl qobject::Downloads {
     }
 
     fn sync_props(mut self: Pin<&mut Self>) {
-        let (json, library_json, active_count, total_count) = {
+        let (json, library_json, active_count, resumable_count, total_count) = {
             let mut manager = service()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -2157,6 +2387,7 @@ impl qobject::Downloads {
                 manager.json(),
                 manager.library_json(),
                 manager.active_count(),
+                manager.resumable_count(),
                 manager.total_count(),
             )
         };
@@ -2166,6 +2397,7 @@ impl qobject::Downloads {
         }
         rust.library_json = QString::from(library_json.as_str());
         rust.active_count = active_count;
+        rust.resumable_count = resumable_count;
         rust.total_count = total_count;
     }
 
@@ -2203,6 +2435,28 @@ impl qobject::Downloads {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             manager.cancel(&id.to_string());
+        }
+        self.as_mut().sync_props();
+        self.as_mut().notify();
+    }
+
+    pub fn pause_all(mut self: Pin<&mut Self>) {
+        {
+            let mut manager = service()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            manager.pause_all();
+        }
+        self.as_mut().sync_props();
+        self.as_mut().notify();
+    }
+
+    pub fn resume_all(mut self: Pin<&mut Self>) {
+        {
+            let mut manager = service()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            manager.resume_all();
         }
         self.as_mut().sync_props();
         self.as_mut().notify();

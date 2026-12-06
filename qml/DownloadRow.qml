@@ -202,6 +202,8 @@ Rectangle {
                     + " · " + seedDiagnostics(item)
         case "complete":
             return "已完成 · " + formatBytes(item.total_bytes)
+        case "paused":
+            return item.note.length > 0 ? item.note : "已暂停"
         case "cancelled":
             return item.note.length > 0 ? item.note : "已取消，可继续"
         case "interrupted":
@@ -343,7 +345,8 @@ Rectangle {
                 Layout.preferredWidth: 54
                 theme: row.theme
                 enabled: row.item !== null && !row.isActive()
-                         && (row.item.status === "failed"
+                         && (row.item.status === "paused"
+                             || row.item.status === "failed"
                              || row.item.status === "interrupted"
                              || row.item.status === "cancelled")
                 visible: enabled

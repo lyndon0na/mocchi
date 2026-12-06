@@ -102,6 +102,22 @@ Item {
                 color: theme.textSecondary
                 font.pixelSize: theme.fontMeta
             }
+
+            KFlatButton {
+                Layout.preferredWidth: 76
+                theme: page.theme
+                text: "全部暂停"
+                enabled: page.downloads !== null && page.downloads.activeCount > 0
+                onClicked: page.downloads.pauseAll()
+            }
+
+            KFlatButton {
+                Layout.preferredWidth: 76
+                theme: page.theme
+                text: "全部继续"
+                enabled: page.downloads !== null && page.downloads.resumableCount > 0
+                onClicked: page.downloads.resumeAll()
+            }
         }
 
         Item {

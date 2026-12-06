@@ -176,9 +176,11 @@ Rectangle {
                                   ? "做种中 · " + group.peerText(modelData.peers, modelData.leechers)
                                     + " · ↑ " + group.formatSpeed(modelData.upload_bytes_per_second)
                                     + " · 已上传 " + group.formatBytes(modelData.uploaded_bytes)
-                                  : (modelData.complete
+                                  : (modelData.paused
+                                     ? "已暂停做种 · 可继续做种"
+                                     : (modelData.complete
                                      ? "已完整缓存"
-                                     : "部分缓存 " + Math.round(modelData.progress * 100) + "%"))
+                                     : "部分缓存 " + Math.round(modelData.progress * 100) + "%")))
                             color: group.theme.textMuted
                             font.pixelSize: group.theme.fontCaption
                             elide: Text.ElideRight
