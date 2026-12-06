@@ -31,6 +31,7 @@ const SAVE_INTERVAL: Duration = Duration::from_secs(1);
 enum DownloadStatus {
     Preparing,
     Downloading,
+    Seeding,
     Complete,
     Failed,
     Cancelled,
@@ -42,9 +43,17 @@ impl DownloadStatus {
         matches!(self, Self::Preparing | Self::Downloading)
     }
 
+    fn seeding(self) -> bool {
+        matches!(self, Self::Seeding)
+    }
+
+    fn running(self) -> bool {
+        self.active() || self.seeding()
+    }
+
     fn rank(self) -> u8 {
         match self {
-            Self::Preparing | Self::Downloading => 0,
+            Self::Preparing | Self::Downloading | Self::Seeding => 0,
             Self::Interrupted => 1,
             Self::Failed => 2,
             Self::Complete => 3,
@@ -62,6 +71,25 @@ struct TaskRecord {
     bytes: u64,
     total_bytes: u64,
     bytes_per_second: u64,
+    #[serde(default)]
+    uploaded_bytes: u64,
+    #[serde(default)]
+    upload_bytes_per_second: u64,
+    #[serde(default)]
+    peers: u32,
+    #[serde(default)]
+    leechers: u32,
+    #[serde(default)]
+    listen_port: u16,
+    #[serde(default)]
+    tracker_count: u32,
+    #[serde(default)]
+    dht_enabled: bool,
+    #[serde(default)]
+    dht_nodes: u32,
+    /// 上次退出时仍在做种；下次启动自动恢复上传。
+    #[serde(default)]
+    seed_on_restart: bool,
     status: DownloadStatus,
     error: String,
     note: String,
@@ -94,6 +122,8 @@ struct Task {
     record: TaskRecord,
     session: Option<BtSession>,
     events: Arc<Mutex<Vec<BtEvent>>>,
+    /// 当前会话开始前已经累计的上传量，避免重启后上传总量归零。
+    upload_base: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -127,6 +157,16 @@ struct CacheItemView {
     total_bytes: u64,
     progress: f64,
     complete: bool,
+    seeding: bool,
+    uploaded_bytes: u64,
+    upload_bytes_per_second: u64,
+    peers: u32,
+    leechers: u32,
+    listen_port: u16,
+    tracker_count: u32,
+    dht_enabled: bool,
+    dht_nodes: u32,
+    task_id: String,
 }
 
 #[derive(Serialize)]
@@ -147,6 +187,10 @@ pub struct Downloads {
     library_json: String,
     cache_keys: HashSet<String>,
     library_dirty: bool,
+    /// 最近一次因做种上传统计重建缓存库的时间，与持久化保存解耦。
+    seed_refreshed_at: Instant,
+    /// 做种连接/上传统计有变化，等待下一次允许的缓存库刷新。
+    seed_stats_dirty: bool,
     dirty: bool,
     saved_at: Instant,
 }
@@ -171,6 +215,7 @@ impl Downloads {
                         record,
                         session: None,
                         events: Arc::new(Mutex::new(Vec::new())),
+                        upload_base: 0,
                     })
                     .collect::<Vec<_>>()
             })
@@ -178,6 +223,28 @@ impl Downloads {
 
         let config = BtConfig::from_env();
         for task in &mut tasks {
+            let wants_seed = task.record.seed_on_restart || task.record.status.seeding();
+            if wants_seed {
+                let complete = local_cache(
+                    &config,
+                    &task.record.media.source,
+                    task.record.playback_episode(),
+                )
+                .is_complete();
+                task.record.bytes_per_second = 0;
+                task.record.upload_bytes_per_second = 0;
+                task.record.error.clear();
+                if complete {
+                    task.record.status = DownloadStatus::Seeding;
+                    task.record.seed_on_restart = true;
+                    task.record.note = String::from("重启后自动恢复做种");
+                } else {
+                    task.record.status = DownloadStatus::Complete;
+                    task.record.seed_on_restart = false;
+                    task.record.note = String::from("本地缓存不完整，未恢复做种");
+                }
+                continue;
+            }
             if !task.record.status.active() {
                 continue;
             }
@@ -190,24 +257,79 @@ impl Downloads {
             if complete {
                 task.record.status = DownloadStatus::Complete;
                 task.record.bytes_per_second = 0;
+                task.record.upload_bytes_per_second = 0;
                 task.record.error.clear();
                 task.record.note = String::from("本地缓存完整");
             } else {
                 task.record.status = DownloadStatus::Interrupted;
                 task.record.bytes_per_second = 0;
+                task.record.upload_bytes_per_second = 0;
                 task.record.error = String::from("上次退出时下载未完成");
             }
         }
 
-        Self {
+        let mut downloads = Self {
             path,
             tasks,
             history: Vec::new(),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: true,
+            seed_refreshed_at: Instant::now(),
+            seed_stats_dirty: false,
             dirty: false,
             saved_at: Instant::now(),
+        };
+        downloads.resume_seeding_sessions(&config);
+        downloads
+    }
+
+    /// 为上次仍在做种的任务重新建立会话，继续上传本地已有分片。
+    fn resume_seeding_sessions(&mut self, config: &BtConfig) {
+        let mut changed = false;
+        for task in &mut self.tasks {
+            if !task.record.status.seeding() || task.session.is_some() {
+                continue;
+            }
+            if task.record.media.source.trim().is_empty() {
+                task.record.status = DownloadStatus::Complete;
+                task.record.seed_on_restart = false;
+                task.record.error.clear();
+                task.record.note = String::from("下载来源为空，无法恢复做种");
+                changed = true;
+                continue;
+            }
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&events);
+            let source = task.record.media.source.clone();
+            let episode = task.record.playback_episode();
+            match BtSession::start_download(&source, config.clone(), episode, move |event| {
+                push_event(&sink, event)
+            }) {
+                Ok(session) => {
+                    task.session = Some(session);
+                    task.events = events;
+                    task.upload_base = task.record.uploaded_bytes;
+                    task.record.bytes_per_second = 0;
+                    task.record.upload_bytes_per_second = 0;
+                    task.record.error.clear();
+                    task.record.note = String::from("做种中（重启后自动恢复）");
+                    task.record.updated_at = store::now_secs();
+                }
+                Err(reason) => {
+                    task.record.status = DownloadStatus::Complete;
+                    task.record.seed_on_restart = false;
+                    task.record.bytes_per_second = 0;
+                    task.record.upload_bytes_per_second = 0;
+                    task.record.error = reason.clone();
+                    task.record.note = format!("恢复做种失败：{reason}");
+                }
+            }
+            changed = true;
+        }
+        if changed {
+            self.save_now();
+            self.library_dirty = true;
         }
     }
 
@@ -234,6 +356,7 @@ impl Downloads {
             if let Some(previous) = task.session.take() {
                 previous.stop();
             }
+            task.upload_base = task.record.uploaded_bytes;
             task.session = Some(session);
             task.events = events;
             task.record.media = draft.media;
@@ -262,6 +385,15 @@ impl Downloads {
                     bytes: 0,
                     total_bytes: 0,
                     bytes_per_second: 0,
+                    uploaded_bytes: 0,
+                    upload_bytes_per_second: 0,
+                    peers: 0,
+                    leechers: 0,
+                    listen_port: 0,
+                    tracker_count: 0,
+                    dht_enabled: true,
+                    dht_nodes: 0,
+                    seed_on_restart: false,
                     status,
                     error: String::new(),
                     note: String::new(),
@@ -270,6 +402,7 @@ impl Downloads {
                 },
                 session: Some(session),
                 events,
+                upload_base: 0,
             });
         }
         self.save_now();
@@ -278,8 +411,11 @@ impl Downloads {
 
     /// 排空任务事件；返回界面是否需要重画。
     pub fn tick(&mut self) -> bool {
+        // 做种进度按 250ms 推送；缓存库重建要扫磁盘，限制到约每秒一次。
+        let refresh_seed_stats = self.seed_refreshed_at.elapsed() >= SAVE_INTERVAL;
         let mut changed = false;
         let mut completed = false;
+        let mut seed_stats_changed = false;
         for task in &mut self.tasks {
             let events = {
                 let mut queue = task
@@ -315,17 +451,31 @@ impl Downloads {
                                 .is_some_and(|session| session.choose_file(index).is_ok())
                         });
                         if chosen {
-                            task.record.status = DownloadStatus::Downloading;
-                            task.record.error.clear();
-                            task.record.note = String::from("正在准备下载");
+                            if task.record.status.seeding() {
+                                task.record.note = String::from("做种中（只上传本地已有分片）");
+                            } else {
+                                task.record.status = DownloadStatus::Downloading;
+                                task.record.error.clear();
+                                task.record.note = String::from("正在准备下载");
+                            }
                         } else {
                             if let Some(session) = task.session.take() {
                                 session.stop();
                             }
-                            task.record.status = DownloadStatus::Failed;
                             task.record.bytes_per_second = 0;
-                            task.record.error =
-                                String::from("种子里有多个视频，无法自动确定要下载哪一集");
+                            task.record.upload_bytes_per_second = 0;
+                            if task.record.status.seeding() {
+                                task.record.status = DownloadStatus::Complete;
+                                task.record.seed_on_restart = false;
+                                task.record.error.clear();
+                                task.record.note =
+                                    String::from("无法恢复做种：找不到要上传的视频文件");
+                                completed = true;
+                            } else {
+                                task.record.status = DownloadStatus::Failed;
+                                task.record.error =
+                                    String::from("种子里有多个视频，无法自动确定要下载哪一集");
+                            }
                         }
                         task.record.updated_at = store::now_secs();
                         changed = true;
@@ -359,20 +509,57 @@ impl Downloads {
                         bytes,
                         total_bytes,
                         bytes_per_second,
+                        uploaded_bytes,
+                        upload_bytes_per_second,
+                        peers,
+                        leechers,
+                        listen_port,
+                        tracker_count,
+                        dht_enabled,
+                        dht_nodes,
                         finished,
                     } => {
+                        let was_seeding = task.record.status.seeding();
+                        let uploaded_total = task.upload_base.saturating_add(uploaded_bytes);
+                        let stats_changed = task.record.uploaded_bytes != uploaded_total
+                            || task.record.upload_bytes_per_second != upload_bytes_per_second
+                            || task.record.peers != peers
+                            || task.record.leechers != leechers
+                            || task.record.listen_port != listen_port
+                            || task.record.tracker_count != tracker_count
+                            || task.record.dht_enabled != dht_enabled
+                            || task.record.dht_nodes != dht_nodes;
                         task.record.bytes = bytes;
                         task.record.total_bytes = total_bytes;
                         task.record.bytes_per_second = bytes_per_second;
+                        task.record.uploaded_bytes = uploaded_total;
+                        task.record.upload_bytes_per_second = upload_bytes_per_second;
+                        task.record.peers = peers;
+                        task.record.leechers = leechers;
+                        task.record.listen_port = listen_port;
+                        task.record.tracker_count = tracker_count;
+                        task.record.dht_enabled = dht_enabled;
+                        task.record.dht_nodes = dht_nodes;
                         task.record.updated_at = store::now_secs();
+                        if was_seeding && stats_changed {
+                            // 做种条目也显示在缓存库里；先记下来，等节流窗口再重建。
+                            seed_stats_changed = true;
+                        }
                         if finished {
-                            task.record.status = DownloadStatus::Complete;
                             task.record.bytes_per_second = 0;
-                            task.record.note = String::from("下载完成");
-                            if let Some(session) = task.session.take() {
-                                session.stop();
+                            if task.session.is_some() {
+                                if !task.record.status.seeding() {
+                                    task.record.status = DownloadStatus::Seeding;
+                                    task.record.seed_on_restart = true;
+                                    task.record.error.clear();
+                                    task.record.note = String::from("做种中（只上传本地已有分片）");
+                                    completed = true;
+                                }
+                            } else if task.record.status.active() {
+                                task.record.status = DownloadStatus::Complete;
+                                task.record.note = String::from("下载完成");
+                                completed = true;
                             }
-                            completed = true;
                         } else if task.record.status.active() {
                             task.record.status = DownloadStatus::Downloading;
                         }
@@ -388,9 +575,19 @@ impl Downloads {
                         if let Some(session) = task.session.take() {
                             session.stop();
                         }
-                        task.record.status = DownloadStatus::Failed;
                         task.record.bytes_per_second = 0;
-                        task.record.error = reason;
+                        task.record.upload_bytes_per_second = 0;
+                        if task.record.status.seeding() {
+                            // 做种失败时保留缓存条目，不让一次网络错误把它藏起来。
+                            task.record.status = DownloadStatus::Complete;
+                            task.record.seed_on_restart = false;
+                            task.record.error.clear();
+                            task.record.note = format!("做种已停止：{reason}");
+                            completed = true;
+                        } else {
+                            task.record.status = DownloadStatus::Failed;
+                            task.record.error = reason;
+                        }
                         task.record.updated_at = store::now_secs();
                         changed = true;
                     }
@@ -401,16 +598,33 @@ impl Downloads {
                             task.record.bytes_per_second = 0;
                             task.record.error = String::from("下载已停止");
                             task.record.updated_at = store::now_secs();
+                        } else if task.record.status.seeding() {
+                            task.record.status = DownloadStatus::Complete;
+                            task.record.bytes_per_second = 0;
+                            task.record.upload_bytes_per_second = 0;
+                            task.record.error.clear();
+                            task.record.note = String::from("已停止做种");
+                            completed = true;
                         }
+                        task.record.bytes_per_second = 0;
+                        task.record.upload_bytes_per_second = 0;
                         changed = true;
                     }
                 }
             }
         }
-        if completed {
+        if seed_stats_changed {
+            self.seed_stats_dirty = true;
+        }
+        let refresh_library_now = completed || (self.seed_stats_dirty && refresh_seed_stats);
+        if refresh_library_now {
             self.library_dirty = true;
             self.dirty = true;
-            self.save_now();
+            self.seed_stats_dirty = false;
+            self.seed_refreshed_at = Instant::now();
+            if completed {
+                self.save_now();
+            }
         } else if changed {
             self.dirty = true;
         }
@@ -435,7 +649,7 @@ impl Downloads {
                 .rank()
                 .cmp(&right.record.status.rank())
                 .then_with(|| {
-                    if left.record.status.active() && right.record.status.active() {
+                    if left.record.status.running() && right.record.status.running() {
                         // 活动任务每秒都会刷新 updated_at；用它排序会让列表随进度
                         // 来回换位，进度条看起来在两条记录之间跳。
                         left.record
@@ -471,6 +685,14 @@ impl Downloads {
                     "bytes": record.bytes,
                     "total_bytes": record.total_bytes,
                     "bytes_per_second": record.bytes_per_second,
+                    "uploaded_bytes": record.uploaded_bytes,
+                    "upload_bytes_per_second": record.upload_bytes_per_second,
+                    "peers": record.peers,
+                    "leechers": record.leechers,
+                    "listen_port": record.listen_port,
+                    "tracker_count": record.tracker_count,
+                    "dht_enabled": record.dht_enabled,
+                    "dht_nodes": record.dht_nodes,
                     "progress": progress,
                     "status": record.status,
                     "error": record.error,
@@ -485,7 +707,7 @@ impl Downloads {
     pub fn active_count(&self) -> i32 {
         self.tasks
             .iter()
-            .filter(|task| task.record.status.active())
+            .filter(|task| task.record.status.running())
             .count() as i32
     }
 
@@ -557,15 +779,22 @@ impl Downloads {
         let mut groups = HashMap::<String, CacheGroupView>::new();
         let non_complete_keys = task_records
             .iter()
-            .filter(|record| record.status != DownloadStatus::Complete)
+            .filter(|record| record.status != DownloadStatus::Complete && !record.status.seeding())
             .map(|record| record.cache_item_key())
             .collect::<HashSet<_>>();
+        // 做种中的任务仍以缓存条目出现，但要借任务里的上传统计来展示。
+        let seeding_records = task_records
+            .iter()
+            .filter(|record| record.status.seeding())
+            .map(|record| (record.cache_item_key(), record))
+            .collect::<HashMap<_, _>>();
         let mut cache_keys = HashSet::new();
         for resource in resources {
             let item_key = resource_key(&resource.cache_key, resource.episode);
             if non_complete_keys.contains(&item_key) {
                 continue;
             }
+            let seeding = seeding_records.get(&item_key).copied();
             let direct_owner = owners.get(&resource.cache_key);
             let matched_owner = subject_owners.get(&release_title_key(&resource.file_name));
             let owner = direct_owner
@@ -627,6 +856,18 @@ impl Downloads {
                 total_bytes: resource.total_bytes,
                 progress,
                 complete: resource.complete,
+                seeding: seeding.is_some(),
+                uploaded_bytes: seeding.map(|record| record.uploaded_bytes).unwrap_or(0),
+                upload_bytes_per_second: seeding
+                    .map(|record| record.upload_bytes_per_second)
+                    .unwrap_or(0),
+                peers: seeding.map(|record| record.peers).unwrap_or(0),
+                leechers: seeding.map(|record| record.leechers).unwrap_or(0),
+                listen_port: seeding.map(|record| record.listen_port).unwrap_or(0),
+                tracker_count: seeding.map(|record| record.tracker_count).unwrap_or(0),
+                dht_enabled: seeding.map(|record| record.dht_enabled).unwrap_or(false),
+                dht_nodes: seeding.map(|record| record.dht_nodes).unwrap_or(0),
+                task_id: seeding.map(|record| record.id.clone()).unwrap_or_default(),
             };
             let group = groups
                 .entry(group_key.clone())
@@ -678,6 +919,13 @@ impl Downloads {
             })
             .map(|task| task.record.id.clone())
             .collect::<Vec<_>>();
+        for task in &mut self.tasks {
+            if remove_tasks.contains(&task.record.id) {
+                if let Some(session) = task.session.take() {
+                    session.stop();
+                }
+            }
+        }
         if fs::remove_file(&path).is_err() {
             return;
         }
@@ -694,16 +942,26 @@ impl Downloads {
         let Some(task) = self.tasks.iter_mut().find(|task| task.record.id == id) else {
             return;
         };
+        let was_seeding = task.record.status.seeding();
         if let Some(session) = task.session.take() {
             session.stop();
         }
-        if task.record.status.active() {
+        if was_seeding {
+            task.record.status = DownloadStatus::Complete;
+            task.record.seed_on_restart = false;
+            task.record.error.clear();
+            task.record.note = String::from("已停止做种");
+        } else if task.record.status.active() {
             task.record.status = DownloadStatus::Cancelled;
             task.record.error.clear();
             task.record.note = String::from("已取消，已下载部分会保留");
         }
         task.record.bytes_per_second = 0;
+        task.record.upload_bytes_per_second = 0;
         task.record.updated_at = store::now_secs();
+        if was_seeding {
+            self.library_dirty = true;
+        }
         self.save_now();
     }
 
@@ -732,6 +990,7 @@ impl Downloads {
             Ok(session) => {
                 self.tasks[index].session = Some(session);
                 self.tasks[index].events = events;
+                self.tasks[index].upload_base = record.uploaded_bytes;
                 self.tasks[index].record.status = DownloadStatus::Preparing;
                 self.tasks[index].record.error.clear();
                 self.tasks[index].record.note = String::from("正在准备下载");
@@ -752,7 +1011,7 @@ impl Downloads {
         let now = store::now_secs();
         let mut start = true;
         if let Some(task) = self.tasks.iter_mut().find(|task| task.record.id == id) {
-            if task.record.status.active() || task.record.status == DownloadStatus::Complete {
+            if task.record.status.running() || task.record.status == DownloadStatus::Complete {
                 start = false;
             }
             task.record.media = draft.media;
@@ -774,6 +1033,15 @@ impl Downloads {
                     bytes: 0,
                     total_bytes: 0,
                     bytes_per_second: 0,
+                    uploaded_bytes: 0,
+                    upload_bytes_per_second: 0,
+                    peers: 0,
+                    leechers: 0,
+                    listen_port: 0,
+                    tracker_count: 0,
+                    dht_enabled: true,
+                    dht_nodes: 0,
+                    seed_on_restart: false,
                     status: DownloadStatus::Preparing,
                     error: String::new(),
                     note: String::from("正在准备下载"),
@@ -782,6 +1050,7 @@ impl Downloads {
                 },
                 session: None,
                 events: Arc::new(Mutex::new(Vec::new())),
+                upload_base: 0,
             });
         }
         self.library_dirty = true;
@@ -835,7 +1104,16 @@ impl Downloads {
                 task.record.status = DownloadStatus::Interrupted;
                 task.record.bytes_per_second = 0;
                 task.record.error = String::from("上次退出时下载未完成");
+            } else if task.record.status.seeding() {
+                task.record.status = DownloadStatus::Complete;
+                // 保留做种意图：下次启动自动恢复上传。
+                task.record.seed_on_restart = true;
+                task.record.bytes_per_second = 0;
+                task.record.error.clear();
+                task.record.note = String::from("已停止做种");
             }
+            task.record.bytes_per_second = 0;
+            task.record.upload_bytes_per_second = 0;
         }
         self.save_now();
     }
@@ -1023,6 +1301,16 @@ mod tests {
         .expect("legacy download");
         assert_eq!(record.media.source_episode, Some(2));
         assert_eq!(record.playback_episode(), Some(2));
+        assert_eq!(record.uploaded_bytes, 0);
+        assert_eq!(record.upload_bytes_per_second, 0);
+    }
+
+    #[test]
+    fn seeding_tasks_are_running_but_not_downloading() {
+        assert!(!DownloadStatus::Seeding.active());
+        assert!(DownloadStatus::Seeding.seeding());
+        assert!(DownloadStatus::Seeding.running());
+        assert_eq!(DownloadStatus::Seeding.rank(), 0);
     }
 
     fn task_record(source: &str, subject_id: i32, status: DownloadStatus) -> TaskRecord {
@@ -1041,6 +1329,15 @@ mod tests {
             bytes: 100,
             total_bytes: 100,
             bytes_per_second: 0,
+            uploaded_bytes: 0,
+            upload_bytes_per_second: 0,
+            peers: 0,
+            leechers: 0,
+            listen_port: 0,
+            tracker_count: 0,
+            dht_enabled: true,
+            dht_nodes: 0,
+            seed_on_restart: matches!(status, DownloadStatus::Seeding),
             status,
             error: String::new(),
             note: String::new(),
@@ -1131,6 +1428,257 @@ mod tests {
     }
 
     #[test]
+    fn seeding_download_appears_in_cache_with_upload_stats() {
+        let source = "magnet:?xt=urn:btih:seeding";
+        let resource = cached_resource(source, "seeding", "Show");
+        let item_key = resource_key(&resource.cache_key, resource.episode);
+        let mut record = task_record(source, 42, DownloadStatus::Seeding);
+        record.uploaded_bytes = 4096;
+        record.upload_bytes_per_second = 128;
+        record.peers = 2;
+        record.leechers = 1;
+        record.listen_port = 43937;
+        record.tracker_count = 3;
+        record.dht_enabled = true;
+        record.dht_nodes = 12;
+
+        let (groups, keys) = Downloads::build_library(vec![resource], &[record], &[]);
+
+        assert!(keys.contains(&item_key));
+        let group = groups
+            .iter()
+            .find(|group| group.subject_id == 42)
+            .expect("seeding group");
+        let item = group
+            .items
+            .iter()
+            .find(|item| item.id == item_key)
+            .expect("seeding item");
+        assert!(item.seeding);
+        assert!(item.complete);
+        assert_eq!(item.uploaded_bytes, 4096);
+        assert_eq!(item.upload_bytes_per_second, 128);
+        assert_eq!(item.peers, 2);
+        assert_eq!(item.leechers, 1);
+        assert_eq!(item.listen_port, 43937);
+        assert_eq!(item.tracker_count, 3);
+        assert!(item.dht_enabled);
+        assert_eq!(item.dht_nodes, 12);
+        assert_eq!(item.task_id, "task:magnet:?xt=urn:btih:seeding");
+    }
+
+    #[test]
+    fn stopping_seed_marks_the_task_complete() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut downloads = Downloads {
+            path: dir.path().join("downloads.json"),
+            tasks: Vec::new(),
+            history: Vec::new(),
+            library_json: String::from("[]"),
+            cache_keys: HashSet::new(),
+            library_dirty: false,
+            seed_refreshed_at: Instant::now(),
+            seed_stats_dirty: false,
+            dirty: false,
+            saved_at: Instant::now(),
+        };
+        let record = task_record("magnet:?xt=urn:btih:seed-stop", 42, DownloadStatus::Seeding);
+        let id = record.id.clone();
+        downloads.tasks.push(Task {
+            record,
+            session: None,
+            events: Arc::new(Mutex::new(Vec::new())),
+            upload_base: 0,
+        });
+
+        downloads.cancel(&id);
+
+        let record = &downloads.tasks[0].record;
+        assert_eq!(record.status, DownloadStatus::Complete);
+        assert_eq!(record.note, "已停止做种");
+        assert!(!record.seed_on_restart);
+        assert!(downloads.library_dirty);
+    }
+
+    #[test]
+    fn seeding_upload_progress_refreshes_the_cache_library() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut downloads = Downloads {
+            path: dir.path().join("downloads.json"),
+            tasks: Vec::new(),
+            history: Vec::new(),
+            library_json: String::from("[]"),
+            cache_keys: HashSet::new(),
+            library_dirty: false,
+            seed_refreshed_at: Instant::now() - Duration::from_secs(2),
+            seed_stats_dirty: false,
+            dirty: false,
+            saved_at: Instant::now() - Duration::from_secs(2),
+        };
+        let record = task_record(
+            "magnet:?xt=urn:btih:seed-stats",
+            42,
+            DownloadStatus::Seeding,
+        );
+        let events = Arc::new(Mutex::new(vec![BtEvent::Progress {
+            bytes: 100,
+            total_bytes: 100,
+            bytes_per_second: 0,
+            uploaded_bytes: 2048,
+            upload_bytes_per_second: 64,
+            peers: 2,
+            leechers: 1,
+            listen_port: 43937,
+            tracker_count: 3,
+            dht_enabled: true,
+            dht_nodes: 12,
+            finished: true,
+        }]));
+        downloads.tasks.push(Task {
+            record,
+            session: None,
+            events,
+            upload_base: 1000,
+        });
+
+        assert!(downloads.tick());
+
+        assert!(downloads.library_dirty);
+        assert_eq!(downloads.tasks[0].record.uploaded_bytes, 3048);
+        assert_eq!(downloads.tasks[0].record.upload_bytes_per_second, 64);
+        assert_eq!(downloads.tasks[0].record.peers, 2);
+        assert_eq!(downloads.tasks[0].record.leechers, 1);
+    }
+
+    #[test]
+    fn seeding_peer_changes_survive_the_refresh_throttle() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut downloads = Downloads {
+            path: dir.path().join("downloads.json"),
+            tasks: Vec::new(),
+            history: Vec::new(),
+            library_json: String::from("[]"),
+            cache_keys: HashSet::new(),
+            library_dirty: false,
+            seed_refreshed_at: Instant::now(),
+            seed_stats_dirty: false,
+            dirty: false,
+            saved_at: Instant::now(),
+        };
+        let record = task_record(
+            "magnet:?xt=urn:btih:seed-peers",
+            42,
+            DownloadStatus::Seeding,
+        );
+        let progress = || {
+            Arc::new(Mutex::new(vec![BtEvent::Progress {
+                bytes: 100,
+                total_bytes: 100,
+                bytes_per_second: 0,
+                uploaded_bytes: 0,
+                upload_bytes_per_second: 0,
+                peers: 3,
+                leechers: 2,
+                listen_port: 43937,
+                tracker_count: 3,
+                dht_enabled: true,
+                dht_nodes: 12,
+                finished: true,
+            }]))
+        };
+        downloads.tasks.push(Task {
+            record,
+            session: None,
+            events: progress(),
+            upload_base: 0,
+        });
+
+        // 节流窗口内先记录 peer 变化，不立即重建缓存库。
+        assert!(downloads.tick());
+        assert!(!downloads.library_dirty);
+        assert!(downloads.seed_stats_dirty);
+        assert_eq!(downloads.tasks[0].record.peers, 3);
+        assert_eq!(downloads.tasks[0].record.leechers, 2);
+
+        // 即使 peer 数不再变化，窗口过后也要补一次刷新。
+        downloads.seed_refreshed_at = Instant::now() - Duration::from_secs(2);
+        downloads.tasks[0].events = progress();
+        assert!(downloads.tick());
+        assert!(downloads.library_dirty);
+        assert!(!downloads.seed_stats_dirty);
+    }
+
+    #[test]
+    fn shutdown_keeps_the_seed_on_restart_intent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut downloads = Downloads {
+            path: dir.path().join("downloads.json"),
+            tasks: Vec::new(),
+            history: Vec::new(),
+            library_json: String::from("[]"),
+            cache_keys: HashSet::new(),
+            library_dirty: false,
+            seed_refreshed_at: Instant::now(),
+            seed_stats_dirty: false,
+            dirty: false,
+            saved_at: Instant::now(),
+        };
+        let mut record = task_record(
+            "magnet:?xt=urn:btih:seed-shutdown",
+            42,
+            DownloadStatus::Seeding,
+        );
+        record.uploaded_bytes = 8192;
+        downloads.tasks.push(Task {
+            record,
+            session: None,
+            events: Arc::new(Mutex::new(Vec::new())),
+            upload_base: 0,
+        });
+
+        downloads.shutdown();
+
+        let record = &downloads.tasks[0].record;
+        assert_eq!(record.status, DownloadStatus::Complete);
+        assert!(record.seed_on_restart);
+        assert_eq!(record.uploaded_bytes, 8192);
+        assert_eq!(record.upload_bytes_per_second, 0);
+    }
+
+    #[test]
+    fn failed_seed_returns_to_complete_without_reseeding() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut downloads = Downloads {
+            path: dir.path().join("downloads.json"),
+            tasks: Vec::new(),
+            history: Vec::new(),
+            library_json: String::from("[]"),
+            cache_keys: HashSet::new(),
+            library_dirty: false,
+            seed_refreshed_at: Instant::now(),
+            seed_stats_dirty: false,
+            dirty: false,
+            saved_at: Instant::now(),
+        };
+        let record = task_record("magnet:?xt=urn:btih:seed-fail", 42, DownloadStatus::Seeding);
+        let events = Arc::new(Mutex::new(vec![BtEvent::Failed(String::from("网络错误"))]));
+        downloads.tasks.push(Task {
+            record,
+            session: None,
+            events,
+            upload_base: 0,
+        });
+
+        assert!(downloads.tick());
+
+        let record = &downloads.tasks[0].record;
+        assert_eq!(record.status, DownloadStatus::Complete);
+        assert!(!record.seed_on_restart);
+        assert!(record.note.contains("做种已停止"));
+        assert!(downloads.library_dirty);
+    }
+
+    #[test]
     fn progress_only_history_change_does_not_rescan_library() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut downloads = Downloads {
@@ -1140,6 +1688,8 @@ mod tests {
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: false,
+            seed_refreshed_at: Instant::now(),
+            seed_stats_dirty: false,
             dirty: false,
             saved_at: Instant::now(),
         };

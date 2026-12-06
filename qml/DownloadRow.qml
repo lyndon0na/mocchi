@@ -27,7 +27,34 @@ Rectangle {
     }
 
     function formatSpeed(value) {
-        return value > 0 ? formatBytes(value) + "/s" : ""
+        return formatBytes(value) + "/s"
+    }
+
+    function peerText(peers, leechers) {
+        var connected = peers || 0
+        var downloading = leechers || 0
+        if (downloading > 0)
+            return downloading + " 个下载者"
+        if (connected > 0)
+            return connected + " 个 peer"
+        return "等待 peer"
+    }
+
+    function seedDiagnostics(item) {
+        var parts = []
+        if (item.listen_port > 0)
+            parts.push("端口 " + item.listen_port)
+        if (item.tracker_count > 0)
+            parts.push(item.tracker_count + " 个 tracker")
+        else
+            parts.push("无 tracker")
+        if (!item.dht_enabled)
+            parts.push("DHT 关闭")
+        else if (item.dht_nodes > 0)
+            parts.push("DHT " + item.dht_nodes + " 节点")
+        else
+            parts.push("DHT 连接中")
+        return parts.join(" · ")
     }
 
     function progress() {
@@ -166,6 +193,11 @@ Rectangle {
             if (item.total_bytes > 0)
                 parts.push(formatBytes(item.bytes) + " / " + formatBytes(item.total_bytes))
             return parts.join(" · ")
+        case "seeding":
+            return "做种中 · " + peerText(item.peers, item.leechers)
+                    + " · ↑ " + formatSpeed(item.upload_bytes_per_second)
+                    + " · 已上传 " + formatBytes(item.uploaded_bytes)
+                    + " · " + seedDiagnostics(item)
         case "complete":
             return "已完成 · " + formatBytes(item.total_bytes)
         case "cancelled":
@@ -180,7 +212,8 @@ Rectangle {
     }
 
     function isActive() {
-        return item && (item.status === "preparing" || item.status === "downloading")
+        return item && (item.status === "preparing" || item.status === "downloading"
+                        || item.status === "seeding")
     }
 
     width: parent ? parent.width : 0
@@ -317,10 +350,10 @@ Rectangle {
             }
 
             KFlatButton {
-                Layout.preferredWidth: 54
+                Layout.preferredWidth: row.item && row.item.status === "seeding" ? 72 : 54
                 theme: row.theme
                 visible: row.isActive()
-                text: "取消"
+                text: row.item && row.item.status === "seeding" ? "停止做种" : "取消"
                 onClicked: row.downloads.cancel(row.item.id)
             }
 

@@ -24,6 +24,7 @@ Item {
     })
     readonly property var finishedItems: page.items.filter(function (item) {
         return item.status !== "preparing" && item.status !== "downloading"
+                && item.status !== "seeding"
     })
 
     function parseItems(text) {
@@ -217,7 +218,7 @@ Item {
                         Label {
                             anchors.horizontalCenter: parent.horizontalCenter
                             width: Math.min(parent.width, 420)
-                            text: "播放 BT 资源时直接离开播放器，未完成的下载会自动转入后台继续；也可以在「更多」里手动选择「后台下载本集」。"
+                            text: "播放 BT 资源时直接离开播放器，未完成的下载会自动转入后台继续；下载完成后会留在「本地缓存」里做种，只上传本地已有分片。也可以在「更多」里手动选择「后台下载本集」。"
                             color: theme.textMuted
                             font.pixelSize: theme.fontBody
                             horizontalAlignment: Text.AlignHCenter

@@ -738,6 +738,14 @@ fn bt_status_text(progress: f64, bytes_per_second: u64, note: &str) -> String {
     text
 }
 
+fn bt_seed_status_text(upload_bytes_per_second: u64) -> String {
+    if upload_bytes_per_second > 0 {
+        format!("BT 做种中 · {}", speed_text(upload_bytes_per_second))
+    } else {
+        String::from("BT 做种中 · 等待上传")
+    }
+}
+
 fn history_json(history: &HistoryStore) -> QString {
     QString::from(history.active_json().as_str())
 }
@@ -1117,7 +1125,9 @@ impl PlayerRust {
                     bytes,
                     total_bytes,
                     bytes_per_second,
+                    upload_bytes_per_second,
                     finished,
+                    ..
                 } => {
                     self.bt_progress = if total_bytes > 0 {
                         (bytes as f64 / total_bytes as f64).clamp(0.0, 1.0)
@@ -1128,9 +1138,12 @@ impl PlayerRust {
                         self.local_cache_complete = true;
                     }
                     self.bt_speed = bytes_per_second;
-                    self.bt_status = QString::from(
-                        bt_status_text(self.bt_progress, self.bt_speed, &self.bt_note).as_str(),
-                    );
+                    let status = if finished {
+                        bt_seed_status_text(upload_bytes_per_second)
+                    } else {
+                        bt_status_text(self.bt_progress, self.bt_speed, &self.bt_note)
+                    };
+                    self.bt_status = QString::from(status.as_str());
                     changed = true;
                 }
                 BtEvent::Failed(reason) => {
@@ -3052,7 +3065,7 @@ impl qobject::Player {
         require_selected: bool,
     ) -> Option<(BtSession, Arc<Mutex<Vec<BtEvent>>>, DownloadDraft)> {
         let mut rust = self.as_mut().rust_mut();
-        if !rust.bt_active || rust.local_cache_complete {
+        if !rust.bt_active {
             return None;
         }
         if require_selected && rust.file_name.is_empty() {

@@ -123,6 +123,20 @@ pub enum Event {
         bytes: u64,
         total_bytes: u64,
         bytes_per_second: u64,
+        uploaded_bytes: u64,
+        upload_bytes_per_second: u64,
+        /// 当前保持连接的 peer 数（包含只做种的 peer）。
+        peers: u32,
+        /// 其中非 seeder 的连接数，也就是可能在向本机下载的 peer。
+        leechers: u32,
+        /// BT 入站监听端口；0 表示未知。
+        listen_port: u16,
+        /// 种子元数据里配置的 tracker 数量。
+        tracker_count: u32,
+        /// DHT 是否启用。
+        dht_enabled: bool,
+        /// 当前 DHT 路由表里的节点数（IPv4 + IPv6）。
+        dht_nodes: u32,
         /// 选中的视频与字幕都已下载完成。
         finished: bool,
     },
@@ -334,7 +348,13 @@ fn cached_video(config: &Config, source: &str, episode: Option<u32>) -> Option<(
 fn stored_bytes(path: &Path) -> Option<u64> {
     let len = fs::metadata(path).ok()?.len();
     match stored_ranges(path, len) {
-        Some(ranges) => Some(ranges.iter().map(|(start, end)| end - start).sum::<u64>().min(len)),
+        Some(ranges) => Some(
+            ranges
+                .iter()
+                .map(|(start, end)| end - start)
+                .sum::<u64>()
+                .min(len),
+        ),
         None => allocated_bytes(path),
     }
 }
@@ -665,6 +685,18 @@ fn run_inner(
                     .collect::<Vec<_>>()
             })
             .map_err(|err| format!("读取种子文件列表失败：{err}"))?;
+        let tracker_count = handle
+            .with_metadata(|metadata| {
+                librqbit::torrent_from_bytes(&metadata.torrent_bytes)
+                    .map(|torrent| torrent.iter_announce().count() as u32)
+                    .unwrap_or(0)
+            })
+            .unwrap_or(0);
+        let listen_port = session
+            .announce_port()
+            .or_else(|| session.listen_addr().map(|addr| addr.port()))
+            .unwrap_or(0);
+        let dht_enabled = session.get_dht().is_some();
         let candidates = video_files(&entries);
         if candidates.is_empty() {
             return Err("种子里没有可播放的视频文件".to_owned());
@@ -807,17 +839,39 @@ fn run_inner(
                     let speed = stats.live.as_ref()
                         .map(|live| live.download_speed.as_bytes())
                         .unwrap_or(0);
+                    let upload_speed = stats.live.as_ref()
+                        .map(|live| live.upload_speed.as_bytes())
+                        .unwrap_or(0);
+                    let (peers, leechers) = stats.live.as_ref().map_or((0, 0), |live| {
+                        let peers = &live.snapshot.peer_stats;
+                        (
+                            peers.live,
+                            peers.live.saturating_sub(peers.live_seeders),
+                        )
+                    });
+                    let dht_nodes = session
+                        .get_dht()
+                        .map(|dht| {
+                            let dht = dht.stats();
+                            (dht.routing_table_size + dht.routing_table_size_v6) as u32
+                        })
+                        .unwrap_or(0);
                     let finished = (stats.finished || stats.progress_bytes >= selected_bytes)
                         && subtitles_done;
                     notify(Event::Progress {
                         bytes: stats.progress_bytes.min(selected_bytes),
                         total_bytes: selected_bytes,
                         bytes_per_second: speed,
+                        uploaded_bytes: stats.uploaded_bytes,
+                        upload_bytes_per_second: upload_speed,
+                        peers,
+                        leechers,
+                        listen_port,
+                        tracker_count,
+                        dht_enabled,
+                        dht_nodes,
                         finished,
                     });
-                    if download_only && finished && subtitles_done {
-                        break;
-                    }
                 }
                 result = subtitle_rx.recv(), if !subtitles_done => {
                     match result {

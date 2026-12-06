@@ -30,6 +30,37 @@ Rectangle {
         return amount.toFixed(digits) + " " + units[unit]
     }
 
+    function formatSpeed(value) {
+        return formatBytes(value) + "/s"
+    }
+
+    function peerText(peers, leechers) {
+        var connected = peers || 0
+        var downloading = leechers || 0
+        if (downloading > 0)
+            return downloading + " 个下载者"
+        if (connected > 0)
+            return connected + " 个 peer"
+        return "等待 peer"
+    }
+
+    function seedDiagnostics(item) {
+        var parts = []
+        if (item.listen_port > 0)
+            parts.push("端口 " + item.listen_port)
+        if (item.tracker_count > 0)
+            parts.push(item.tracker_count + " 个 tracker")
+        else
+            parts.push("无 tracker")
+        if (!item.dht_enabled)
+            parts.push("DHT 关闭")
+        else if (item.dht_nodes > 0)
+            parts.push("DHT " + item.dht_nodes + " 节点")
+        else
+            parts.push("DHT 连接中")
+        return parts.join(" · ")
+    }
+
     width: parent ? parent.width : 0
     implicitHeight: content.implicitHeight + theme.gapMd * 2
     radius: theme.radiusSurface
@@ -136,9 +167,24 @@ Rectangle {
 
                         Label {
                             Layout.fillWidth: true
-                            text: modelData.complete
-                                  ? "已完整缓存"
-                                  : "部分缓存 " + Math.round(modelData.progress * 100) + "%"
+                            text: modelData.seeding
+                                  ? "做种中 · " + group.peerText(modelData.peers, modelData.leechers)
+                                    + " · ↑ " + group.formatSpeed(modelData.upload_bytes_per_second)
+                                    + " · 已上传 " + group.formatBytes(modelData.uploaded_bytes)
+                                  : (modelData.complete
+                                     ? "已完整缓存"
+                                     : "部分缓存 " + Math.round(modelData.progress * 100) + "%")
+                            color: group.theme.textMuted
+                            font.pixelSize: group.theme.fontCaption
+                            elide: Text.ElideRight
+                            wrapMode: modelData.seeding ? Text.Wrap : Text.NoWrap
+                            maximumLineCount: modelData.seeding ? 2 : 1
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            visible: modelData.seeding
+                            text: group.seedDiagnostics(modelData)
                             color: group.theme.textMuted
                             font.pixelSize: group.theme.fontCaption
                             elide: Text.ElideRight
@@ -180,6 +226,14 @@ Rectangle {
                                                            modelData.episode_label,
                                                            modelData.cover,
                                                            modelData.file_name)
+                    }
+
+                    KFlatButton {
+                        Layout.preferredWidth: 72
+                        theme: group.theme
+                        visible: modelData.seeding === true
+                        text: "停止做种"
+                        onClicked: group.downloads.cancel(modelData.task_id)
                     }
 
                     KFlatButton {
