@@ -8,7 +8,7 @@
 //! - 临时文件创建后立即 unlink，进程退出时由内核回收；
 //! - 上游链接失效后不重新取链，交给播放器报错并由上层决定是否换源。
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::FileExt;
@@ -19,6 +19,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use tiny_http::{Header, Response, Server, StatusCode};
+
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 
 const BLOCK_SIZE: u64 = 256 * 1024;
 /// 最多提前拉 16 MiB；mpv 自己还有 demuxer cache，这里只补网络抖动。
@@ -33,6 +36,10 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(3);
 /// 响应体两块数据之间的最长静默；持续慢速但不断流不会被误杀。
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 const FETCH_RETRIES: usize = 3;
+/// 本地 HTTP 请求处理线程数固定，避免重连/探测风暴无限建线程。
+const REQUEST_WORKERS: usize = 16;
+/// 请求队列同样有界；队列满时接受线程会等待，而不是继续堆积请求。
+const REQUEST_QUEUE_CAPACITY: usize = 32;
 /// 分块租约要长于 PikPak CDN 的正常响应时间；太短会把同一个块重复拉取。
 const BLOCK_LEASE: Duration = Duration::from_secs(10);
 /// 一个节点失败后先冷却一段时间，别让所有 worker 同时撞上去。
@@ -56,6 +63,8 @@ pub struct RangeProxy {
     server: Arc<Server>,
     shared: Arc<Shared>,
     accept: Option<JoinHandle<()>>,
+    request_queue: Arc<RequestQueue>,
+    request_workers: Vec<JoinHandle<()>>,
     workers: Vec<JoinHandle<()>>,
     hedge: Option<JoinHandle<()>>,
     _temp: TempPath,
@@ -74,6 +83,8 @@ struct Shared {
     shutdown: AtomicBool,
     agent: ureq::Agent,
     limiter: RateLimiter,
+    #[cfg(test)]
+    request_workers_running: AtomicUsize,
 }
 
 struct RateLimiter {
@@ -297,6 +308,8 @@ impl RangeProxy {
             shutdown: AtomicBool::new(false),
             agent,
             limiter: RateLimiter::new(download_limit_bps),
+            #[cfg(test)]
+            request_workers_running: AtomicUsize::new(0),
         });
         let server = Arc::new(
             Server::http("127.0.0.1:0")
@@ -308,26 +321,37 @@ impl RangeProxy {
             .ok_or_else(|| "PikPak 本地串流没有绑定到 IP 端口".to_owned())?;
         let content_type = content_type(file_name);
         let workers = spawn_workers(Arc::clone(&shared))?;
+        let request_queue = Arc::new(RequestQueue::new(REQUEST_QUEUE_CAPACITY));
+        let request_workers = spawn_request_workers(
+            Arc::clone(&shared),
+            Arc::clone(&request_queue),
+            content_type,
+        )?;
+        let accept = {
+            let accept_shared = Arc::clone(&shared);
+            let accept_server = Arc::clone(&server);
+            let accept_queue = Arc::clone(&request_queue);
+            match thread::Builder::new()
+                .name("ani-pikpak-range-server".to_owned())
+                .spawn(move || serve(accept_shared, accept_server, accept_queue))
+            {
+                Ok(handle) => handle,
+                Err(error) => {
+                    shared_shutdown(&shared);
+                    request_queue.close();
+                    for worker in request_workers {
+                        let _ = worker.join();
+                    }
+                    return Err(format!("无法启动 PikPak 本地串流线程：{error}"));
+                }
+            }
+        };
         let hedge = {
             let hedge_shared = Arc::clone(&shared);
             thread::Builder::new()
                 .name("ani-pikpak-range-hedge".to_owned())
                 .spawn(move || hedge_first_block(hedge_shared))
                 .ok()
-        };
-        let accept = {
-            let accept_shared = Arc::clone(&shared);
-            let accept_server = Arc::clone(&server);
-            match thread::Builder::new()
-                .name("ani-pikpak-range-server".to_owned())
-                .spawn(move || serve(accept_shared, accept_server, content_type))
-            {
-                Ok(handle) => handle,
-                Err(error) => {
-                    shared_shutdown(&shared);
-                    return Err(format!("无法启动 PikPak 本地串流线程：{error}"));
-                }
-            }
         };
 
         Ok(Self {
@@ -336,6 +360,8 @@ impl RangeProxy {
             server,
             shared,
             accept: Some(accept),
+            request_queue,
+            request_workers,
             workers,
             hedge,
             _temp: temp,
@@ -372,18 +398,25 @@ impl RangeProxy {
         json
     }
 
-    /// 停止本地服务。worker 可能还在一次 HTTP 请求里，不 join，请求返回后自行退出。
+    /// 停止本地服务。
+    ///
+    /// 请求 worker 会先收到关闭通知并 join；块下载线程可能仍在上游 HTTP 请求里，
+    /// 由于 ureq 无法中途取消，只发停止信号，让它们返回后自行退出。
     pub fn stop(&mut self) {
         if self.accept.is_none() {
             return;
         }
         self.shared.shutdown.store(true, Ordering::Release);
         self.shared.cond.notify_all();
+        self.request_queue.close();
         self.server.unblock();
-        self.hedge.take();
         if let Some(handle) = self.accept.take() {
             let _ = handle.join();
         }
+        for worker in self.request_workers.drain(..) {
+            let _ = worker.join();
+        }
+        self.hedge.take();
         self.workers.clear();
         eprintln!("[ani-qt] PikPak 本地串流已停止（{}）", self.content_type);
     }
@@ -448,6 +481,131 @@ fn spawn_workers(shared: Arc<Shared>) -> Result<Vec<JoinHandle<()>>, String> {
 fn shared_shutdown(shared: &Shared) {
     shared.shutdown.store(true, Ordering::Release);
     shared.cond.notify_all();
+}
+
+struct RequestQueue {
+    capacity: usize,
+    state: Mutex<RequestQueueState>,
+    cond: Condvar,
+}
+
+struct RequestQueueState {
+    pending: VecDeque<tiny_http::Request>,
+    closed: bool,
+}
+
+impl RequestQueue {
+    fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            state: Mutex::new(RequestQueueState {
+                pending: VecDeque::with_capacity(capacity),
+                closed: false,
+            }),
+            cond: Condvar::new(),
+        }
+    }
+
+    fn push(&self, request: tiny_http::Request, shutdown: &AtomicBool) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        while state.pending.len() >= self.capacity {
+            if state.closed || shutdown.load(Ordering::Acquire) {
+                return false;
+            }
+            state = self
+                .cond
+                .wait(state)
+                .unwrap_or_else(|error| error.into_inner());
+        }
+        if state.closed || shutdown.load(Ordering::Acquire) {
+            return false;
+        }
+        state.pending.push_back(request);
+        self.cond.notify_one();
+        true
+    }
+
+    fn pop(&self) -> Option<tiny_http::Request> {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        loop {
+            if let Some(request) = state.pending.pop_front() {
+                return Some(request);
+            }
+            if state.closed {
+                return None;
+            }
+            state = self
+                .cond
+                .wait(state)
+                .unwrap_or_else(|error| error.into_inner());
+        }
+    }
+
+    fn close(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.closed = true;
+        state.pending.clear();
+        self.cond.notify_all();
+    }
+}
+
+#[cfg(test)]
+struct RunningRequestWorker<'a>(&'a AtomicUsize);
+
+#[cfg(test)]
+impl<'a> RunningRequestWorker<'a> {
+    fn enter(counter: &'a AtomicUsize) -> Self {
+        counter.fetch_add(1, Ordering::AcqRel);
+        Self(counter)
+    }
+}
+
+#[cfg(test)]
+impl Drop for RunningRequestWorker<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn spawn_request_workers(
+    shared: Arc<Shared>,
+    queue: Arc<RequestQueue>,
+    content_type: &'static str,
+) -> Result<Vec<JoinHandle<()>>, String> {
+    let mut handles = Vec::with_capacity(REQUEST_WORKERS);
+    for index in 0..REQUEST_WORKERS {
+        let worker_shared = Arc::clone(&shared);
+        let worker_queue = Arc::clone(&queue);
+        match thread::Builder::new()
+            .name(format!("ani-pikpak-range-http-{index}"))
+            .spawn(move || {
+                #[cfg(test)]
+                let counter_shared = Arc::clone(&worker_shared);
+                #[cfg(test)]
+                let _running = RunningRequestWorker::enter(&counter_shared.request_workers_running);
+                request_worker(worker_shared, worker_queue, content_type);
+            }) {
+            Ok(handle) => handles.push(handle),
+            Err(error) => {
+                shared_shutdown(&shared);
+                queue.close();
+                for worker in handles {
+                    let _ = worker.join();
+                }
+                return Err(format!("无法启动 PikPak 本地请求线程：{error}"));
+            }
+        }
+    }
+    Ok(handles)
+}
+
+fn request_worker(shared: Arc<Shared>, queue: Arc<RequestQueue>, content_type: &'static str) {
+    while let Some(request) = queue.pop() {
+        if shared.shutdown.load(Ordering::Acquire) {
+            return;
+        }
+        respond(request, Arc::clone(&shared), content_type);
+    }
 }
 
 fn worker(shared: Arc<Shared>, index: usize) {
@@ -904,16 +1062,16 @@ fn fetch_range(
     Ok(bytes)
 }
 
-fn serve(shared: Arc<Shared>, server: Arc<Server>, content_type: &'static str) {
+fn serve(shared: Arc<Shared>, server: Arc<Server>, queue: Arc<RequestQueue>) {
     for request in server.incoming_requests() {
         if shared.shutdown.load(Ordering::Acquire) {
             break;
         }
-        let shared = Arc::clone(&shared);
-        let _ = thread::Builder::new()
-            .name("ani-pikpak-range-request".to_owned())
-            .spawn(move || respond(request, shared, content_type));
+        if !queue.push(request, &shared.shutdown) {
+            break;
+        }
     }
+    queue.close();
 }
 
 fn respond(request: tiny_http::Request, shared: Arc<Shared>, content_type: &'static str) {
@@ -1334,6 +1492,14 @@ mod tests {
         );
     }
 
+    fn test_client() -> ureq::Agent {
+        ureq::Agent::new_with_config(
+            ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .build(),
+        )
+    }
+
     fn test_state(playhead: u64, blocks: Vec<u8>) -> State {
         let len = blocks.len();
         State {
@@ -1497,6 +1663,7 @@ mod tests {
             shutdown: AtomicBool::new(false),
             agent: ureq::Agent::new_with_defaults(),
             limiter: RateLimiter::new(None),
+            request_workers_running: AtomicUsize::new(0),
         });
         let mut reader = RangeReader::new(Arc::clone(&shared), 0, 5, true, 0).expect("reader");
         let mut buffer = [0u8; 8];
@@ -1518,7 +1685,7 @@ mod tests {
             true,
         )
         .expect("proxy");
-        let agent = ureq::Agent::new_with_defaults();
+        let agent = test_client();
 
         let mut response = agent
             .get(proxy.url())
@@ -1557,6 +1724,151 @@ mod tests {
         );
         assert!(head.headers().get("transfer-encoding").is_none());
 
+        let unsatisfiable = agent
+            .get(proxy.url())
+            .header("Range", "bytes=999999999-")
+            .call()
+            .expect("unsatisfiable range request");
+        assert_eq!(unsatisfiable.status().as_u16(), 416);
+        assert_eq!(
+            unsatisfiable
+                .headers()
+                .get("content-range")
+                .and_then(|value| value.to_str().ok()),
+            Some(format!("bytes */{}", data.len()).as_str())
+        );
+
+        let mut full = agent.get(proxy.url()).call().expect("full request");
+        assert_eq!(full.status().as_u16(), 200);
+        assert_eq!(
+            full.headers()
+                .get("content-length")
+                .and_then(|value| value.to_str().ok()),
+            Some(data.len().to_string().as_str())
+        );
+        assert_eq!(
+            full.body_mut().read_to_vec().expect("full body"),
+            data.as_slice()
+        );
+
+        proxy.stop();
+        upstream.stop();
+    }
+
+    #[test]
+    fn proxy_serves_concurrent_ranges_with_a_fixed_request_pool() {
+        let data = Arc::new(
+            (0..BLOCK_SIZE * 2 + 123)
+                .map(|index| (index % 251) as u8)
+                .collect::<Vec<_>>(),
+        );
+        let mut upstream = Upstream::start((*data).clone());
+        let mut proxy = RangeProxy::start(
+            &[upstream.url.clone()],
+            data.len() as u64,
+            "episode.mkv",
+            true,
+        )
+        .expect("proxy");
+        let url = proxy.url().to_owned();
+
+        let requests = (0..REQUEST_WORKERS + 8)
+            .map(|index| {
+                let url = url.clone();
+                let data = Arc::clone(&data);
+                thread::spawn(move || {
+                    let start = (index * 7_919) % (data.len() - 1_024);
+                    let end = start + 1_023;
+                    let range = format!("bytes={start}-{end}");
+                    let body = test_client()
+                        .get(&url)
+                        .header("Range", range.as_str())
+                        .call()
+                        .expect("concurrent range request")
+                        .body_mut()
+                        .read_to_vec()
+                        .expect("concurrent range body");
+                    assert_eq!(body, data[start..=end]);
+                })
+            })
+            .collect::<Vec<_>>();
+        for request in requests {
+            request.join().expect("request thread");
+        }
+        assert!(proxy.shared.request_workers_running.load(Ordering::Acquire) <= REQUEST_WORKERS);
+
+        proxy.stop();
+        upstream.stop();
+    }
+
+    #[test]
+    fn stopping_proxy_joins_every_request_worker() {
+        let data = vec![0; BLOCK_SIZE as usize + 1];
+        let mut upstream = Upstream::start(data.clone());
+        let mut proxy = RangeProxy::start(
+            &[upstream.url.clone()],
+            data.len() as u64,
+            "episode.mkv",
+            true,
+        )
+        .expect("proxy");
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while proxy.shared.request_workers_running.load(Ordering::Acquire) < REQUEST_WORKERS
+            && Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            proxy.shared.request_workers_running.load(Ordering::Acquire),
+            REQUEST_WORKERS
+        );
+
+        proxy.stop();
+        assert_eq!(
+            proxy.shared.request_workers_running.load(Ordering::Acquire),
+            0
+        );
+        assert!(proxy.request_workers.is_empty());
+        upstream.stop();
+    }
+
+    #[test]
+    fn invalid_token_does_not_break_the_proxy() {
+        let data = (0..BLOCK_SIZE + 123)
+            .map(|index| (index % 251) as u8)
+            .collect::<Vec<_>>();
+        let mut upstream = Upstream::start(data.clone());
+        let mut proxy = RangeProxy::start(
+            &[upstream.url.clone()],
+            data.len() as u64,
+            "episode.mkv",
+            true,
+        )
+        .expect("proxy");
+        let agent = test_client();
+        let base = proxy
+            .url()
+            .rsplit_once('/')
+            .map(|(base, _)| base)
+            .expect("proxy URL");
+
+        let invalid = agent
+            .get(format!("{base}/not-the-token"))
+            .call()
+            .expect("invalid token request");
+        assert_eq!(invalid.status().as_u16(), 404);
+
+        let body = agent
+            .get(proxy.url())
+            .header("Range", "bytes=1024-2047")
+            .call()
+            .expect("valid request after invalid token")
+            .body_mut()
+            .read_to_vec()
+            .expect("valid body");
+        assert_eq!(body, data[1024..2048]);
+
         proxy.stop();
         upstream.stop();
     }
@@ -1575,7 +1887,7 @@ mod tests {
             true,
         )
         .expect("proxy");
-        let agent = ureq::Agent::new_with_defaults();
+        let agent = test_client();
 
         let body = agent
             .get(proxy.url())
@@ -1624,6 +1936,7 @@ mod tests {
             shutdown: AtomicBool::new(false),
             agent: ureq::Agent::new_with_defaults(),
             limiter: RateLimiter::new(None),
+            request_workers_running: AtomicUsize::new(0),
         })
     }
 
@@ -1713,7 +2026,7 @@ mod tests {
             None,
         )
         .expect("proxy");
-        let agent = ureq::Agent::new_with_defaults();
+        let agent = test_client();
 
         let body = agent
             .get(proxy.url())
