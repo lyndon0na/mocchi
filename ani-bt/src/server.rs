@@ -454,6 +454,12 @@ mod tests {
             "playback range should be downloaded before earlier pieces: {} bytes",
             stats.progress_bytes
         );
+        let second_download = Arc::new(DownloadState::default());
+        second_download
+            .start(&client, &client_handle)
+            .await
+            .expect("second task must be able to start an already-live shared torrent");
+        assert!(second_download.started());
 
         server.shutdown();
         client.stop().await;

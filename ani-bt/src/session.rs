@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -31,8 +31,9 @@ static SHARED_LIMITS: Mutex<SharedLimits> = Mutex::new(SharedLimits {
     upload_bps: 0,
 });
 static TORRENT_ADDS: AsyncRwLock<()> = AsyncRwLock::const_new(());
-static TORRENT_LEASES: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
 static TORRENT_LOCKS: OnceLock<Mutex<HashMap<String, Arc<AsyncMutex<()>>>>> = OnceLock::new();
+static TORRENT_LEASES: OnceLock<Mutex<HashMap<String, TorrentGroup>>> = OnceLock::new();
+static NEXT_LEASE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct SharedLimits {
@@ -190,13 +191,21 @@ impl DownloadState {
             return Ok(());
         }
         let _guard = self.start_lock.lock().await;
-        if !self.started() {
-            session
-                .unpause(handle)
-                .await
-                .map_err(|err| format!("启动 BT 下载失败：{err}"))?;
-            self.started.store(true, Ordering::Release);
+        if self.started() {
+            return Ok(());
         }
+        if matches!(handle.stats().state, librqbit::TorrentStatsState::Live) {
+            self.started.store(true, Ordering::Release);
+            return Ok(());
+        }
+        if let Err(err) = session.unpause(handle).await {
+            // 另一个任务可能刚把同一个 torrent 启动起来；此时再次 unpause
+            // 会返回 “torrent is already live”，但共享下载已经在运行。
+            if !matches!(handle.stats().state, librqbit::TorrentStatsState::Live) {
+                return Err(format!("启动 BT 下载失败：{err}"));
+            }
+        }
+        self.started.store(true, Ordering::Release);
         Ok(())
     }
 }
@@ -743,12 +752,74 @@ impl Drop for Session {
     }
 }
 
-struct TorrentCleanup {
+struct TorrentGroup {
+    leases: HashMap<u64, HashSet<usize>>,
+    /// 上次真正下发给 librqbit 的并集；`None` 表示刚添加、尚未收窄。
+    applied: Option<HashSet<usize>>,
+}
+
+struct TorrentLease {
+    id: u64,
+    key: String,
     session: Arc<RqbitSession>,
     handle: Arc<ManagedTorrent>,
 }
 
-fn torrent_leases() -> &'static Mutex<HashMap<String, usize>> {
+impl TorrentLease {
+    /// 更新当前任务需要的文件，并把所有任务的并集交给 librqbit。
+    async fn set_files(&self, files: HashSet<usize>) -> Result<(), String> {
+        // 与添加 / 释放使用同一顺序：先拿全局读写锁，再拿 torrent 锁。
+        let _adds = TORRENT_ADDS.read().await;
+        let lock = torrent_lock(&self.key);
+        let _torrent = lock.lock().await;
+        let union = {
+            let mut groups = torrent_leases()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let group = groups
+                .get_mut(&self.key)
+                .ok_or_else(|| "共享 BT 任务已经释放".to_owned())?;
+            let selected = group
+                .leases
+                .get_mut(&self.id)
+                .ok_or_else(|| "共享 BT 任务已经释放".to_owned())?;
+            *selected = files;
+            let union = lease_union(&group.leases);
+            if group.applied.as_ref() == Some(&union) {
+                return Ok(());
+            }
+            union
+        };
+        self.session
+            .update_only_files(&self.handle, &union)
+            .await
+            .map_err(|err| format!("设置按需下载文件失败：{err}"))?;
+        let mut groups = torrent_leases()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(group) = groups.get_mut(&self.key) {
+            group.applied = Some(union);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for TorrentLease {
+    fn drop(&mut self) {
+        let session = Arc::clone(&self.session);
+        let handle = Arc::clone(&self.handle);
+        let key = self.key.clone();
+        let id = self.id;
+        match background_runtime() {
+            Ok(runtime) => {
+                runtime.spawn(release_torrent(session, handle, key, id));
+            }
+            Err(err) => eprintln!("[ani-qt] 无法回收共享 BT 任务：{err}"),
+        }
+    }
+}
+
+fn torrent_leases() -> &'static Mutex<HashMap<String, TorrentGroup>> {
     TORRENT_LEASES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -760,57 +831,105 @@ fn torrent_lock(key: &str) -> Arc<AsyncMutex<()>> {
     Arc::clone(locks.entry(key.to_owned()).or_default())
 }
 
-fn retain_torrent(handle: &ManagedTorrent) {
-    let key = handle.info_hash().as_string();
-    let mut leases = torrent_leases()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    *leases.entry(key).or_default() += 1;
+fn lease_union(leases: &HashMap<u64, HashSet<usize>>) -> HashSet<usize> {
+    leases
+        .values()
+        .flat_map(|files| files.iter().copied())
+        .collect()
 }
 
-async fn release_torrent(session: Arc<RqbitSession>, handle: Arc<ManagedTorrent>) {
+fn selected_progress(file_progress: &[u64], entries: &[Entry], files: &HashSet<usize>) -> u64 {
+    // torrent 的 progress_bytes / finished 是所有任务文件并集的结果，不能拿来
+    // 判断某个任务是否下完；这里只累加该任务选中文件的 per-file 进度。
+    files
+        .iter()
+        .filter_map(|index| {
+            let entry = entries.get(*index)?;
+            let bytes = file_progress.get(*index).copied().unwrap_or(0);
+            Some(bytes.min(entry.len))
+        })
+        .sum()
+}
+
+fn retain_torrent(handle: &ManagedTorrent) -> u64 {
     let key = handle.info_hash().as_string();
+    let id = NEXT_LEASE_ID.fetch_add(1, Ordering::Relaxed);
+    let mut groups = torrent_leases()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    groups
+        .entry(key)
+        .and_modify(|group| {
+            group.leases.insert(id, HashSet::new());
+        })
+        .or_insert_with(|| {
+            let mut leases = HashMap::new();
+            leases.insert(id, HashSet::new());
+            TorrentGroup {
+                leases,
+                applied: None,
+            }
+        });
+    id
+}
+
+enum TorrentRelease {
+    Delete,
+    Update(HashSet<usize>),
+}
+
+async fn release_torrent(
+    session: Arc<RqbitSession>,
+    handle: Arc<ManagedTorrent>,
+    key: String,
+    id: u64,
+) {
     // 新任务添加期间持有读锁。删除拿到写锁后，才能安全判断是否还有新任务
     // 正在添加同一个 torrent。
     let _adds = TORRENT_ADDS.write().await;
     let lock = torrent_lock(&key);
     let _torrent = lock.lock().await;
-    let remove = {
-        let mut leases = torrent_leases()
+    let action = {
+        let mut groups = torrent_leases()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(count) = leases.get_mut(&key) else {
+        let Some(group) = groups.get_mut(&key) else {
             return;
         };
-        *count = count.saturating_sub(1);
-        if *count > 0 {
-            false
+        if group.leases.remove(&id).is_none() {
+            return;
+        }
+        if group.leases.is_empty() {
+            groups.remove(&key);
+            TorrentRelease::Delete
         } else {
-            leases.remove(&key);
-            true
+            let union = lease_union(&group.leases);
+            if group.applied.as_ref() == Some(&union) {
+                return;
+            }
+            TorrentRelease::Update(union)
         }
     };
-    if !remove {
-        return;
-    }
-    if let Err(err) = session
-        .delete(TorrentIdOrHash::Hash(handle.info_hash()), false)
-        .await
-    {
-        eprintln!("[ani-qt] 移除共享 BT 任务失败：{err}");
-    }
-}
-
-impl Drop for TorrentCleanup {
-    fn drop(&mut self) {
-        let session = Arc::clone(&self.session);
-        let handle = Arc::clone(&self.handle);
-        match background_runtime() {
-            Ok(runtime) => {
-                runtime.spawn(release_torrent(session, handle));
+    match action {
+        TorrentRelease::Delete => {
+            if let Err(err) = session
+                .delete(TorrentIdOrHash::Hash(handle.info_hash()), false)
+                .await
+            {
+                eprintln!("[ani-qt] 移除共享 BT 任务失败：{err}");
             }
-            Err(err) => eprintln!("[ani-qt] 无法回收共享 BT 任务：{err}"),
         }
+        TorrentRelease::Update(union) => match session.update_only_files(&handle, &union).await {
+            Ok(()) => {
+                let mut groups = torrent_leases()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(group) = groups.get_mut(&key) {
+                    group.applied = Some(union);
+                }
+            }
+            Err(err) => eprintln!("[ani-qt] 更新共享 BT 文件选择失败：{err}"),
+        },
     }
 }
 
@@ -832,7 +951,7 @@ async fn add_and_retain(
     stop: &StopToken,
     meta_dir: &Path,
     meta_key: &str,
-) -> Result<Option<Arc<ManagedTorrent>>, String> {
+) -> Result<Option<TorrentLease>, String> {
     let added = if let Some(bytes) = cached {
         match session
             .add_torrent(
@@ -870,8 +989,14 @@ async fn add_and_retain(
     let handle = added
         .into_handle()
         .ok_or_else(|| "磁力没有返回可管理的种子".to_owned())?;
-    retain_torrent(&handle);
-    Ok(Some(handle))
+    let key = handle.info_hash().as_string();
+    let id = retain_torrent(&handle);
+    Ok(Some(TorrentLease {
+        id,
+        key,
+        session: Arc::clone(session),
+        handle,
+    }))
 }
 
 async fn add_with_lifecycle(
@@ -881,7 +1006,7 @@ async fn add_with_lifecycle(
     stop: &StopToken,
     meta_dir: &Path,
     meta_key: &str,
-) -> Result<Option<Arc<ManagedTorrent>>, String> {
+) -> Result<Option<TorrentLease>, String> {
     // 同一 infohash 的添加串行；不同任务仍可并行解析磁力或下载 .torrent。
     // 添加期间持读锁，最后一个引用释放后的删除必须等所有正在添加的任务完成。
     let _adds = TORRENT_ADDS.read().await;
@@ -943,17 +1068,14 @@ async fn run_inner(
     }
     let session = shared_session(&config).await?;
 
-    let handle =
+    let lease =
         match add_with_lifecycle(&session, source, cached, &stop, &config.meta_dir, &meta_key)
             .await?
         {
-            Some(handle) => handle,
+            Some(lease) => lease,
             None => return Ok(()),
         };
-    let _cleanup = TorrentCleanup {
-        session: Arc::clone(&session),
-        handle: Arc::clone(&handle),
-    };
+    let handle = Arc::clone(&lease.handle);
 
     tokio::select! {
         result = handle.wait_until_initialized() => {
@@ -1042,10 +1164,7 @@ async fn run_inner(
     let only_files: HashSet<usize> = std::iter::once(selection.video.index)
         .chain(selection.subtitles.iter().map(|entry| entry.index))
         .collect();
-    session
-        .update_only_files(&handle, &only_files)
-        .await
-        .map_err(|err| format!("设置按需下载文件失败：{err}"))?;
+    lease.set_files(only_files.clone()).await?;
     if download_only {
         download.start(&session, &handle).await?;
     }
@@ -1159,10 +1278,10 @@ async fn run_inner(
                         (dht.routing_table_size + dht.routing_table_size_v6) as u32
                     })
                     .unwrap_or(0);
-                let finished = (stats.finished || stats.progress_bytes >= selected_bytes)
-                    && subtitles_done;
+                let bytes = selected_progress(&stats.file_progress, &entries, &only_files);
+                let finished = bytes >= selected_bytes && subtitles_done;
                 notify(Event::Progress {
-                    bytes: stats.progress_bytes.min(selected_bytes),
+                    bytes,
                     total_bytes: selected_bytes,
                     bytes_per_second: speed,
                     uploaded_bytes: stats.uploaded_bytes,
@@ -1534,6 +1653,47 @@ mod tests {
         assert_eq!(
             torrent_key_hint("https://example.com/a.torrent", Some(b"not-bencode")),
             None
+        );
+    }
+
+    #[test]
+    fn shared_torrent_unions_file_selections_per_lease() {
+        let mut leases = HashMap::new();
+        leases.insert(1, HashSet::from([0usize, 1]));
+        leases.insert(2, HashSet::from([2usize, 3]));
+        assert_eq!(lease_union(&leases), HashSet::from([0, 1, 2, 3]));
+
+        leases.remove(&1);
+        assert_eq!(lease_union(&leases), HashSet::from([2, 3]));
+        assert!(lease_union(&HashMap::new()).is_empty());
+    }
+
+    #[test]
+    fn selected_progress_uses_only_the_lease_files() {
+        let entries = vec![
+            Entry {
+                index: 0,
+                path: PathBuf::from("a.mkv"),
+                len: 100,
+            },
+            Entry {
+                index: 1,
+                path: PathBuf::from("b.mkv"),
+                len: 50,
+            },
+            Entry {
+                index: 2,
+                path: PathBuf::from("c.mkv"),
+                len: 70,
+            },
+        ];
+        let files = HashSet::from([0usize, 2]);
+        assert_eq!(selected_progress(&[100, 50, 30], &entries, &files), 130);
+        assert_eq!(selected_progress(&[120, 50, 90], &entries, &files), 170);
+        assert_eq!(selected_progress(&[], &entries, &files), 0);
+        assert_eq!(
+            selected_progress(&[100, 50, 70], &entries, &HashSet::new()),
+            0
         );
     }
 
