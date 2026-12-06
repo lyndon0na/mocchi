@@ -14,6 +14,12 @@ pub const DEFAULT_VOLUME: i32 = 80;
 pub const DEFAULT_SPEED: f64 = 1.0;
 pub const MAX_BANDWIDTH_LIMIT_KBPS: i32 = 1_048_576;
 
+/// 把界面里的 KB/s 档位换算成 BT / PikPak 使用的字节每秒；0 表示不限速。
+pub fn kbps_to_bps(kbps: i32) -> Option<u32> {
+    let kbps = kbps.clamp(0, MAX_BANDWIDTH_LIMIT_KBPS);
+    (kbps > 0).then(|| (kbps as u32).saturating_mul(1024))
+}
+
 fn default_true() -> bool {
     true
 }

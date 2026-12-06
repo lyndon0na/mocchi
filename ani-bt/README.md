@@ -21,7 +21,7 @@ ani-qt 的按需 BT 资源：磁力或 `.torrent` URL → 选视频 → 只下�
 - `Config::download_limit_bps` / `upload_limit_bps` 设置初始 BT 下载 / 上传
   限速；运行中可用 `Session::set_download_limit_bps` /
   `Session::set_upload_limit_bps` 动态调整，`None` 表示不限速。这里是单个
-  BT 会话的限额；ani-qt 会把全局额度按活跃会话和 PikPak 串流分配后传入。
+  BT 会话的限额；ani-qt 会把全局额度按活跃传输动态分配后传入。
 - 播放模式先建立 Range 串流并保持种子暂停；首个有效 GET 定位后才启动下载，
   优先当前播放位置及前方窗口，其余分块随后缓存。HEAD 与无效 Range 不会启动下载。
 - 解析成功后的 `.torrent` 元数据按 BTIH 缓存（URL 资源按地址），续播直接加载；

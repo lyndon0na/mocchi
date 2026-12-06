@@ -21,10 +21,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::history::HistoryItem;
 use crate::media::{fnv1a, MediaRef};
+use crate::player_prefs::{kbps_to_bps, PlayerPrefsStore};
 use crate::store;
 
 const STORE_VERSION: u32 = 1;
 const SAVE_INTERVAL: Duration = Duration::from_secs(1);
+const UPLOAD_ACTIVITY_HOLD: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -92,6 +94,9 @@ struct TaskRecord {
     uploaded_bytes: u64,
     #[serde(default)]
     upload_bytes_per_second: u64,
+    /// 最近一次实际上传出现的时间；用于在限速分配时识别真正有流量的会话。
+    #[serde(skip)]
+    upload_active_until: Option<Instant>,
     #[serde(default)]
     peers: u32,
     #[serde(default)]
@@ -143,7 +148,9 @@ pub struct DownloadDraft {
 pub struct ForegroundTransfers {
     pub bt_download: bool,
     pub bt_upload: bool,
+    pub bt_upload_active: bool,
     pub pikpak_download: bool,
+    pub bt_upload_bytes_per_second: u64,
 }
 
 /// 全局限速分给播放器各传输链路的份额。
@@ -158,6 +165,37 @@ fn split_bandwidth(total: Option<u32>, legs: usize) -> Option<u32> {
         let legs = u64::try_from(legs.max(1)).unwrap_or(u64::MAX);
         u32::try_from((u64::from(total) / legs).max(1)).unwrap_or(u32::MAX)
     })
+}
+
+fn split_upload_bandwidth(total: Option<u32>, slots: &[Option<bool>]) -> Vec<Option<u32>> {
+    let Some(total) = total else {
+        return vec![None; slots.len()];
+    };
+    let legs = slots.iter().filter(|slot| slot.is_some()).count();
+    if legs == 0 {
+        return vec![None; slots.len()];
+    }
+    // 空闲会话只留一点探测额度，让新 peer 到达后能先传起来；真正有上传
+    // 流量的会话均分其余额度。按活跃集合分配而不是按瞬时速度比例分配，
+    // 可以避免每次测速波动都改写 rqbit 限额并重置令牌桶。
+    let probe = (u64::from(total) / (legs as u64 * 64)).max(1);
+    let idle = slots.iter().filter(|slot| **slot == Some(false)).count();
+    let active = legs - idle;
+    let idle_budget = probe.saturating_mul(idle as u64).min(u64::from(total));
+    let active_budget = u64::from(total).saturating_sub(idle_budget);
+    slots
+        .iter()
+        .map(|slot| {
+            slot.map(|active_slot| {
+                let share = if active_slot {
+                    active_budget.checked_div(active as u64).unwrap_or(0)
+                } else {
+                    idle_budget.checked_div(idle as u64).unwrap_or(0)
+                };
+                u32::try_from(share.max(1)).unwrap_or(u32::MAX)
+            })
+        })
+        .collect()
 }
 
 struct Task {
@@ -253,6 +291,7 @@ pub fn service() -> &'static Mutex<Downloads> {
 impl Downloads {
     fn load() -> Self {
         let path = default_path();
+        let prefs = PlayerPrefsStore::new().prefs().clone();
         let mut tasks = fs::read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<StoreFile>(&bytes).ok())
@@ -330,8 +369,8 @@ impl Downloads {
             tasks,
             history: Vec::new(),
             foreground: ForegroundTransfers::default(),
-            download_limit_bps: None,
-            upload_limit_bps: None,
+            download_limit_bps: kbps_to_bps(prefs.download_limit_kbps),
+            upload_limit_bps: kbps_to_bps(prefs.upload_limit_kbps),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: true,
@@ -340,12 +379,12 @@ impl Downloads {
             dirty: false,
             saved_at: Instant::now(),
         };
-        downloads.resume_seeding_sessions(&config);
+        downloads.resume_seeding_sessions();
         downloads
     }
 
     /// 为上次仍在做种的任务重新建立会话，校验本地分片后继续上传。
-    fn resume_seeding_sessions(&mut self, config: &BtConfig) {
+    fn resume_seeding_sessions(&mut self) {
         let mut changed = false;
         for index in 0..self.tasks.len() {
             let task = &self.tasks[index];
@@ -364,7 +403,8 @@ impl Downloads {
                 continue;
             }
             self.tasks[index].record.status = DownloadStatus::Verifying;
-            self.launch_seed_session(index, config, "正在校验本地缓存（重启后恢复做种）");
+            let session_config = self.bt_config(false, true);
+            self.launch_seed_session(index, &session_config, "正在校验本地缓存（重启后恢复做种）");
             changed = true;
         }
         if changed {
@@ -389,6 +429,7 @@ impl Downloads {
                 task.session = Some(session);
                 task.events = events;
                 task.upload_base = task.record.uploaded_bytes;
+                task.record.upload_active_until = None;
                 task.record.status = DownloadStatus::Verifying;
                 task.record.seed_on_restart = true;
                 task.record.paused_seed = false;
@@ -436,27 +477,35 @@ impl Downloads {
         self.rebalance_bandwidth()
     }
 
-    /// 全局下载 / 上传额度按当前活跃传输链路均分，避免多个任务各跑满一份。
+    /// 下载额度按活跃链路均分；上传额度由近期有实际上传的会话共享，
+    /// 空闲会话只保留探测额度，避免它们占住份额导致活跃会话跑不满。
     pub fn rebalance_bandwidth(&mut self) -> BandwidthShares {
         let foreground = self.foreground;
+        let now = Instant::now();
         let background_downloads = self
             .tasks
             .iter()
             .filter(|task| task.record.status.active())
             .count();
-        let background_uploads = self
-            .tasks
-            .iter()
-            .filter(|task| task.record.status.running())
-            .count();
         let download_legs = background_downloads
             + usize::from(foreground.bt_download)
             + usize::from(foreground.pikpak_download);
-        let upload_legs = background_uploads + usize::from(foreground.bt_upload);
         let download_share = split_bandwidth(self.download_limit_bps, download_legs);
-        let upload_share = split_bandwidth(self.upload_limit_bps, upload_legs);
+        let mut upload_slots = self
+            .tasks
+            .iter()
+            .map(|task| {
+                task.record.status.running().then_some(
+                    task.record
+                        .upload_active_until
+                        .is_some_and(|until| until > now),
+                )
+            })
+            .collect::<Vec<_>>();
+        upload_slots.push(foreground.bt_upload.then_some(foreground.bt_upload_active));
+        let upload_shares = split_upload_bandwidth(self.upload_limit_bps, &upload_slots);
 
-        for task in &self.tasks {
+        for (index, task) in self.tasks.iter().enumerate() {
             let Some(session) = task.session.as_ref() else {
                 continue;
             };
@@ -465,11 +514,7 @@ impl Downloads {
             } else {
                 None
             });
-            session.set_upload_limit_bps(if task.record.status.running() {
-                upload_share
-            } else {
-                None
-            });
+            session.set_upload_limit_bps(upload_shares[index]);
         }
 
         BandwidthShares {
@@ -478,17 +523,14 @@ impl Downloads {
             } else {
                 None
             },
-            player_upload: if foreground.bt_upload {
-                upload_share
-            } else {
-                None
-            },
+            player_upload: upload_shares.last().copied().flatten(),
         }
     }
 
     fn bt_config(&self, download: bool, upload: bool) -> BtConfig {
         let mut config = BtConfig::from_env();
         let foreground = self.foreground;
+        let now = Instant::now();
         let download_legs = self
             .tasks
             .iter()
@@ -497,23 +539,34 @@ impl Downloads {
             + usize::from(foreground.bt_download)
             + usize::from(foreground.pikpak_download)
             + usize::from(download);
-        let upload_legs = self
+        let mut upload_slots = self
             .tasks
             .iter()
-            .filter(|task| task.session.is_some() && task.record.status.running())
-            .count()
-            + usize::from(foreground.bt_upload)
-            + usize::from(upload);
+            .filter(|task| task.record.status.running())
+            .map(|task| {
+                Some(
+                    task.record
+                        .upload_active_until
+                        .is_some_and(|until| until > now),
+                )
+            })
+            .collect::<Vec<_>>();
+        if foreground.bt_upload {
+            upload_slots.push(Some(foreground.bt_upload_active));
+        }
+        if upload {
+            upload_slots.push(Some(false));
+        }
+        let upload_share = split_upload_bandwidth(self.upload_limit_bps, &upload_slots)
+            .last()
+            .copied()
+            .flatten();
         config.download_limit_bps = if download {
             split_bandwidth(self.download_limit_bps, download_legs)
         } else {
             None
         };
-        config.upload_limit_bps = if upload {
-            split_bandwidth(self.upload_limit_bps, upload_legs)
-        } else {
-            None
-        };
+        config.upload_limit_bps = if upload { upload_share } else { None };
         config
     }
 
@@ -534,6 +587,7 @@ impl Downloads {
             task.upload_base = task.record.uploaded_bytes;
             task.session = Some(session);
             task.events = events;
+            task.record.upload_active_until = None;
             task.record.media = draft.media;
             if !draft.file_name.is_empty() {
                 task.record.file_name = draft.file_name;
@@ -564,6 +618,7 @@ impl Downloads {
                     bytes_per_second: 0,
                     uploaded_bytes: 0,
                     upload_bytes_per_second: 0,
+                    upload_active_until: None,
                     peers: 0,
                     leechers: 0,
                     listen_port: 0,
@@ -706,6 +761,12 @@ impl Downloads {
                         let was_seeding = task.record.status.seeding();
                         let was_verifying = task.record.status.verifying();
                         let uploaded_total = task.upload_base.saturating_add(uploaded_bytes);
+                        if uploaded_total > task.record.uploaded_bytes
+                            || upload_bytes_per_second > 0
+                        {
+                            task.record.upload_active_until =
+                                Some(Instant::now() + UPLOAD_ACTIVITY_HOLD);
+                        }
                         let stats_changed = task.record.uploaded_bytes != uploaded_total
                             || task.record.upload_bytes_per_second != upload_bytes_per_second
                             || task.record.peers != peers
@@ -934,10 +995,17 @@ impl Downloads {
     }
 
     pub fn seed_uploaded_speed(&self) -> f64 {
-        self.tasks
+        let background = self
+            .tasks
             .iter()
             .map(|task| task.record.upload_bytes_per_second)
-            .sum::<u64>() as f64
+            .sum::<u64>();
+        let foreground = if self.foreground.bt_upload {
+            self.foreground.bt_upload_bytes_per_second
+        } else {
+            0
+        };
+        background.saturating_add(foreground) as f64
     }
 
     pub fn total_count(&self) -> i32 {
@@ -1304,6 +1372,7 @@ impl Downloads {
                 self.tasks[index].session = Some(session);
                 self.tasks[index].events = events;
                 self.tasks[index].upload_base = record.uploaded_bytes;
+                self.tasks[index].record.upload_active_until = None;
                 self.tasks[index].record.status = DownloadStatus::Preparing;
                 self.tasks[index].record.seed_on_restart = false;
                 self.tasks[index].record.paused_seed = false;
@@ -1372,6 +1441,7 @@ impl Downloads {
                     bytes_per_second: 0,
                     uploaded_bytes: 0,
                     upload_bytes_per_second: 0,
+                    upload_active_until: None,
                     peers: 0,
                     leechers: 0,
                     listen_port: 0,
@@ -1430,6 +1500,7 @@ impl Downloads {
                     bytes_per_second: 0,
                     uploaded_bytes: 0,
                     upload_bytes_per_second: 0,
+                    upload_active_until: None,
                     peers: 0,
                     leechers: 0,
                     listen_port: 0,
@@ -1731,6 +1802,7 @@ mod tests {
             bytes_per_second: 0,
             uploaded_bytes: 0,
             upload_bytes_per_second: 0,
+            upload_active_until: None,
             peers: 0,
             leechers: 0,
             listen_port: 0,
@@ -1782,12 +1854,15 @@ mod tests {
         let shares = downloads.plan_bandwidth(ForegroundTransfers {
             bt_download: true,
             bt_upload: true,
+            bt_upload_active: true,
             pikpak_download: true,
+            bt_upload_bytes_per_second: 0,
         });
 
-        // 下载：两个后台任务 + 播放器 BT + PikPak；上传：三个后台会话 + 播放器 BT。
+        // 下载：两个后台任务 + 播放器 BT + PikPak。
         assert_eq!(shares.player_download, Some(300));
-        assert_eq!(shares.player_upload, Some(225));
+        // 上传：三个空闲后台会话只拿探测额度，播放器作为当前唯一活跃链路拿其余额度。
+        assert_eq!(shares.player_upload, Some(891));
     }
 
     #[test]
@@ -1795,6 +1870,59 @@ mod tests {
         assert_eq!(split_bandwidth(None, 4), None);
         assert_eq!(split_bandwidth(Some(10), 4), Some(2));
         assert_eq!(split_bandwidth(Some(10), 0), Some(10));
+    }
+
+    #[test]
+    fn upload_bandwidth_prioritizes_active_sessions() {
+        let shares = split_upload_bandwidth(Some(2048), &[Some(true), Some(false)]);
+        assert_eq!(shares, [Some(2032), Some(16)]);
+        assert!(
+            shares.iter().flatten().copied().sum::<u32>() <= 2048,
+            "{shares:?}"
+        );
+
+        assert_eq!(
+            split_upload_bandwidth(Some(2048), &[Some(false), Some(false)]),
+            [Some(16), Some(16)]
+        );
+        assert_eq!(
+            split_upload_bandwidth(Some(2048), &[None, Some(true)]),
+            [None, Some(2048)]
+        );
+    }
+
+    #[test]
+    fn upload_summary_includes_the_player_session() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut task = task(
+            "magnet:?xt=urn:btih:upload-summary",
+            DownloadStatus::Seeding,
+        );
+        task.record.upload_bytes_per_second = 64;
+        let mut downloads = Downloads {
+            path: dir.path().join("downloads.json"),
+            tasks: vec![task],
+            history: Vec::new(),
+            foreground: ForegroundTransfers {
+                bt_upload: true,
+                bt_upload_active: true,
+                bt_upload_bytes_per_second: 128,
+                ..ForegroundTransfers::default()
+            },
+            download_limit_bps: None,
+            upload_limit_bps: None,
+            library_json: String::from("[]"),
+            cache_keys: HashSet::new(),
+            library_dirty: false,
+            seed_refreshed_at: Instant::now(),
+            seed_stats_dirty: false,
+            dirty: false,
+            saved_at: Instant::now(),
+        };
+
+        assert_eq!(downloads.seed_uploaded_speed(), 192.0);
+        downloads.foreground.bt_upload = false;
+        assert_eq!(downloads.seed_uploaded_speed(), 64.0);
     }
 
     fn history_item(source: &str, subject_id: i32, title: &str) -> HistoryItem {
@@ -2228,6 +2356,10 @@ mod tests {
         assert_eq!(downloads.tasks[0].record.upload_bytes_per_second, 64);
         assert_eq!(downloads.tasks[0].record.peers, 2);
         assert_eq!(downloads.tasks[0].record.leechers, 1);
+        assert!(downloads.tasks[0]
+            .record
+            .upload_active_until
+            .is_some_and(|until| until > Instant::now()));
     }
 
     #[test]

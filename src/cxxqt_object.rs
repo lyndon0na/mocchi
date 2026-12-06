@@ -23,7 +23,7 @@ use crate::player::embed;
 use crate::player::language::PreferredLanguage;
 use crate::player::subtitles::{SubtitleAssets, SubtitleSlot};
 use crate::player::{EndReason, PlaybackExtras, StartEvent};
-use crate::player_prefs::{PlayerPrefs, PlayerPrefsStore};
+use crate::player_prefs::{kbps_to_bps, PlayerPrefs, PlayerPrefsStore};
 use crate::session::download::Cancel;
 use crate::source_plan::{self, PlannedSource};
 
@@ -33,6 +33,8 @@ const PIKPAK_RESOLVE_TIMEOUT: Duration = Duration::from_secs(75);
 const AUTO_PIKPAK_TIMEOUT: Duration = Duration::from_secs(25);
 /// 自动选源等 PikPak 缓存探测的上限；超时就按普通排序直接开播。
 const AUTO_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+/// 播放器 BT 上传停止后仍保留活跃份额的时间，避免测速抖动反复改限额。
+const BT_UPLOAD_ACTIVE_HOLD: Duration = Duration::from_secs(5);
 /// BT 拿到 metadata / 首帧的上限；超时视为「慢失败」，不自动换源。
 const AUTO_BT_START_TIMEOUT: Duration = Duration::from_secs(20);
 /// 自动播放最多保留的候选数，手动换源也受这个上限约束。
@@ -462,6 +464,8 @@ pub struct PlayerRust {
     bt_tags: Vec<String>,
     bt_subtitle_slot: Option<SubtitleSlot>,
     bt_speed: u64,
+    bt_upload_speed: u64,
+    bt_upload_active_until: Instant,
     bt_note: String,
     resolving: bool,
     resolve_status: QString,
@@ -556,6 +560,8 @@ impl Default for PlayerRust {
             bt_tags: ani_bt::default_subtitle_tags(),
             bt_subtitle_slot: None,
             bt_speed: 0,
+            bt_upload_speed: 0,
+            bt_upload_active_until: Instant::now(),
             bt_note: String::new(),
             resolving: false,
             resolve_status: QString::default(),
@@ -741,11 +747,6 @@ fn speed_text(bytes_per_second: u64) -> String {
     }
 }
 
-fn kbps_to_bps(kbps: i32) -> Option<u32> {
-    let kbps = kbps.clamp(0, crate::player_prefs::MAX_BANDWIDTH_LIMIT_KBPS);
-    (kbps > 0).then(|| (kbps as u32).saturating_mul(1024))
-}
-
 fn plan_transfer_bandwidth(foreground: ForegroundTransfers) -> BandwidthShares {
     downloads::service()
         .lock()
@@ -816,6 +817,8 @@ impl PlayerRust {
         self.error = QString::default();
         self.bt_active = false;
         self.bt_progress = 0.0;
+        self.bt_upload_speed = 0;
+        self.bt_upload_active_until = Instant::now();
         self.bt_status = QString::default();
         self.bt_picker_json = QString::default();
         self.bt_picker_hint = 0.0;
@@ -855,7 +858,9 @@ impl PlayerRust {
         ForegroundTransfers {
             bt_download: self.bt_active && self.bt.is_some() && !self.local_cache_complete,
             bt_upload: self.bt_active && self.bt.is_some(),
+            bt_upload_active: self.bt_upload_active_until > Instant::now(),
             pikpak_download: self.pikpak_proxy.is_some(),
+            bt_upload_bytes_per_second: self.bt_upload_speed,
         }
     }
 
@@ -1198,6 +1203,10 @@ impl PlayerRust {
                         self.local_cache_complete = true;
                     }
                     self.bt_speed = bytes_per_second;
+                    self.bt_upload_speed = upload_bytes_per_second;
+                    if upload_bytes_per_second > 0 {
+                        self.bt_upload_active_until = Instant::now() + BT_UPLOAD_ACTIVE_HOLD;
+                    }
                     let status = if finished {
                         bt_seed_status_text(upload_bytes_per_second)
                     } else {
@@ -1924,6 +1933,8 @@ impl qobject::Player {
         rust.bt_picker_visible = false;
         rust.bt_subtitle_slot = None;
         rust.bt_speed = 0;
+        rust.bt_upload_speed = 0;
+        rust.bt_upload_active_until = Instant::now();
         rust.bt_note.clear();
         rust.local_cache_complete = false;
         rust.local_cache_ranges_json = QString::from("[]");
@@ -2729,7 +2740,9 @@ impl qobject::Player {
         let foreground = ForegroundTransfers {
             bt_download: !local_cache_complete,
             bt_upload: true,
+            bt_upload_active: false,
             pikpak_download: false,
+            bt_upload_bytes_per_second: 0,
         };
         let shares = plan_transfer_bandwidth(foreground);
         let mut config = BtConfig::from_env();
@@ -2771,6 +2784,8 @@ impl qobject::Player {
             );
             rust.bt_tags = tags;
             rust.bt_speed = 0;
+            rust.bt_upload_speed = 0;
+            rust.bt_upload_active_until = Instant::now();
             rust.bt_events = bt_events;
             if let Some(plan) = rust.auto_plan.as_mut() {
                 if plan.phase == AutoPhase::Starting {
@@ -3142,6 +3157,8 @@ impl qobject::Player {
                     rust.bt_active = false;
                     rust.bt_subtitle_slot = None;
                     rust.bt_speed = 0;
+                    rust.bt_upload_speed = 0;
+                    rust.bt_upload_active_until = Instant::now();
                     rust.bt_note.clear();
                     Some((session, events, draft))
                 } else {
@@ -3211,6 +3228,8 @@ impl qobject::Player {
         rust.bt_active = false;
         rust.bt_subtitle_slot = None;
         rust.bt_speed = 0;
+        rust.bt_upload_speed = 0;
+        rust.bt_upload_active_until = Instant::now();
         rust.bt_note.clear();
         Some((session, events, draft))
     }

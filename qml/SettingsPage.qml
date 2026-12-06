@@ -323,8 +323,9 @@ Item {
 
                         Label {
                             Layout.fillWidth: true
-                            text: "所有 BT 下载与 PikPak 串流共享下载额度，所有 BT 上传"
-                                  + "共享上传额度；多个任务同时运行时会均分。"
+                            text: "这里是全局限速，不是单任务限速：所有 BT 下载与 PikPak 串流"
+                                  + "共享下载额度，所有 BT 上传共享上传额度；近期有上传的任务"
+                                  + "优先使用，空闲任务只留探测额度。"
                             color: theme.textMuted
                             font.pixelSize: theme.fontMeta
                             wrapMode: Text.Wrap
