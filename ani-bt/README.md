@@ -26,6 +26,11 @@ ani-qt 的按需 BT 资源：磁力或 `.torrent` URL → 选视频 → 只下�
 - 全局限速通过 `set_shared_limits` 设置共享 BT 会话的下载 / 上传额度，运行中
   动态调整，`None` 表示不限速。ani-qt 只把全局额度分给 BT 与 PikPak，BT 内部
   所有 torrent 共享同一额度，不再为单条任务建立限速器。
+- `set_peer_blacklist` 配置共享会话的 Peer 指纹黑名单。规则按换行、逗号或分号
+  分隔，不区分大小写并做子串匹配；`peer:` 只匹配原始 / 十六进制 peer_id，
+  `client:` 只匹配 BEP-10 扩展握手的客户端名，无前缀时两者都匹配。过滤发生在
+  BitTorrent 握手和扩展握手阶段，命中后直接断开且不重试。库本身默认空列表；
+  `DEFAULT_PEER_BLACKLIST` 提供 ani-qt 设置页使用的常见吸血端预置。
 - 播放模式先建立 Range 串流并保持种子暂停；首个有效 GET 定位后才启动下载，
   优先当前播放位置及前方窗口，其余分块随后缓存。HEAD 与无效 Range 不会启动下载。
 - 解析成功后的 `.torrent` 元数据按 BTIH 缓存（URL 资源按地址），续播直接加载；
@@ -55,5 +60,6 @@ cargo clippy -p ani-bt --all-targets -- -D warnings
 ```
 
 单测覆盖选片、集数解析、字幕排序和 Range 解析；另有一个本地回环测试，用临时
-文件生成种子、本地做种并通过 `StreamServer` 拉取 Range，不访问外网。真实磁力
+文件生成种子、本地做种并通过 `StreamServer` 拉取 Range，不访问外网；Peer
+黑名单解析与匹配另有单测。真实磁力
 仍需要本人用可连接的种子手动验收；没有 peer / tracker 时只会停在「获取种子信息」。

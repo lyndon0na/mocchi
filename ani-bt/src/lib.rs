@@ -11,12 +11,14 @@
 //!   自动搜源和做种策略，生命周期仍由调用方持有。
 
 mod config;
+mod filter;
 pub mod range;
 mod select;
 mod server;
 mod session;
 
 pub use config::{default_subtitle_tags, Config};
+pub use filter::{set_peer_blacklist, DEFAULT_PEER_BLACKLIST};
 pub use session::{
     cache_key, cached_file, cached_ranges, cached_resources, local_cache, set_shared_limits,
     CacheIndex, CacheState, CachedResource, Event, Session, StopToken,

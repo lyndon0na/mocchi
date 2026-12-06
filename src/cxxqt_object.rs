@@ -81,6 +81,7 @@ pub mod qobject {
         #[qproperty(bool, pikpak_enabled, cxx_name = "pikpakEnabled", READ, NOTIFY = changed)]
         #[qproperty(i32, download_limit_kbps, cxx_name = "downloadLimitKbps", READ, NOTIFY = changed)]
         #[qproperty(i32, upload_limit_kbps, cxx_name = "uploadLimitKbps", READ, NOTIFY = changed)]
+        #[qproperty(QString, bt_peer_blacklist, cxx_name = "btPeerBlacklist", READ, NOTIFY = changed)]
         #[qproperty(bool, ended, READ, NOTIFY = changed)]
         #[qproperty(bool, bt_active, cxx_name = "btActive", READ, NOTIFY = changed)]
         #[qproperty(f64, bt_progress, cxx_name = "btProgress", READ, NOTIFY = changed)]
@@ -367,6 +368,10 @@ pub mod qobject {
         fn set_upload_limit_kbps(self: Pin<&mut Self>, kbps: i32);
 
         #[qinvokable]
+        #[cxx_name = "setBtPeerBlacklist"]
+        fn set_bt_peer_blacklist(self: Pin<&mut Self>, value: QString);
+
+        #[qinvokable]
         #[cxx_name = "stop"]
         fn stop(self: Pin<&mut Self>);
 
@@ -452,6 +457,7 @@ pub struct PlayerRust {
     pikpak_enabled: bool,
     download_limit_kbps: i32,
     upload_limit_kbps: i32,
+    bt_peer_blacklist: QString,
     ended: bool,
     bt_active: bool,
     bt_progress: f64,
@@ -511,6 +517,7 @@ impl Default for PlayerRust {
             manager.set_download_limit_bps(kbps_to_bps(saved.download_limit_kbps));
             manager.set_upload_limit_bps(kbps_to_bps(saved.upload_limit_kbps));
         }
+        ani_bt::set_peer_blacklist(&saved.bt_peer_blacklist);
         let continue_json = history_json(&history);
         let home_hidden = crate::home_hidden::HomeHiddenStore::new();
         Self {
@@ -545,6 +552,7 @@ impl Default for PlayerRust {
             pikpak_enabled: saved.pikpak_enabled,
             download_limit_kbps: saved.download_limit_kbps,
             upload_limit_kbps: saved.upload_limit_kbps,
+            bt_peer_blacklist: QString::from(saved.bt_peer_blacklist.as_str()),
             ended: false,
             bt_active: false,
             bt_progress: 0.0,
@@ -855,6 +863,7 @@ impl PlayerRust {
             pikpak_enabled: self.pikpak_enabled,
             download_limit_kbps: self.download_limit_kbps,
             upload_limit_kbps: self.upload_limit_kbps,
+            bt_peer_blacklist: self.bt_peer_blacklist.to_string(),
             sub_font_size: self.sub_font_size,
             sub_pos: self.sub_position,
             sub_color: self.sub_color.to_string(),
@@ -3101,6 +3110,19 @@ impl qobject::Player {
             manager.set_upload_limit_bps(limit);
         }
         self.as_mut().sync_bandwidth();
+        self.as_mut().notify();
+    }
+
+    pub fn set_bt_peer_blacklist(mut self: Pin<&mut Self>, value: QString) {
+        let value = crate::settings::sanitize_bt_peer_blacklist(&value.to_string());
+        {
+            let mut rust = self.as_mut().rust_mut();
+            if rust.bt_peer_blacklist.to_string() != value {
+                rust.bt_peer_blacklist = QString::from(value.as_str());
+                rust.save_prefs();
+            }
+        }
+        ani_bt::set_peer_blacklist(&value);
         self.as_mut().notify();
     }
 

@@ -311,6 +311,7 @@ impl Downloads {
 
     fn load_from(path: PathBuf, config: &BtConfig) -> Self {
         let prefs = PlayerPrefsStore::new().prefs().clone();
+        ani_bt::set_peer_blacklist(&prefs.bt_peer_blacklist);
         let mut tasks = fs::read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<StoreFile>(&bytes).ok())

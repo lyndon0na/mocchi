@@ -117,6 +117,7 @@ async fn shared_session(config: &Config) -> Result<Arc<RqbitSession>, String> {
                         download_bps: NonZeroU32::new(initial.download_bps),
                         upload_bps: NonZeroU32::new(initial.upload_bps),
                     },
+                    peer_filter: Some(crate::filter::peer_filter()),
                     runtime_worker_threads: Some(BACKGROUND_RUNTIME_WORKERS),
                     ..SessionOptions::default()
                 },

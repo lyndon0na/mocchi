@@ -331,6 +331,59 @@ Item {
                             wrapMode: Text.Wrap
                         }
 
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.topMargin: theme.gapSm
+                            text: "Peer 指纹黑名单"
+                            color: theme.textMuted
+                            font.pixelSize: theme.fontBody
+                        }
+
+                        ScrollView {
+                            id: btPeerBlacklistScroll
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 92
+                            clip: true
+                            ScrollBar.vertical: KScrollBar {
+                                parent: btPeerBlacklistScroll
+                                x: btPeerBlacklistScroll.mirrored
+                                    ? 0 : btPeerBlacklistScroll.availableWidth - width
+                                y: btPeerBlacklistScroll.topPadding
+                                height: btPeerBlacklistScroll.availableHeight
+                                theme: page.theme
+                            }
+                            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+                            TextArea {
+                                id: btPeerBlacklistField
+
+                                width: btPeerBlacklistScroll.availableWidth
+                                placeholderText: "每行一个指纹，例如 -XL0018- 或 client:Xunlei\n# 可写注释；不区分大小写"
+                                wrapMode: TextArea.Wrap
+                                selectByMouse: true
+                                text: page.backend ? page.backend.btPeerBlacklist : ""
+                                onTextChanged: btPeerBlacklistSave.restart()
+                            }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: "匹配 BitTorrent 握手的 peer_id、40 位十六进制 peer_id，"
+                                  + "以及扩展握手里的客户端名。默认已预置常见吸血端；"
+                                  + "清空后不启用，保存后对新连接生效。"
+                            color: theme.textMuted
+                            font.pixelSize: theme.fontMeta
+                            wrapMode: Text.Wrap
+                        }
+
+                        Timer {
+                            id: btPeerBlacklistSave
+                            interval: 500
+                            repeat: false
+                            onTriggered: if (page.backend)
+                                page.backend.setBtPeerBlacklist(btPeerBlacklistField.text)
+                        }
+
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: theme.gapMd

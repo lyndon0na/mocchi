@@ -24,6 +24,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_bt_peer_blacklist() -> String {
+    ani_bt::DEFAULT_PEER_BLACKLIST.to_owned()
+}
+
 fn default_sub_font_size() -> i32 {
     i32::from(settings::DEFAULT_SUB_FONT_SIZE)
 }
@@ -68,6 +72,9 @@ pub struct PlayerPrefs {
     /// BT 上传限速；0 表示不限速。
     #[serde(default)]
     pub upload_limit_kbps: i32,
+    /// BT Peer 指纹黑名单；每行 / 逗号分隔，空字符串表示不启用。
+    #[serde(default = "default_bt_peer_blacklist")]
+    pub bt_peer_blacklist: String,
     #[serde(default = "default_sub_font_size")]
     pub sub_font_size: i32,
     #[serde(default = "default_sub_pos")]
@@ -99,6 +106,7 @@ impl Default for PlayerPrefs {
             pikpak_enabled: true,
             download_limit_kbps: 0,
             upload_limit_kbps: 0,
+            bt_peer_blacklist: default_bt_peer_blacklist(),
             sub_font_size: default_sub_font_size(),
             sub_pos: default_sub_pos(),
             sub_color: default_sub_color(),
@@ -120,6 +128,7 @@ impl PlayerPrefs {
         };
         self.download_limit_kbps = self.download_limit_kbps.clamp(0, MAX_BANDWIDTH_LIMIT_KBPS);
         self.upload_limit_kbps = self.upload_limit_kbps.clamp(0, MAX_BANDWIDTH_LIMIT_KBPS);
+        self.bt_peer_blacklist = settings::sanitize_bt_peer_blacklist(&self.bt_peer_blacklist);
         self.sub_font_size = self.sub_font_size.clamp(
             i32::from(settings::SUB_FONT_SIZE_MIN),
             i32::from(settings::SUB_FONT_SIZE_MAX),
@@ -218,6 +227,10 @@ mod tests {
                 pikpak_enabled: false,
                 download_limit_kbps: MAX_BANDWIDTH_LIMIT_KBPS + 1,
                 upload_limit_kbps: MAX_BANDWIDTH_LIMIT_KBPS + 1,
+                bt_peer_blacklist: format!(
+                    "  -XL0018-{}  ",
+                    "x".repeat(settings::MAX_BT_PEER_BLACKLIST_CHARS)
+                ),
                 sub_font_size: 1,
                 sub_pos: 999,
                 sub_color: "not-a-color".to_owned(),
@@ -241,6 +254,11 @@ mod tests {
             MAX_BANDWIDTH_LIMIT_KBPS
         );
         assert_eq!(reloaded.prefs().upload_limit_kbps, MAX_BANDWIDTH_LIMIT_KBPS);
+        assert_eq!(
+            reloaded.prefs().bt_peer_blacklist.chars().count(),
+            settings::MAX_BT_PEER_BLACKLIST_CHARS
+        );
+        assert!(reloaded.prefs().bt_peer_blacklist.starts_with("-XL0018-"));
         assert_eq!(
             reloaded.prefs().sub_font_size,
             i32::from(settings::SUB_FONT_SIZE_MIN)
@@ -312,6 +330,23 @@ mod tests {
         assert!(prefs.pikpak_enabled);
         assert_eq!(prefs.download_limit_kbps, 0);
         assert_eq!(prefs.upload_limit_kbps, 0);
+        assert_eq!(prefs.bt_peer_blacklist, ani_bt::DEFAULT_PEER_BLACKLIST);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explicitly_empty_blacklist_is_not_replaced_by_defaults() {
+        let dir = std::env::temp_dir().join(format!("ani-prefs-empty-bt-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("player.json");
+        fs::write(
+            &path,
+            br#"{"version":1,"prefs":{"volume":50,"muted":false,"speed":1.0,"bt_peer_blacklist":""}}"#,
+        )
+        .expect("write");
+        let prefs = PlayerPrefsStore::at(path).prefs().clone();
+        assert!(prefs.bt_peer_blacklist.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 }
