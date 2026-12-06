@@ -48,6 +48,7 @@ const QML_FILES: &[&str] = &[
     "qml/DownloadsPage.qml",
     "qml/DownloadRow.qml",
     "qml/CacheGroup.qml",
+    "qml/CacheGroupNav.qml",
 ];
 
 const CPP_FILES: &[&str] = &[
