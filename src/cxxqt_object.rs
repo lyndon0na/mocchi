@@ -11,6 +11,7 @@ use ani_bt::{
     cached_ranges, local_cache, Config as BtConfig, Event as BtEvent, Session as BtSession,
 };
 
+use crate::cache_scan::{CacheRangeScanner, CacheScanJob};
 use crate::downloads::{self, BandwidthShares, DownloadDraft, ForegroundTransfers};
 use crate::history::{is_finished, HistoryItem, HistoryStore};
 use crate::media::{
@@ -432,7 +433,8 @@ pub struct PlayerRust {
     local_cache_complete: bool,
     /// BT 边下边播时，磁盘上真实已有数据的区间（按文件字节归一化）。
     local_cache_ranges_json: QString,
-    local_cache_ranges_at: Instant,
+    /// 磁盘区间后台扫描；GUI tick 只做非阻塞调度与取结果。
+    cache_scan: CacheRangeScanner,
     has_video: bool,
     error: QString,
     volume: i32,
@@ -526,9 +528,7 @@ impl Default for PlayerRust {
             cache_ranges_json: QString::from("[]"),
             local_cache_complete: false,
             local_cache_ranges_json: QString::from("[]"),
-            local_cache_ranges_at: Instant::now()
-                .checked_sub(Duration::from_secs(2))
-                .unwrap_or_else(Instant::now),
+            cache_scan: CacheRangeScanner::new(Duration::from_secs(1)),
             has_video: false,
             error: QString::default(),
             volume: saved.volume,
@@ -734,6 +734,25 @@ fn push_bt_event(events: &Arc<Mutex<Vec<BtEvent>>>, event: BtEvent) {
     }
 }
 
+/// 后台执行一次磁盘区间扫描；结果通过 `CacheScanJob::slot` 回投 GUI。
+fn spawn_cache_range_scan(
+    job: CacheScanJob,
+    source: String,
+    episode: Option<u32>,
+) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("ani-qt-cache-ranges".to_owned())
+        .spawn(move || {
+            let ranges = cached_ranges(&BtConfig::from_env(), &source, episode);
+            let mut slot = job
+                .slot
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *slot = Some(ranges);
+        })
+        .map(|_| ())
+}
+
 fn speed_text(bytes_per_second: u64) -> String {
     const KIB: f64 = 1024.0;
     const MIB: f64 = 1024.0 * 1024.0;
@@ -795,6 +814,8 @@ impl PlayerRust {
     /// 初始化一次新会话的可见状态，并推进 mpv 事件代次。
     fn begin_session(&mut self, context: PlaybackContext, start: SessionStart) -> u64 {
         let meta = context.meta.clone();
+        self.cache_scan.reset(Instant::now());
+        self.local_cache_ranges_json = QString::from("[]");
         self.embed_generation = self.embed_generation.wrapping_add(1);
         self.current = Some(context);
         self.title = QString::from(meta.title.as_str());
@@ -1743,28 +1764,30 @@ impl PlayerRust {
         let mut changed = false;
         // 缓存条优先反映本地磁盘：完整缓存 / 本地文件画满，BT 边下边播画
         // 已经落盘的数据区间；PikPak 与尚未落盘的部分退回 mpv 时间缓冲。
-        if self.has_video
-            && self.bt_active
-            && !self.local_cache_complete
-            && self.local_cache_ranges_at.elapsed() >= Duration::from_secs(1)
-        {
-            self.local_cache_ranges_at = Instant::now();
-            let ranges = self
+        let disk_scan_active = self.has_video && self.bt_active && !self.local_cache_complete;
+        if disk_scan_active {
+            let now = Instant::now();
+            if let Some(ranges) = self.cache_scan.take_result(now) {
+                self.local_cache_ranges_json = QString::from(
+                    serde_json::to_string(&ranges)
+                        .unwrap_or_else(|_| "[]".to_owned())
+                        .as_str(),
+                );
+            }
+            let request = self
                 .current
                 .as_ref()
-                .map(|context| {
-                    cached_ranges(
-                        &BtConfig::from_env(),
-                        &context.meta.source,
-                        playback_episode(&context.meta),
-                    )
-                })
-                .unwrap_or_default();
-            self.local_cache_ranges_json = QString::from(
-                serde_json::to_string(&ranges)
-                    .unwrap_or_else(|_| "[]".to_owned())
-                    .as_str(),
-            );
+                .map(|context| (context.meta.source.clone(), playback_episode(&context.meta)));
+            if let Some((source, episode)) = request {
+                if let Some(job) = self.cache_scan.start_due(now) {
+                    if let Err(error) = spawn_cache_range_scan(job, source, episode) {
+                        eprintln!("[ani-qt] 无法启动缓存区间扫描线程：{error}");
+                        self.cache_scan.reset(now);
+                    }
+                }
+            }
+        } else if self.cache_scan.cancel(Instant::now()) {
+            self.local_cache_ranges_json = QString::from("[]");
         }
         let mpv_ranges = if self.has_video {
             embed::cache_ranges_json()
@@ -1938,9 +1961,7 @@ impl qobject::Player {
         rust.bt_note.clear();
         rust.local_cache_complete = false;
         rust.local_cache_ranges_json = QString::from("[]");
-        rust.local_cache_ranges_at = Instant::now()
-            .checked_sub(Duration::from_secs(2))
-            .unwrap_or_else(Instant::now);
+        rust.cache_scan.reset(Instant::now());
         let events = std::mem::replace(&mut rust.bt_events, Arc::new(Mutex::new(Vec::new())));
         let locked = events.lock();
         if let Ok(mut queue) = locked {

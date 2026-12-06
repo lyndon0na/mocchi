@@ -1,5 +1,6 @@
 mod bangumi;
 mod bangumi_bridge;
+mod cache_scan;
 mod cxxqt_object;
 mod downloads;
 mod history;
