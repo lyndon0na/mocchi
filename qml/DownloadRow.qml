@@ -193,6 +193,8 @@ Rectangle {
             if (item.total_bytes > 0)
                 parts.push(formatBytes(item.bytes) + " / " + formatBytes(item.total_bytes))
             return parts.join(" · ")
+        case "verifying":
+            return item.note.length > 0 ? item.note : "校验中…"
         case "seeding":
             return "做种中 · " + peerText(item.peers, item.leechers)
                     + " · ↑ " + formatSpeed(item.upload_bytes_per_second)
@@ -213,7 +215,7 @@ Rectangle {
 
     function isActive() {
         return item && (item.status === "preparing" || item.status === "downloading"
-                        || item.status === "seeding")
+                        || item.status === "verifying" || item.status === "seeding")
     }
 
     width: parent ? parent.width : 0
@@ -350,10 +352,14 @@ Rectangle {
             }
 
             KFlatButton {
-                Layout.preferredWidth: row.item && row.item.status === "seeding" ? 72 : 54
+                Layout.preferredWidth: row.item
+                                      && (row.item.status === "seeding"
+                                          || row.item.status === "verifying") ? 72 : 54
                 theme: row.theme
                 visible: row.isActive()
-                text: row.item && row.item.status === "seeding" ? "停止做种" : "取消"
+                text: row.item
+                      && (row.item.status === "seeding"
+                          || row.item.status === "verifying") ? "停止做种" : "取消"
                 onClicked: row.downloads.cancel(row.item.id)
             }
 

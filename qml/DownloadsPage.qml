@@ -24,7 +24,7 @@ Item {
     })
     readonly property var finishedItems: page.items.filter(function (item) {
         return item.status !== "preparing" && item.status !== "downloading"
-                && item.status !== "seeding"
+                && item.status !== "verifying" && item.status !== "seeding"
     })
 
     function parseItems(text) {
@@ -197,6 +197,13 @@ Item {
                                 page.downloads.downloadCached(source, episode, title, subjectId,
                                                               subjectTitle, episodeLabel, cover,
                                                               fileName)
+                            }
+                            onSeedRequested: function (source, episode, title, subjectId,
+                                                        subjectTitle, episodeLabel, cover,
+                                                        fileName) {
+                                page.downloads.seedCached(source, episode, title, subjectId,
+                                                          subjectTitle, episodeLabel, cover,
+                                                          fileName)
                             }
                         }
                     }

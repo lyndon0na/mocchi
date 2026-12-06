@@ -15,6 +15,9 @@ Rectangle {
     signal downloadRequested(string source, real episode, string title, int subjectId,
                              string subjectTitle, string episodeLabel, string cover,
                              string fileName)
+    signal seedRequested(string source, real episode, string title, int subjectId,
+                         string subjectTitle, string episodeLabel, string cover,
+                         string fileName)
 
     function formatBytes(value) {
         if (!isFinite(value) || value <= 0)
@@ -167,13 +170,15 @@ Rectangle {
 
                         Label {
                             Layout.fillWidth: true
-                            text: modelData.seeding
+                            text: modelData.verifying
+                                  ? "校验中 · 正在核对本地缓存…"
+                                  : (modelData.seeding
                                   ? "做种中 · " + group.peerText(modelData.peers, modelData.leechers)
                                     + " · ↑ " + group.formatSpeed(modelData.upload_bytes_per_second)
                                     + " · 已上传 " + group.formatBytes(modelData.uploaded_bytes)
                                   : (modelData.complete
                                      ? "已完整缓存"
-                                     : "部分缓存 " + Math.round(modelData.progress * 100) + "%")
+                                     : "部分缓存 " + Math.round(modelData.progress * 100) + "%"))
                             color: group.theme.textMuted
                             font.pixelSize: group.theme.fontCaption
                             elide: Text.ElideRight
@@ -231,7 +236,23 @@ Rectangle {
                     KFlatButton {
                         Layout.preferredWidth: 72
                         theme: group.theme
-                        visible: modelData.seeding === true
+                        visible: modelData.complete === true && !modelData.seeding
+                                 && !modelData.verifying && modelData.source.length > 0
+                        text: "继续做种"
+                        onClicked: group.seedRequested(modelData.source,
+                                                       modelData.episode,
+                                                       modelData.title,
+                                                       modelData.subject_id,
+                                                       modelData.subject_title,
+                                                       modelData.episode_label,
+                                                       modelData.cover,
+                                                       modelData.file_name)
+                    }
+
+                    KFlatButton {
+                        Layout.preferredWidth: 72
+                        theme: group.theme
+                        visible: modelData.seeding === true || modelData.verifying === true
                         text: "停止做种"
                         onClicked: group.downloads.cancel(modelData.task_id)
                     }
