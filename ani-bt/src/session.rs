@@ -3,7 +3,7 @@ use std::fs;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
 use librqbit::{
@@ -22,6 +22,29 @@ const SUBTITLE_DOWNLOAD_LIMIT: u64 = 16 * 1024 * 1024;
 const META_FILE_LIMIT: u64 = 16 * 1024 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 const META_CACHE_LIMIT: usize = 256;
+const BACKGROUND_RUNTIME_WORKERS: usize = 2;
+
+static BACKGROUND_RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+
+/// 后台下载共用一个 tokio runtime，避免每个任务都创建 2 个 I/O 线程。
+///
+/// librqbit 的 `Session` 仍按任务独立创建，这样暂停、继续和动态限速不会互相
+/// 影响；播放器前台会话也不经过这里，保持自己的生命周期。
+fn background_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+    if let Some(runtime) = BACKGROUND_RUNTIME.get() {
+        return Ok(runtime);
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(BACKGROUND_RUNTIME_WORKERS)
+        .enable_all()
+        .thread_name("ani-qt-bt-bg")
+        .build()
+        .map_err(|err| format!("无法启动后台 BT 运行时：{err}"))?;
+    let _ = BACKGROUND_RUNTIME.set(runtime);
+    BACKGROUND_RUNTIME
+        .get()
+        .ok_or_else(|| "后台 BT 运行时初始化失败".to_owned())
+}
 
 /// 跨线程停止标记；不依赖 tokio，界面线程可以直接置位。
 #[derive(Debug, Default)]
@@ -587,23 +610,38 @@ impl Session {
         let upload_limit_bps = Arc::new(AtomicU32::new(config.upload_limit_bps.unwrap_or(0)));
         let thread_upload_limit_bps = Arc::clone(&upload_limit_bps);
         let notify = Arc::new(notify);
-        std::thread::Builder::new()
-            .name("ani-qt-bt".to_owned())
-            .spawn(move || {
-                run(
-                    source,
-                    config,
-                    episode,
-                    thread_stop,
-                    thread_choice,
-                    notify,
-                    download_only,
-                    thread_download,
-                    thread_download_limit_bps,
-                    thread_upload_limit_bps,
-                )
-            })
-            .map_err(|err| format!("无法启动 BT 后台线程：{err}"))?;
+        if download_only {
+            background_runtime()?.spawn(run_task(
+                source,
+                config,
+                episode,
+                thread_stop,
+                thread_choice,
+                notify,
+                true,
+                thread_download,
+                thread_download_limit_bps,
+                thread_upload_limit_bps,
+            ));
+        } else {
+            std::thread::Builder::new()
+                .name("ani-qt-bt".to_owned())
+                .spawn(move || {
+                    run(
+                        source,
+                        config,
+                        episode,
+                        thread_stop,
+                        thread_choice,
+                        notify,
+                        false,
+                        thread_download,
+                        thread_download_limit_bps,
+                        thread_upload_limit_bps,
+                    )
+                })
+                .map_err(|err| format!("无法启动 BT 后台线程：{err}"))?;
+        }
         Ok(Self {
             stop,
             choice,
@@ -672,6 +710,47 @@ fn run(
     download_limit_bps: Arc<AtomicU32>,
     upload_limit_bps: Arc<AtomicU32>,
 ) {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .thread_name("ani-qt-bt-io")
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            notify(Event::Failed(format!("无法启动 BT 运行时：{err}")));
+            notify(Event::Stopped);
+            return;
+        }
+    };
+    runtime.block_on(run_task(
+        source,
+        config,
+        episode,
+        stop,
+        choice,
+        notify,
+        download_only,
+        download,
+        download_limit_bps,
+        upload_limit_bps,
+    ));
+    runtime.shutdown_timeout(Duration::from_secs(2));
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_task(
+    source: String,
+    config: Config,
+    episode: Option<u32>,
+    stop: Arc<StopToken>,
+    choice: Arc<Choice>,
+    notify: Arc<dyn Fn(Event) + Send + Sync>,
+    download_only: bool,
+    download: Arc<DownloadState>,
+    download_limit_bps: Arc<AtomicU32>,
+    upload_limit_bps: Arc<AtomicU32>,
+) {
     let result = run_inner(
         &source,
         config,
@@ -683,7 +762,8 @@ fn run(
         download,
         download_limit_bps,
         upload_limit_bps,
-    );
+    )
+    .await;
     if let Err(reason) = result {
         if !stop.is_stopped() {
             notify(Event::Failed(reason));
@@ -693,7 +773,7 @@ fn run(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_inner(
+async fn run_inner(
     source: &str,
     config: Config,
     episode: Option<u32>,
@@ -705,351 +785,338 @@ fn run_inner(
     download_limit_bps: Arc<AtomicU32>,
     upload_limit_bps: Arc<AtomicU32>,
 ) -> Result<(), String> {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .thread_name("ani-qt-bt-io")
-        .build()
-        .map_err(|err| format!("无法启动 BT 运行时：{err}"))?;
-
-    let result = runtime.block_on(async {
-        let initial_download_limit = download_limit_bps.load(Ordering::Relaxed);
-        let initial_upload_limit = upload_limit_bps.load(Ordering::Relaxed);
-        let meta_key = meta_key(source);
-        let cached = read_cached_torrent(&config.meta_dir, &meta_key);
-        let cached_hit = cached.is_some();
-        if !cached_hit {
-            notify(Event::Resolving);
-        }
-        let session = RqbitSession::new_with_opts(
-            config.download_dir.clone(),
-            SessionOptions {
-                dht: Some(DhtSessionConfig {
-                    persistence: None,
-                    ..DhtSessionConfig::default()
-                }),
-                listen: Some(ListenerOptions::default()),
-                ratelimits: LimitsConfig {
-                    download_bps: NonZeroU32::new(initial_download_limit),
-                    upload_bps: NonZeroU32::new(initial_upload_limit),
-                    ..LimitsConfig::default()
-                },
-                ..SessionOptions::default()
+    let initial_download_limit = download_limit_bps.load(Ordering::Relaxed);
+    let initial_upload_limit = upload_limit_bps.load(Ordering::Relaxed);
+    let meta_key = meta_key(source);
+    let cached = read_cached_torrent(&config.meta_dir, &meta_key);
+    let cached_hit = cached.is_some();
+    if !cached_hit {
+        notify(Event::Resolving);
+    }
+    let session = RqbitSession::new_with_opts(
+        config.download_dir.clone(),
+        SessionOptions {
+            dht: Some(DhtSessionConfig {
+                persistence: None,
+                ..DhtSessionConfig::default()
+            }),
+            listen: Some(ListenerOptions::default()),
+            ratelimits: LimitsConfig {
+                download_bps: NonZeroU32::new(initial_download_limit),
+                upload_bps: NonZeroU32::new(initial_upload_limit),
             },
-        )
-        .await
-        .map_err(|err| format!("BT 会话启动失败：{err}"))?;
+            ..SessionOptions::default()
+        },
+    )
+    .await
+    .map_err(|err| format!("BT 会话启动失败：{err}"))?;
 
-        let added = if let Some(bytes) = cached {
-            match session
-                .add_torrent(
-                    AddTorrent::TorrentFileBytes(bytes.into()),
-                    Some(add_options()),
-                )
-                .await
-            {
-                Ok(added) => added,
-                Err(err) => {
-                    eprintln!("[ani-qt] 种子元数据缓存不可用，重新解析：{err}");
-                    let _ = fs::remove_file(meta_path(&config.meta_dir, &meta_key));
-                    tokio::select! {
-                        result = session.add_torrent(
-                            AddTorrent::from_url(source),
-                            Some(add_options()),
-                        ) => result.map_err(|err| format!("添加种子失败：{err}"))?,
-                        _ = wait_stopped(&stop) => {
-                            session.stop().await;
-                            return Ok(());
-                        }
+    let added = if let Some(bytes) = cached {
+        match session
+            .add_torrent(
+                AddTorrent::TorrentFileBytes(bytes.into()),
+                Some(add_options()),
+            )
+            .await
+        {
+            Ok(added) => added,
+            Err(err) => {
+                eprintln!("[ani-qt] 种子元数据缓存不可用，重新解析：{err}");
+                let _ = fs::remove_file(meta_path(&config.meta_dir, &meta_key));
+                tokio::select! {
+                    result = session.add_torrent(
+                        AddTorrent::from_url(source),
+                        Some(add_options()),
+                    ) => result.map_err(|err| format!("添加种子失败：{err}"))?,
+                    _ = wait_stopped(&stop) => {
+                        session.stop().await;
+                        return Ok(());
                     }
                 }
             }
-        } else {
-            tokio::select! {
-                result = session.add_torrent(
-                    AddTorrent::from_url(source),
-                    Some(add_options()),
-                ) => result.map_err(|err| format!("添加种子失败：{err}"))?,
-                _ = wait_stopped(&stop) => {
-                    session.stop().await;
-                    return Ok(());
-                }
-            }
-        };
-        let handle = added
-            .into_handle()
-            .ok_or_else(|| "磁力没有返回可管理的种子".to_owned())?;
-
+        }
+    } else {
         tokio::select! {
-            result = handle.wait_until_initialized() => {
-                result.map_err(|err| {
-                    if cached_hit {
-                        format!("初始化种子失败：{err}")
-                    } else {
-                        format!("获取种子信息失败：{err}")
-                    }
-                })?;
-            }
+            result = session.add_torrent(
+                AddTorrent::from_url(source),
+                Some(add_options()),
+            ) => result.map_err(|err| format!("添加种子失败：{err}"))?,
             _ = wait_stopped(&stop) => {
                 session.stop().await;
                 return Ok(());
             }
         }
-        if stop.is_stopped() {
-            session.stop().await;
-            return Ok(());
-        }
+    };
+    let handle = added
+        .into_handle()
+        .ok_or_else(|| "磁力没有返回可管理的种子".to_owned())?;
 
-        if let Ok(bytes) = handle.with_metadata(|metadata| metadata.torrent_bytes.to_vec()) {
-            write_cached_torrent(&config.meta_dir, &meta_key, &bytes).await;
-        }
-        let infohash = handle.info_hash().as_string();
-        let entries = handle
-            .with_metadata(|metadata| {
-                metadata
-                    .file_infos
-                    .iter()
-                    .enumerate()
-                    .map(|(index, file)| Entry {
-                        index,
-                        path: file.relative_filename.clone(),
-                        len: file.len,
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .map_err(|err| format!("读取种子文件列表失败：{err}"))?;
-        let tracker_count = handle
-            .with_metadata(|metadata| {
-                librqbit::torrent_from_bytes(&metadata.torrent_bytes)
-                    .map(|torrent| torrent.iter_announce().count() as u32)
-                    .unwrap_or(0)
-            })
-            .unwrap_or(0);
-        let listen_port = session
-            .announce_port()
-            .or_else(|| session.listen_addr().map(|addr| addr.port()))
-            .unwrap_or(0);
-        let dht_enabled = session.get_dht().is_some();
-        let candidates = video_files(&entries);
-        if candidates.is_empty() {
-            return Err("种子里没有可播放的视频文件".to_owned());
-        }
-        let mut video = episode
-            .and_then(|episode| read_cached_selection(&config.meta_dir, &infohash, episode))
-            .and_then(|index| {
-                candidates
-                    .iter()
-                    .find(|video| video.index == index)
-                    .cloned()
-            });
-        if video.is_none() {
-            video = auto_video(&candidates, episode);
-        }
-        let video = match video {
-            Some(video) => video,
-            None => {
-                notify(Event::Candidates {
-                    videos: candidates.clone(),
-                    episode_hint: episode,
-                });
-                let Some(index) = wait_for_choice(&stop, &choice).await else {
-                    session.stop().await;
-                    return Ok(());
-                };
-                let video = candidates
-                    .into_iter()
-                    .find(|video| video.index == index)
-                    .ok_or_else(|| "所选文件不在种子中".to_owned())?;
-                if let Some(episode) = episode {
-                    write_cached_selection(&config.meta_dir, &infohash, episode, video.index);
+    tokio::select! {
+        result = handle.wait_until_initialized() => {
+            result.map_err(|err| {
+                if cached_hit {
+                    format!("初始化种子失败：{err}")
+                } else {
+                    format!("获取种子信息失败：{err}")
                 }
-                video
-            }
-        };
-        let selection = selection(&entries, &config.subtitle_tags, video.index)?;
-        let only_files: HashSet<usize> = std::iter::once(selection.video.index)
-            .chain(selection.subtitles.iter().map(|entry| entry.index))
-            .collect();
-        session
-            .update_only_files(&handle, &only_files)
-            .await
-            .map_err(|err| format!("设置按需下载文件失败：{err}"))?;
-        if download_only {
-            download.start(&session, &handle).await?;
+            })?;
         }
-        if stop.is_stopped() {
+        _ = wait_stopped(&stop) => {
             session.stop().await;
             return Ok(());
         }
+    }
+    if stop.is_stopped() {
+        session.stop().await;
+        return Ok(());
+    }
 
-        let title = video_title(&selection.video.path);
-        let file_name = selection
-            .video
-            .path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| title.clone());
-        let video_bytes = selection.video.len;
-        let subtitle_count = selection.subtitles.len();
-        let selected_bytes = video_bytes
-            + selection
-                .subtitles
+    if let Ok(bytes) = handle.with_metadata(|metadata| metadata.torrent_bytes.to_vec()) {
+        write_cached_torrent(&config.meta_dir, &meta_key, &bytes).await;
+    }
+    let infohash = handle.info_hash().as_string();
+    let entries = handle
+        .with_metadata(|metadata| {
+            metadata
+                .file_infos
                 .iter()
-                .map(|entry| entry.len)
-                .sum::<u64>();
-        let mut server = None;
-        if download_only {
-            notify(Event::Downloading {
-                title,
-                file_name,
-                video_bytes,
-                subtitle_count,
+                .enumerate()
+                .map(|(index, file)| Entry {
+                    index,
+                    path: file.relative_filename.clone(),
+                    len: file.len,
+                })
+                .collect::<Vec<_>>()
+        })
+        .map_err(|err| format!("读取种子文件列表失败：{err}"))?;
+    let tracker_count = handle
+        .with_metadata(|metadata| {
+            librqbit::torrent_from_bytes(&metadata.torrent_bytes)
+                .map(|torrent| torrent.iter_announce().count() as u32)
+                .unwrap_or(0)
+        })
+        .unwrap_or(0);
+    let listen_port = session
+        .announce_port()
+        .or_else(|| session.listen_addr().map(|addr| addr.port()))
+        .unwrap_or(0);
+    let dht_enabled = session.get_dht().is_some();
+    let candidates = video_files(&entries);
+    if candidates.is_empty() {
+        return Err("种子里没有可播放的视频文件".to_owned());
+    }
+    let mut video = episode
+        .and_then(|episode| read_cached_selection(&config.meta_dir, &infohash, episode))
+        .and_then(|index| {
+            candidates
+                .iter()
+                .find(|video| video.index == index)
+                .cloned()
+        });
+    if video.is_none() {
+        video = auto_video(&candidates, episode);
+    }
+    let video = match video {
+        Some(video) => video,
+        None => {
+            notify(Event::Candidates {
+                videos: candidates.clone(),
+                episode_hint: episode,
             });
-        } else {
-            let stream_server = StreamServer::start(
-                Arc::clone(&session),
-                Arc::clone(&handle),
-                Arc::clone(&download),
-                selection.video.index,
-                video_bytes,
-                &selection.video.path,
-                Arc::clone(&stop),
-            )
-            .await?;
-            if stop.is_stopped() {
-                stream_server.shutdown();
+            let Some(index) = wait_for_choice(&stop, &choice).await else {
                 session.stop().await;
                 return Ok(());
+            };
+            let video = candidates
+                .into_iter()
+                .find(|video| video.index == index)
+                .ok_or_else(|| "所选文件不在种子中".to_owned())?;
+            if let Some(episode) = episode {
+                write_cached_selection(&config.meta_dir, &infohash, episode, video.index);
             }
-            notify(Event::Streaming {
-                url: stream_server.url.clone(),
-                title,
-                file_name,
-                video_bytes,
-                subtitle_count,
-            });
-            server = Some(stream_server);
+            video
         }
+    };
+    let selection = selection(&entries, &config.subtitle_tags, video.index)?;
+    let only_files: HashSet<usize> = std::iter::once(selection.video.index)
+        .chain(selection.subtitles.iter().map(|entry| entry.index))
+        .collect();
+    session
+        .update_only_files(&handle, &only_files)
+        .await
+        .map_err(|err| format!("设置按需下载文件失败：{err}"))?;
+    if download_only {
+        download.start(&session, &handle).await?;
+    }
+    if stop.is_stopped() {
+        session.stop().await;
+        return Ok(());
+    }
 
-        let (subtitle_tx, mut subtitle_rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut subtitles_done = selection.subtitles.is_empty();
-        let mut subtitles_started = false;
+    let title = video_title(&selection.video.path);
+    let file_name = selection
+        .video
+        .path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| title.clone());
+    let video_bytes = selection.video.len;
+    let subtitle_count = selection.subtitles.len();
+    let selected_bytes = video_bytes
+        + selection
+            .subtitles
+            .iter()
+            .map(|entry| entry.len)
+            .sum::<u64>();
+    let mut server = None;
+    if download_only {
+        notify(Event::Downloading {
+            title,
+            file_name,
+            video_bytes,
+            subtitle_count,
+        });
+    } else {
+        let stream_server = StreamServer::start(
+            Arc::clone(&session),
+            Arc::clone(&handle),
+            Arc::clone(&download),
+            selection.video.index,
+            video_bytes,
+            &selection.video.path,
+            Arc::clone(&stop),
+        )
+        .await?;
+        if stop.is_stopped() {
+            stream_server.shutdown();
+            session.stop().await;
+            return Ok(());
+        }
+        notify(Event::Streaming {
+            url: stream_server.url.clone(),
+            title,
+            file_name,
+            video_bytes,
+            subtitle_count,
+        });
+        server = Some(stream_server);
+    }
 
-        let mut interval = tokio::time::interval(PROGRESS_INTERVAL);
-        let mut applied_download_limit = initial_download_limit;
-        let mut applied_upload_limit = initial_upload_limit;
-        loop {
-            if stop.is_stopped() {
-                break;
-            }
-            if !subtitles_started && !subtitles_done && (download_only || download.ready()) {
-                subtitles_started = true;
-                let handle = Arc::clone(&handle);
-                let dir = config.subtitle_dir.clone();
-                let token = random_suffix();
-                let subtitles = selection.subtitles.clone();
-                let tx = subtitle_tx.clone();
-                tokio::spawn(async move {
-                    let result = fetch_subtitles(handle, subtitles, dir, token).await;
-                    let _ = tx.send(result);
-                });
-            }
-            tokio::select! {
-                _ = interval.tick() => {
-                    let requested = download_limit_bps.load(Ordering::Relaxed);
-                    if requested != applied_download_limit {
-                        session
-                            .ratelimits
-                            .set_download_bps(NonZeroU32::new(requested));
-                        applied_download_limit = requested;
-                    }
-                    let requested = upload_limit_bps.load(Ordering::Relaxed);
-                    if requested != applied_upload_limit {
-                        session
-                            .ratelimits
-                            .set_upload_bps(NonZeroU32::new(requested));
-                        applied_upload_limit = requested;
-                    }
-                    if !download_only && download.requested() && !download.started() {
-                        if let Err(reason) = download.start(&session, &handle).await {
-                            notify(Event::Failed(reason));
-                            break;
-                        }
-                    }
-                    let stats = handle.stats();
-                    if matches!(stats.state, librqbit::TorrentStatsState::Error) {
-                        let reason = stats
-                            .error
-                            .clone()
-                            .unwrap_or_else(|| "未知错误".to_owned());
-                        notify(Event::Failed(format!("BT 下载失败：{reason}")));
+    let (subtitle_tx, mut subtitle_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut subtitles_done = selection.subtitles.is_empty();
+    let mut subtitles_started = false;
+
+    let mut interval = tokio::time::interval(PROGRESS_INTERVAL);
+    let mut applied_download_limit = initial_download_limit;
+    let mut applied_upload_limit = initial_upload_limit;
+    loop {
+        if stop.is_stopped() {
+            break;
+        }
+        if !subtitles_started && !subtitles_done && (download_only || download.ready()) {
+            subtitles_started = true;
+            let handle = Arc::clone(&handle);
+            let dir = config.subtitle_dir.clone();
+            let token = random_suffix();
+            let subtitles = selection.subtitles.clone();
+            let tx = subtitle_tx.clone();
+            tokio::spawn(async move {
+                let result = fetch_subtitles(handle, subtitles, dir, token).await;
+                let _ = tx.send(result);
+            });
+        }
+        tokio::select! {
+            _ = interval.tick() => {
+                let requested = download_limit_bps.load(Ordering::Relaxed);
+                if requested != applied_download_limit {
+                    session
+                        .ratelimits
+                        .set_download_bps(NonZeroU32::new(requested));
+                    applied_download_limit = requested;
+                }
+                let requested = upload_limit_bps.load(Ordering::Relaxed);
+                if requested != applied_upload_limit {
+                    session
+                        .ratelimits
+                        .set_upload_bps(NonZeroU32::new(requested));
+                    applied_upload_limit = requested;
+                }
+                if !download_only && download.requested() && !download.started() {
+                    if let Err(reason) = download.start(&session, &handle).await {
+                        notify(Event::Failed(reason));
                         break;
                     }
-                    let speed = stats.live.as_ref()
-                        .map(|live| live.download_speed.as_bytes())
-                        .unwrap_or(0);
-                    let upload_speed = stats.live.as_ref()
-                        .map(|live| live.upload_speed.as_bytes())
-                        .unwrap_or(0);
-                    let (peers, leechers) = stats.live.as_ref().map_or((0, 0), |live| {
-                        let peers = &live.snapshot.peer_stats;
-                        (
-                            peers.live,
-                            peers.live.saturating_sub(peers.live_seeders),
-                        )
-                    });
-                    let dht_nodes = session
-                        .get_dht()
-                        .map(|dht| {
-                            let dht = dht.stats();
-                            (dht.routing_table_size + dht.routing_table_size_v6) as u32
-                        })
-                        .unwrap_or(0);
-                    let finished = (stats.finished || stats.progress_bytes >= selected_bytes)
-                        && subtitles_done;
-                    notify(Event::Progress {
-                        bytes: stats.progress_bytes.min(selected_bytes),
-                        total_bytes: selected_bytes,
-                        bytes_per_second: speed,
-                        uploaded_bytes: stats.uploaded_bytes,
-                        upload_bytes_per_second: upload_speed,
-                        peers,
-                        leechers,
-                        listen_port,
-                        tracker_count,
-                        dht_enabled,
-                        dht_nodes,
-                        finished,
-                    });
                 }
-                result = subtitle_rx.recv(), if !subtitles_done => {
-                    match result {
-                        Some(Ok((paths, note))) => {
-                            notify(Event::Subtitles { paths, note });
-                            subtitles_done = true;
-                        }
-                        Some(Err(note)) => {
-                            notify(Event::Subtitles {
-                                paths: Vec::new(),
-                                note: Some(note),
-                            });
-                            subtitles_done = true;
-                        }
-                        None => subtitles_done = true,
+                let stats = handle.stats();
+                if matches!(stats.state, librqbit::TorrentStatsState::Error) {
+                    let reason = stats
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "未知错误".to_owned());
+                    notify(Event::Failed(format!("BT 下载失败：{reason}")));
+                    break;
+                }
+                let speed = stats.live.as_ref()
+                    .map(|live| live.download_speed.as_bytes())
+                    .unwrap_or(0);
+                let upload_speed = stats.live.as_ref()
+                    .map(|live| live.upload_speed.as_bytes())
+                    .unwrap_or(0);
+                let (peers, leechers) = stats.live.as_ref().map_or((0, 0), |live| {
+                    let peers = &live.snapshot.peer_stats;
+                    (
+                        peers.live,
+                        peers.live.saturating_sub(peers.live_seeders),
+                    )
+                });
+                let dht_nodes = session
+                    .get_dht()
+                    .map(|dht| {
+                        let dht = dht.stats();
+                        (dht.routing_table_size + dht.routing_table_size_v6) as u32
+                    })
+                    .unwrap_or(0);
+                let finished = (stats.finished || stats.progress_bytes >= selected_bytes)
+                    && subtitles_done;
+                notify(Event::Progress {
+                    bytes: stats.progress_bytes.min(selected_bytes),
+                    total_bytes: selected_bytes,
+                    bytes_per_second: speed,
+                    uploaded_bytes: stats.uploaded_bytes,
+                    upload_bytes_per_second: upload_speed,
+                    peers,
+                    leechers,
+                    listen_port,
+                    tracker_count,
+                    dht_enabled,
+                    dht_nodes,
+                    finished,
+                });
+            }
+            result = subtitle_rx.recv(), if !subtitles_done => {
+                match result {
+                    Some(Ok((paths, note))) => {
+                        notify(Event::Subtitles { paths, note });
+                        subtitles_done = true;
                     }
+                    Some(Err(note)) => {
+                        notify(Event::Subtitles {
+                            paths: Vec::new(),
+                            note: Some(note),
+                        });
+                        subtitles_done = true;
+                    }
+                    None => subtitles_done = true,
                 }
             }
         }
+    }
 
-        if let Some(server) = server {
-            server.shutdown();
-        }
-        session.stop().await;
-        Ok(())
-    });
-
-    runtime.shutdown_timeout(Duration::from_secs(2));
-    result
+    if let Some(server) = server {
+        server.shutdown();
+    }
+    session.stop().await;
+    Ok(())
 }
 
 async fn fetch_subtitles(
@@ -1289,6 +1356,68 @@ mod tests {
             download_limit_bps: None,
             upload_limit_bps: None,
         }
+    }
+
+    fn background_session() -> Session {
+        Session {
+            stop: Arc::new(StopToken::default()),
+            choice: Arc::new(Choice::default()),
+            download: Arc::new(DownloadState::default()),
+            download_limit_bps: Arc::new(AtomicU32::new(0)),
+            upload_limit_bps: Arc::new(AtomicU32::new(0)),
+        }
+    }
+
+    #[test]
+    fn background_tasks_share_runtime_but_stop_and_throttle_independently() {
+        let runtime = background_runtime().expect("background runtime");
+        let first = background_session();
+        let second = background_session();
+        first.set_download_limit_bps(Some(128 * 1024));
+        first.set_upload_limit_bps(Some(32 * 1024));
+        second.set_download_limit_bps(Some(256 * 1024));
+        second.set_upload_limit_bps(Some(64 * 1024));
+
+        assert_eq!(first.download_limit_bps.load(Ordering::Relaxed), 128 * 1024);
+        assert_eq!(
+            second.download_limit_bps.load(Ordering::Relaxed),
+            256 * 1024
+        );
+        assert_eq!(first.upload_limit_bps.load(Ordering::Relaxed), 32 * 1024);
+        assert_eq!(second.upload_limit_bps.load(Ordering::Relaxed), 64 * 1024);
+
+        let first_stop = Arc::clone(&first.stop);
+        let second_stop = Arc::clone(&second.stop);
+        let (tx, rx) = std::sync::mpsc::channel();
+        for (name, session) in [("first", first), ("second", second)] {
+            let tx = tx.clone();
+            runtime.spawn(async move {
+                wait_stopped(&session.stop).await;
+                let worker = std::thread::current()
+                    .name()
+                    .map(str::to_owned)
+                    .unwrap_or_default();
+                let _ = tx.send((name, worker));
+            });
+        }
+
+        first_stop.stop();
+        assert_eq!(expect_stop(&rx).expect("first task stops"), "first");
+        assert!(!second_stop.is_stopped());
+        assert!(
+            rx.recv_timeout(Duration::from_millis(200)).is_err(),
+            "stopping one task must not stop the other"
+        );
+        second_stop.stop();
+        assert_eq!(expect_stop(&rx).expect("second task stops"), "second");
+    }
+
+    fn expect_stop(
+        rx: &std::sync::mpsc::Receiver<(&'static str, String)>,
+    ) -> Result<&'static str, std::sync::mpsc::RecvTimeoutError> {
+        let (name, worker) = rx.recv_timeout(Duration::from_secs(1))?;
+        assert_eq!(worker, "ani-qt-bt-bg");
+        Ok(name)
     }
 
     #[test]

@@ -16,6 +16,9 @@ ani-qt 的按需 BT 资源：磁力或 `.torrent` URL → 选视频 → 只下�
 
 - 一次只服务一个视频文件；`Session::start_download` 可只下载不串流。
   任务列表、持久化和续传由调用方管理，本 crate 不做 RSS 或自动搜源。
+- 播放会话使用独立运行时；所有 `start_download` 后台任务共享一个进程级
+  tokio runtime，但每条任务仍有自己的 librqbit 会话、DHT 与 listener，
+  以便独立暂停、继续和动态限速。
 - 只下载选中的视频与字幕；不会整包缓存。下载完成后会话保持运行，调用方
   可以让它继续上传已有分片，但不是完整种子。
 - `Config::download_limit_bps` / `upload_limit_bps` 设置初始 BT 下载 / 上传
