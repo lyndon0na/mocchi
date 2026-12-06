@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use ani_bt::{
-    cache_key, cached_file, cached_resources, local_cache, CachedResource, Config as BtConfig,
-    Event as BtEvent, Session as BtSession,
+    cache_key, cached_file, cached_resources, local_cache, CacheIndex, CachedResource,
+    Config as BtConfig, Event as BtEvent, Session as BtSession,
 };
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::QString;
@@ -315,7 +315,11 @@ pub fn service() -> &'static Mutex<Downloads> {
 
 impl Downloads {
     fn load() -> Self {
-        let path = default_path();
+        let config = BtConfig::from_env();
+        Self::load_from(default_path(), &config)
+    }
+
+    fn load_from(path: PathBuf, config: &BtConfig) -> Self {
         let prefs = PlayerPrefsStore::new().prefs().clone();
         let mut tasks = fs::read(&path)
             .ok()
@@ -334,7 +338,7 @@ impl Downloads {
             })
             .unwrap_or_default();
 
-        let config = BtConfig::from_env();
+        let cache = CacheIndex::load(config);
         for task in &mut tasks {
             if task.record.status.paused() {
                 task.record.bytes_per_second = 0;
@@ -346,12 +350,13 @@ impl Downloads {
                 || task.record.status.seeding()
                 || task.record.status.verifying();
             if wants_seed {
-                let complete = local_cache(
-                    &config,
-                    &task.record.media.source,
-                    task.record.playback_episode(),
-                )
-                .is_complete();
+                let complete = cache
+                    .local_cache(
+                        config,
+                        &task.record.media.source,
+                        task.record.playback_episode(),
+                    )
+                    .is_complete();
                 task.record.bytes_per_second = 0;
                 task.record.upload_bytes_per_second = 0;
                 task.record.error.clear();
@@ -369,12 +374,13 @@ impl Downloads {
             if !task.record.status.active() {
                 continue;
             }
-            let complete = local_cache(
-                &config,
-                &task.record.media.source,
-                task.record.playback_episode(),
-            )
-            .is_complete();
+            let complete = cache
+                .local_cache(
+                    config,
+                    &task.record.media.source,
+                    task.record.playback_episode(),
+                )
+                .is_complete();
             if complete {
                 task.record.status = DownloadStatus::Complete;
                 task.record.bytes_per_second = 0;
@@ -1301,6 +1307,22 @@ impl Downloads {
 
     pub fn remove_cached(&mut self, path: &str) {
         let config = BtConfig::from_env();
+        self.remove_cached_in(&config, path);
+    }
+
+    fn remove_cached_in(&mut self, config: &BtConfig, path: &str) {
+        let cache = CacheIndex::load(config);
+        self.remove_cached_with(config, path, |task| {
+            cache.cached_file(config, &task.media.source, task.playback_episode())
+        });
+    }
+
+    fn remove_cached_with(
+        &mut self,
+        config: &BtConfig,
+        path: &str,
+        mut cached_path: impl FnMut(&TaskRecord) -> Option<PathBuf>,
+    ) {
         let path = PathBuf::from(path);
         if !path.starts_with(&config.download_dir) || !path.is_file() {
             return;
@@ -1308,14 +1330,7 @@ impl Downloads {
         let remove_tasks = self
             .tasks
             .iter()
-            .filter(|task| {
-                cached_file(
-                    &config,
-                    &task.record.media.source,
-                    task.record.playback_episode(),
-                )
-                .is_some_and(|cached| cached == path)
-            })
+            .filter(|task| cached_path(&task.record).is_some_and(|cached| cached == path))
             .map(|task| task.record.id.clone())
             .collect::<Vec<_>>();
         for task in &mut self.tasks {
@@ -1817,7 +1832,7 @@ fn remove_empty_parents(path: &Path, root: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use super::*;
     use crate::history::HistoryItem;
@@ -1966,6 +1981,17 @@ mod tests {
             seed_stats_dirty: false,
             dirty: false,
             saved_at: Instant::now(),
+        }
+    }
+
+    fn bt_config(root: &Path) -> BtConfig {
+        BtConfig {
+            download_dir: root.join("bt"),
+            meta_dir: root.join("meta"),
+            subtitle_dir: root.join("subs"),
+            subtitle_tags: Vec::new(),
+            download_limit_bps: None,
+            upload_limit_bps: None,
         }
     }
 
@@ -2801,9 +2827,10 @@ mod tests {
     fn task_json_is_reused_until_a_visible_field_changes() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut downloads = empty_downloads(&dir);
-        downloads
-            .tasks
-            .push(task("magnet:?xt=urn:btih:json-cache", DownloadStatus::Downloading));
+        downloads.tasks.push(task(
+            "magnet:?xt=urn:btih:json-cache",
+            DownloadStatus::Downloading,
+        ));
 
         let initial = downloads.json().to_owned();
         assert_eq!(downloads.json.rebuilds, 1);
@@ -2861,6 +2888,62 @@ mod tests {
         let updated = downloads.json().to_owned();
         assert!(updated.contains("\"cancelled\""));
         assert_eq!(downloads.json.rebuilds, 2);
+    }
+
+    #[test]
+    fn removing_one_cached_file_only_drops_its_own_task() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = bt_config(dir.path());
+        fs::create_dir_all(&config.download_dir).expect("download dir");
+        let first = config.download_dir.join("show-a-01.mkv");
+        let second = config.download_dir.join("show-b-01.mkv");
+        fs::write(&first, b"a").expect("first");
+        fs::write(&second, b"b").expect("second");
+
+        let mut downloads = empty_downloads(&dir);
+        downloads
+            .tasks
+            .push(task("magnet:?xt=urn:btih:a", DownloadStatus::Complete));
+        downloads
+            .tasks
+            .push(task("magnet:?xt=urn:btih:b", DownloadStatus::Complete));
+
+        let first_clone = first.clone();
+        let second_clone = second.clone();
+        downloads.remove_cached_with(&config, first.to_str().unwrap(), |record| {
+            if record.media.source.ends_with(":a") {
+                Some(first_clone.clone())
+            } else {
+                Some(second_clone.clone())
+            }
+        });
+
+        assert!(!first.exists());
+        assert!(second.exists());
+        assert_eq!(downloads.tasks.len(), 1);
+        assert!(downloads.tasks[0].record.media.source.ends_with(":b"));
+    }
+
+    #[test]
+    fn startup_restore_keeps_paused_and_complete_statuses() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = bt_config(dir.path());
+        let mut downloads = empty_downloads(&dir);
+        for (source, status) in [
+            ("magnet:?xt=urn:btih:paused", DownloadStatus::Paused),
+            ("magnet:?xt=urn:btih:complete", DownloadStatus::Complete),
+            ("magnet:?xt=urn:btih:active", DownloadStatus::Downloading),
+        ] {
+            downloads.tasks.push(task(source, status));
+        }
+        downloads.save_now();
+
+        let restored = Downloads::load_from(downloads.path.clone(), &config);
+
+        assert_eq!(restored.tasks[0].record.status, DownloadStatus::Paused);
+        assert_eq!(restored.tasks[1].record.status, DownloadStatus::Complete);
+        assert_eq!(restored.tasks[2].record.status, DownloadStatus::Interrupted);
+        assert_eq!(restored.tasks[2].record.error, "上次退出时下载未完成");
     }
 }
 

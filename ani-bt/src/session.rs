@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -190,11 +190,7 @@ pub fn local_cache(config: &Config, source: &str, episode: Option<u32>) -> Cache
     let Some((len, path)) = cached_video(config, source, episode) else {
         return CacheState::Missing;
     };
-    match stored_bytes(&path) {
-        Some(stored) if stored >= len => CacheState::Complete,
-        Some(stored) if stored > 0 => CacheState::Partial,
-        _ => CacheState::Missing,
-    }
+    cache_state(&path, len)
 }
 
 /// 找出这个资源在当前集数下已经落盘的视频文件；只读元数据和目录，不联网。
@@ -232,33 +228,103 @@ pub fn cached_ranges(config: &Config, source: &str, episode: Option<u32>) -> Vec
 ///
 /// 只读磁盘，不联网；同一文件即使被不同来源的元数据引用也只返回一次。
 pub fn cached_resources(config: &Config) -> Vec<CachedResource> {
-    let Ok(entries) = fs::read_dir(&config.meta_dir) else {
-        return Vec::new();
-    };
-    let mut resources = Vec::new();
-    let mut seen = HashSet::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("torrent") {
-            continue;
+    CacheIndex::load(config).resources(config)
+}
+
+/// 一次扫描 `.torrent` 元数据得到的索引；同一份索引可以反复查询多个任务。
+pub struct CacheIndex {
+    torrents: HashMap<String, CachedTorrent>,
+}
+
+struct CachedTorrent {
+    cache_key: String,
+    infohash: String,
+    torrent_name: String,
+    name: Option<String>,
+    videos: Vec<VideoFile>,
+}
+
+impl CacheIndex {
+    /// 读取并解析元数据目录里的全部 torrent；任务多时避免逐个任务重复解析。
+    pub fn load(config: &Config) -> Self {
+        let mut torrents = HashMap::new();
+        let Ok(entries) = fs::read_dir(&config.meta_dir) else {
+            return Self { torrents };
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("torrent") {
+                continue;
+            }
+            let Some(key) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            let Some(bytes) = read_cached_torrent(&config.meta_dir, key) else {
+                continue;
+            };
+            if let Some(torrent) = CachedTorrent::from_bytes(key, &bytes) {
+                torrents.insert(key.to_owned(), torrent);
+            }
         }
-        let Some(key) = path.file_stem().and_then(|stem| stem.to_str()) else {
-            continue;
+        Self { torrents }
+    }
+
+    fn get(&self, source: &str) -> Option<&CachedTorrent> {
+        let source = source.trim();
+        if source.is_empty() {
+            return None;
+        }
+        self.torrents.get(&meta_key(source))
+    }
+
+    /// 检查某个资源在本地缓存里的完整程度。
+    pub fn local_cache(&self, config: &Config, source: &str, episode: Option<u32>) -> CacheState {
+        let Some((len, path)) = self.cached_video(config, source, episode) else {
+            return CacheState::Missing;
         };
-        let Some(bytes) = read_cached_torrent(&config.meta_dir, key) else {
-            continue;
-        };
-        let Ok(torrent) = librqbit::torrent_from_bytes(&bytes) else {
-            continue;
-        };
+        cache_state(&path, len)
+    }
+
+    /// 找出这个资源在当前集数下已经落盘的视频文件。
+    pub fn cached_file(
+        &self,
+        config: &Config,
+        source: &str,
+        episode: Option<u32>,
+    ) -> Option<PathBuf> {
+        self.cached_video(config, source, episode)
+            .map(|(_, path)| path)
+            .filter(|path| path.is_file())
+    }
+
+    fn cached_video(
+        &self,
+        config: &Config,
+        source: &str,
+        episode: Option<u32>,
+    ) -> Option<(u64, PathBuf)> {
+        self.get(source)?.cached_video(config, episode)
+    }
+
+    /// 用已解析的元数据生成缓存库条目；数据区仍按文件做 SEEK_DATA/SEEK_HOLE。
+    pub fn resources(&self, config: &Config) -> Vec<CachedResource> {
+        let mut resources = Vec::new();
+        let mut seen = HashSet::new();
+        for torrent in self.torrents.values() {
+            torrent.resources(config, &mut resources, &mut seen);
+        }
+        sort_resources(&mut resources);
+        resources
+    }
+}
+
+impl CachedTorrent {
+    fn from_bytes(key: &str, bytes: &[u8]) -> Option<Self> {
+        let torrent = librqbit::torrent_from_bytes(bytes).ok()?;
         let infohash = torrent.info_hash.as_string();
-        let Ok(info) = torrent.info.data.validate() else {
-            continue;
-        };
-        let torrent_name = info
-            .name()
-            .map(|name| name.to_string())
-            .unwrap_or_else(|| key.to_owned());
+        let info = torrent.info.data.validate().ok()?;
+        let name = info.name().map(|name| name.to_string());
+        let torrent_name = name.clone().unwrap_or_else(|| key.to_owned());
         let entries = info
             .iter_file_details()
             .enumerate()
@@ -268,13 +334,55 @@ pub fn cached_resources(config: &Config) -> Vec<CachedResource> {
                 len: file.len,
             })
             .collect::<Vec<_>>();
-        for video in video_files(&entries) {
-            let direct = config.download_dir.join(&video.path);
-            let nested = info
-                .name()
-                .map(|name| config.download_dir.join(name.as_ref()).join(&video.path))
-                .unwrap_or_else(|| direct.clone());
-            let path = if nested.is_file() { nested } else { direct };
+        let videos = video_files(&entries);
+        Some(Self {
+            cache_key: key.to_owned(),
+            infohash,
+            torrent_name,
+            name,
+            videos,
+        })
+    }
+
+    fn selected_video(&self, meta_dir: &Path, episode: Option<u32>) -> Option<VideoFile> {
+        episode
+            .and_then(|episode| read_cached_selection(meta_dir, &self.infohash, episode))
+            .and_then(|index| {
+                self.videos
+                    .iter()
+                    .find(|video| video.index == index)
+                    .cloned()
+            })
+            .or_else(|| auto_video(&self.videos, episode))
+    }
+
+    fn video_path(&self, config: &Config, video: &VideoFile) -> PathBuf {
+        let direct = config.download_dir.join(&video.path);
+        let nested = self
+            .name
+            .as_ref()
+            .map(|name| config.download_dir.join(name).join(&video.path))
+            .unwrap_or_else(|| direct.clone());
+        if nested.is_file() {
+            nested
+        } else {
+            direct
+        }
+    }
+
+    fn cached_video(&self, config: &Config, episode: Option<u32>) -> Option<(u64, PathBuf)> {
+        let video = self.selected_video(&config.meta_dir, episode)?;
+        Some((video.len, self.video_path(config, &video)))
+    }
+
+    fn resources(
+        &self,
+        config: &Config,
+        resources: &mut Vec<CachedResource>,
+        seen: &mut HashSet<PathBuf>,
+    ) {
+        for video in &self.videos {
+            let path = self.video_path(config, video);
             let Some(stored) = stored_bytes(&path) else {
                 continue;
             };
@@ -282,9 +390,9 @@ pub fn cached_resources(config: &Config) -> Vec<CachedResource> {
                 continue;
             }
             resources.push(CachedResource {
-                cache_key: key.to_owned(),
-                infohash: infohash.clone(),
-                torrent_name: torrent_name.clone(),
+                cache_key: self.cache_key.clone(),
+                infohash: self.infohash.clone(),
+                torrent_name: self.torrent_name.clone(),
                 file_name: path
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
@@ -297,13 +405,24 @@ pub fn cached_resources(config: &Config) -> Vec<CachedResource> {
             });
         }
     }
+}
+
+fn cache_state(path: &Path, len: u64) -> CacheState {
+    match stored_bytes(path) {
+        Some(stored) if stored >= len => CacheState::Complete,
+        Some(stored) if stored > 0 => CacheState::Partial,
+        _ => CacheState::Missing,
+    }
+}
+
+fn sort_resources(resources: &mut [CachedResource]) {
     resources.sort_by(|left, right| {
         left.torrent_name
             .cmp(&right.torrent_name)
             .then_with(|| left.episode.cmp(&right.episode))
             .then_with(|| left.file_name.cmp(&right.file_name))
+            .then_with(|| left.file_path.cmp(&right.file_path))
     });
-    resources
 }
 
 fn cached_video(config: &Config, source: &str, episode: Option<u32>) -> Option<(u64, PathBuf)> {
@@ -311,33 +430,9 @@ fn cached_video(config: &Config, source: &str, episode: Option<u32>) -> Option<(
     if source.is_empty() {
         return None;
     }
-    let bytes = read_cached_torrent(&config.meta_dir, &meta_key(source))?;
-    let torrent = librqbit::torrent_from_bytes(&bytes).ok()?;
-    let infohash = torrent.info_hash.as_string();
-    let info = torrent.info.data.validate().ok()?;
-    let entries = info
-        .iter_file_details()
-        .enumerate()
-        .map(|(index, file)| Entry {
-            index,
-            path: file.filename.to_pathbuf(),
-            len: file.len,
-        })
-        .collect::<Vec<_>>();
-    let videos = video_files(&entries);
-    let selected = episode
-        .and_then(|episode| read_cached_selection(&config.meta_dir, &infohash, episode))
-        .and_then(|index| videos.iter().find(|video| video.index == index).cloned())
-        .or_else(|| auto_video(&videos, episode));
-    let video = selected?;
-
-    let direct = config.download_dir.join(&video.path);
-    let nested = info
-        .name()
-        .map(|name| config.download_dir.join(name.as_ref()).join(&video.path))
-        .unwrap_or_else(|| direct.clone());
-    let path = if nested.is_file() { nested } else { direct };
-    Some((video.len, path))
+    let key = meta_key(source);
+    let bytes = read_cached_torrent(&config.meta_dir, &key)?;
+    CachedTorrent::from_bytes(&key, &bytes)?.cached_video(config, episode)
 }
 
 /// 已写入数据的逻辑字节数（不含稀疏空洞）。
@@ -1329,6 +1424,88 @@ mod tests {
         std::fs::write(&video, vec![0x5au8; 64 * 1024]).unwrap();
         assert_eq!(local_cache(&config, source, Some(1)), CacheState::Complete);
         assert_eq!(cached_ranges(&config, source, Some(1)), vec![(0.0, 1.0)]);
+    }
+
+    #[test]
+    fn cache_index_maps_each_source_to_its_own_file() {
+        use librqbit::spawn_utils::BlockingSpawner;
+        use librqbit::{create_torrent, CreateTorrentOptions};
+
+        let root = temp_dir("cache-index");
+        let config = Config {
+            download_dir: root.join("bt"),
+            meta_dir: root.join("meta"),
+            subtitle_dir: root.join("subs"),
+            subtitle_tags: Vec::new(),
+            download_limit_bps: None,
+            upload_limit_bps: None,
+        };
+        std::fs::create_dir_all(&config.meta_dir).unwrap();
+
+        let mut expected = Vec::new();
+        for (dir_name, file_name) in [("show-a", "Show A - 01.mkv"), ("show-b", "Show B - 01.mkv")]
+        {
+            let source_dir = root.join(dir_name);
+            std::fs::create_dir_all(&source_dir).unwrap();
+            std::fs::write(source_dir.join(file_name), vec![0x5au8; 64 * 1024]).unwrap();
+            let torrent = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    create_torrent(
+                        &source_dir,
+                        CreateTorrentOptions {
+                            name: None,
+                            trackers: Vec::new(),
+                            piece_length: Some(16 * 1024),
+                        },
+                        &BlockingSpawner::new(1),
+                    )
+                    .await
+                })
+                .unwrap();
+            let source = format!("https://invalid.example/{dir_name}.torrent");
+            std::fs::write(
+                meta_path(&config.meta_dir, &meta_key(&source)),
+                torrent.as_bytes().unwrap(),
+            )
+            .unwrap();
+
+            let cached = config.download_dir.join(dir_name).join(file_name);
+            std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
+            std::fs::write(&cached, vec![0x5au8; 64 * 1024]).unwrap();
+            expected.push((source, cached));
+        }
+
+        let index = CacheIndex::load(&config);
+        for (source, cached) in &expected {
+            assert_eq!(
+                index.cached_file(&config, source, Some(1)).as_ref(),
+                Some(cached)
+            );
+            assert_eq!(
+                index.local_cache(&config, source, Some(1)),
+                CacheState::Complete
+            );
+        }
+        assert_ne!(expected[0].1, expected[1].1);
+
+        let resources = index.resources(&config);
+        assert_eq!(resources.len(), 2);
+        assert!(resources
+            .iter()
+            .all(|resource| resource.complete && resource.episode == Some(1)));
+        assert_eq!(
+            resources
+                .iter()
+                .map(|resource| resource.file_path.as_path())
+                .collect::<HashSet<_>>(),
+            expected
+                .iter()
+                .map(|(_, path)| path.as_path())
+                .collect::<HashSet<_>>()
+        );
     }
 
     #[test]

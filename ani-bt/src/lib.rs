@@ -18,7 +18,7 @@ mod session;
 
 pub use config::{default_subtitle_tags, Config};
 pub use session::{
-    cache_key, cached_file, cached_ranges, cached_resources, local_cache, CacheState,
+    cache_key, cached_file, cached_ranges, cached_resources, local_cache, CacheIndex, CacheState,
     CachedResource, Event, Session, StopToken,
 };
 
