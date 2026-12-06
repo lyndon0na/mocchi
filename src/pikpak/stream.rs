@@ -13,7 +13,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -43,6 +43,8 @@ const WORKER_WAKE: Duration = Duration::from_millis(250);
 const PRIMARY_RANGE_MIN: usize = 1024 * 1024;
 /// 播放中换链的最短间隔：多个 worker 同时失败时只打一次 PikPak 接口。
 const RELINK_INTERVAL: Duration = Duration::from_secs(10);
+/// 限速等待期间定期醒来，便于立即响应停止或取消限速。
+const LIMIT_POLL: Duration = Duration::from_millis(100);
 
 /// 播放中刷新直链的回调；返回新的候选地址，失败返回 `None`。
 type RelinkFn = Arc<dyn Fn() -> Option<Vec<String>> + Send + Sync>;
@@ -71,6 +73,76 @@ struct Shared {
     cond: Condvar,
     shutdown: AtomicBool,
     agent: ureq::Agent,
+    limiter: RateLimiter,
+}
+
+struct RateLimiter {
+    bytes_per_second: AtomicU32,
+    schedule: Mutex<RateSchedule>,
+}
+
+struct RateSchedule {
+    next_free: Instant,
+}
+
+impl RateLimiter {
+    fn new(bytes_per_second: Option<u32>) -> Self {
+        Self {
+            bytes_per_second: AtomicU32::new(bytes_per_second.unwrap_or(0)),
+            schedule: Mutex::new(RateSchedule {
+                next_free: Instant::now(),
+            }),
+        }
+    }
+
+    fn set(&self, bytes_per_second: Option<u32>) {
+        let bytes_per_second = bytes_per_second.unwrap_or(0);
+        if self
+            .bytes_per_second
+            .swap(bytes_per_second, Ordering::AcqRel)
+            == bytes_per_second
+        {
+            return;
+        }
+        let mut schedule = self
+            .schedule
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        schedule.next_free = Instant::now();
+    }
+
+    fn reserve_at(&self, bytes: u64, now: Instant) -> Duration {
+        let bytes_per_second = self.bytes_per_second.load(Ordering::Acquire);
+        if bytes_per_second == 0 {
+            return Duration::ZERO;
+        }
+        let mut schedule = self
+            .schedule
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let ready_at = schedule.next_free.max(now);
+        let duration = Duration::from_secs_f64(bytes.max(1) as f64 / bytes_per_second as f64);
+        schedule.next_free = ready_at.checked_add(duration).unwrap_or(ready_at);
+        ready_at.saturating_duration_since(now)
+    }
+
+    fn wait(&self, bytes: u64, shutdown: &AtomicBool) -> bool {
+        if self.bytes_per_second.load(Ordering::Acquire) == 0 {
+            return !shutdown.load(Ordering::Acquire);
+        }
+        let mut remaining = self.reserve_at(bytes, Instant::now());
+        while !remaining.is_zero() {
+            thread::sleep(remaining.min(LIMIT_POLL));
+            if shutdown.load(Ordering::Acquire) {
+                return false;
+            }
+            if self.bytes_per_second.load(Ordering::Acquire) == 0 {
+                return true;
+            }
+            remaining = remaining.saturating_sub(LIMIT_POLL);
+        }
+        true
+    }
 }
 
 struct State {
@@ -130,7 +202,7 @@ impl RangeProxy {
         file_name: &str,
         prime: bool,
     ) -> Result<Self, String> {
-        Self::start_with_relink(upstreams, size, file_name, prime, None)
+        Self::start_with_relink(upstreams, size, file_name, prime, None, None)
     }
 
     /// 同 [`RangeProxy::start`]，但允许播放中换链。
@@ -143,6 +215,7 @@ impl RangeProxy {
         file_name: &str,
         prime: bool,
         relink: Option<RelinkFn>,
+        download_limit_bps: Option<u32>,
     ) -> Result<Self, String> {
         let mut seen = HashSet::new();
         let upstreams: Vec<String> = upstreams
@@ -223,6 +296,7 @@ impl RangeProxy {
             cond: Condvar::new(),
             shutdown: AtomicBool::new(false),
             agent,
+            limiter: RateLimiter::new(download_limit_bps),
         });
         let server = Arc::new(
             Server::http("127.0.0.1:0")
@@ -270,6 +344,11 @@ impl RangeProxy {
 
     pub fn url(&self) -> &str {
         &self.url
+    }
+
+    /// 动态调整上游下载限速；`None` 表示不限速。
+    pub fn set_download_limit_bps(&self, limit: Option<u32>) {
+        self.shared.limiter.set(limit);
     }
 
     /// 已就绪分块覆盖的播放进度区间（0..=1）；相邻块会合并成一段。
@@ -574,6 +653,9 @@ fn fetch_block(shared: &Shared, block: u64) -> Result<(), String> {
         if shared.shutdown.load(Ordering::Acquire) {
             return Err("PikPak 本地串流已停止".to_owned());
         }
+        if !shared.limiter.wait(expected as u64, &shared.shutdown) {
+            return Err("PikPak 本地串流已停止".to_owned());
+        }
         let (host, url, url_epoch) = {
             let mut state = lock(shared);
             let host = pick_host(&mut state, Instant::now(), None);
@@ -748,6 +830,9 @@ fn hedge_first_block(shared: Arc<Shared>) {
     let end_exclusive = (start + BLOCK_SIZE).min(shared.size);
     let expected = (end_exclusive - start) as usize;
     let began = Instant::now();
+    if !shared.limiter.wait(expected as u64, &shared.shutdown) {
+        return;
+    }
     match fetch_range(&shared.agent, &url, start, end_exclusive - 1, expected) {
         Ok(bytes) => {
             if shared.file.write_all_at(&bytes, start).is_err() {
@@ -1204,6 +1289,51 @@ mod tests {
         assert_eq!(content_type("a.unknown"), "application/octet-stream");
     }
 
+    #[test]
+    fn rate_limiter_spaces_blocks_by_the_configured_bandwidth() {
+        let limiter = RateLimiter::new(Some(1024));
+        let now = Instant::now();
+        assert_eq!(limiter.reserve_at(512, now), Duration::ZERO);
+        let wait = limiter.reserve_at(512, now);
+        assert!(
+            wait >= Duration::from_millis(450) && wait <= Duration::from_millis(550),
+            "unexpected wait: {wait:?}"
+        );
+    }
+
+    #[test]
+    fn rate_limiter_can_be_disabled_and_reconfigured() {
+        let limiter = RateLimiter::new(Some(1024));
+        let now = Instant::now();
+        assert_eq!(limiter.reserve_at(256, now), Duration::ZERO);
+        limiter.set(Some(2048));
+        let now = Instant::now();
+        assert_eq!(limiter.reserve_at(512, now), Duration::ZERO);
+        let wait = limiter.reserve_at(512, now);
+        assert!(
+            wait >= Duration::from_millis(230) && wait <= Duration::from_millis(270),
+            "unexpected wait: {wait:?}"
+        );
+        limiter.set(None);
+        assert_eq!(
+            limiter.reserve_at(8 * 1024 * 1024, Instant::now()),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn reapplying_the_same_rate_keeps_the_existing_schedule() {
+        let limiter = RateLimiter::new(Some(1024));
+        let now = Instant::now();
+        assert_eq!(limiter.reserve_at(512, now), Duration::ZERO);
+        limiter.set(Some(1024));
+        let wait = limiter.reserve_at(512, now);
+        assert!(
+            wait >= Duration::from_millis(450) && wait <= Duration::from_millis(550),
+            "unexpected wait: {wait:?}"
+        );
+    }
+
     fn test_state(playhead: u64, blocks: Vec<u8>) -> State {
         let len = blocks.len();
         State {
@@ -1366,6 +1496,7 @@ mod tests {
             cond: Condvar::new(),
             shutdown: AtomicBool::new(false),
             agent: ureq::Agent::new_with_defaults(),
+            limiter: RateLimiter::new(None),
         });
         let mut reader = RangeReader::new(Arc::clone(&shared), 0, 5, true, 0).expect("reader");
         let mut buffer = [0u8; 8];
@@ -1492,6 +1623,7 @@ mod tests {
             cond: Condvar::new(),
             shutdown: AtomicBool::new(false),
             agent: ureq::Agent::new_with_defaults(),
+            limiter: RateLimiter::new(None),
         })
     }
 
@@ -1578,6 +1710,7 @@ mod tests {
             "episode.mkv",
             true,
             Some(Arc::new(move || Some(vec![fresh.clone()]))),
+            None,
         )
         .expect("proxy");
         let agent = ureq::Agent::new_with_defaults();

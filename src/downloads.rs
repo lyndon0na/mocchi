@@ -138,6 +138,28 @@ pub struct DownloadDraft {
     pub file_name: String,
 }
 
+/// 播放器当前占用带宽的前台传输；后台 BT 任务由下载管理器自行统计。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ForegroundTransfers {
+    pub bt_download: bool,
+    pub bt_upload: bool,
+    pub pikpak_download: bool,
+}
+
+/// 全局限速分给播放器各传输链路的份额。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BandwidthShares {
+    pub player_download: Option<u32>,
+    pub player_upload: Option<u32>,
+}
+
+fn split_bandwidth(total: Option<u32>, legs: usize) -> Option<u32> {
+    total.map(|total| {
+        let legs = u64::try_from(legs.max(1)).unwrap_or(u64::MAX);
+        u32::try_from((u64::from(total) / legs).max(1)).unwrap_or(u32::MAX)
+    })
+}
+
 struct Task {
     record: TaskRecord,
     session: Option<BtSession>,
@@ -206,6 +228,11 @@ pub struct Downloads {
     tasks: Vec<Task>,
     /// 由 `PlayerRust` 推送的当前历史快照，避免缓存库再开一份 `HistoryStore`。
     history: Vec<HistoryItem>,
+    foreground: ForegroundTransfers,
+    /// 所有 BT 下载与 PikPak 串流共享的下载总量；`None` 表示不限速。
+    download_limit_bps: Option<u32>,
+    /// 所有 BT 上传共享的上传总量；`None` 表示不限速。
+    upload_limit_bps: Option<u32>,
     library_json: String,
     cache_keys: HashSet<String>,
     library_dirty: bool,
@@ -302,6 +329,9 @@ impl Downloads {
             path,
             tasks,
             history: Vec::new(),
+            foreground: ForegroundTransfers::default(),
+            download_limit_bps: None,
+            upload_limit_bps: None,
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: true,
@@ -378,6 +408,7 @@ impl Downloads {
                 task.record.note = format!("做种启动失败：{reason}");
             }
         }
+        self.rebalance_bandwidth();
     }
 
     /// 接收播放器当前的内存历史；只有影响缓存归组的字段变化时才标脏，
@@ -387,6 +418,103 @@ impl Downloads {
             self.library_dirty = true;
         }
         self.history = items;
+    }
+
+    pub fn set_download_limit_bps(&mut self, limit: Option<u32>) {
+        self.download_limit_bps = limit;
+        self.rebalance_bandwidth();
+    }
+
+    pub fn set_upload_limit_bps(&mut self, limit: Option<u32>) {
+        self.upload_limit_bps = limit;
+        self.rebalance_bandwidth();
+    }
+
+    /// 更新播放器前台传输状态，并按全局总量重新分配所有活跃链路。
+    pub fn plan_bandwidth(&mut self, foreground: ForegroundTransfers) -> BandwidthShares {
+        self.foreground = foreground;
+        self.rebalance_bandwidth()
+    }
+
+    /// 全局下载 / 上传额度按当前活跃传输链路均分，避免多个任务各跑满一份。
+    pub fn rebalance_bandwidth(&mut self) -> BandwidthShares {
+        let foreground = self.foreground;
+        let background_downloads = self
+            .tasks
+            .iter()
+            .filter(|task| task.record.status.active())
+            .count();
+        let background_uploads = self
+            .tasks
+            .iter()
+            .filter(|task| task.record.status.running())
+            .count();
+        let download_legs = background_downloads
+            + usize::from(foreground.bt_download)
+            + usize::from(foreground.pikpak_download);
+        let upload_legs = background_uploads + usize::from(foreground.bt_upload);
+        let download_share = split_bandwidth(self.download_limit_bps, download_legs);
+        let upload_share = split_bandwidth(self.upload_limit_bps, upload_legs);
+
+        for task in &self.tasks {
+            let Some(session) = task.session.as_ref() else {
+                continue;
+            };
+            session.set_download_limit_bps(if task.record.status.active() {
+                download_share
+            } else {
+                None
+            });
+            session.set_upload_limit_bps(if task.record.status.running() {
+                upload_share
+            } else {
+                None
+            });
+        }
+
+        BandwidthShares {
+            player_download: if foreground.bt_download || foreground.pikpak_download {
+                download_share
+            } else {
+                None
+            },
+            player_upload: if foreground.bt_upload {
+                upload_share
+            } else {
+                None
+            },
+        }
+    }
+
+    fn bt_config(&self, download: bool, upload: bool) -> BtConfig {
+        let mut config = BtConfig::from_env();
+        let foreground = self.foreground;
+        let download_legs = self
+            .tasks
+            .iter()
+            .filter(|task| task.session.is_some() && task.record.status.active())
+            .count()
+            + usize::from(foreground.bt_download)
+            + usize::from(foreground.pikpak_download)
+            + usize::from(download);
+        let upload_legs = self
+            .tasks
+            .iter()
+            .filter(|task| task.session.is_some() && task.record.status.running())
+            .count()
+            + usize::from(foreground.bt_upload)
+            + usize::from(upload);
+        config.download_limit_bps = if download {
+            split_bandwidth(self.download_limit_bps, download_legs)
+        } else {
+            None
+        };
+        config.upload_limit_bps = if upload {
+            split_bandwidth(self.upload_limit_bps, upload_legs)
+        } else {
+            None
+        };
+        config
     }
 
     /// 接手一个已经启动的播放会话；事件队列会一起转过来。
@@ -455,6 +583,7 @@ impl Downloads {
                 upload_base: 0,
             });
         }
+        self.rebalance_bandwidth();
         self.save_now();
         id
     }
@@ -692,6 +821,7 @@ impl Downloads {
         if self.dirty && self.saved_at.elapsed() >= SAVE_INTERVAL {
             self.save_now();
         }
+        self.rebalance_bandwidth();
         changed
     }
 
@@ -1154,7 +1284,7 @@ impl Downloads {
         if (record.status.paused() && record.paused_seed)
             || record.status == DownloadStatus::Complete
         {
-            let config = BtConfig::from_env();
+            let config = self.bt_config(false, true);
             self.launch_seed_session(index, &config, "正在校验本地缓存，校验后继续做种");
             self.library_dirty = true;
             self.save_now();
@@ -1162,9 +1292,10 @@ impl Downloads {
         }
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&events);
+        let config = self.bt_config(true, true);
         let session = BtSession::start_download(
             &record.media.source,
-            BtConfig::from_env(),
+            config,
             record.playback_episode(),
             move |event| push_event(&sink, event),
         );
@@ -1186,6 +1317,7 @@ impl Downloads {
                 self.tasks[index].record.updated_at = store::now_secs();
             }
         }
+        self.rebalance_bandwidth();
         self.save_now();
     }
 
@@ -1200,7 +1332,7 @@ impl Downloads {
             return false;
         }
         media.source = source.clone();
-        let config = BtConfig::from_env();
+        let config = self.bt_config(false, true);
         if !local_cache(&config, &source, media.source_number()).is_complete() {
             return false;
         }
@@ -1615,6 +1747,56 @@ mod tests {
         }
     }
 
+    fn task(source: &str, status: DownloadStatus) -> Task {
+        Task {
+            record: task_record(source, 42, status),
+            session: None,
+            events: Arc::new(Mutex::new(Vec::new())),
+            upload_base: 0,
+        }
+    }
+
+    #[test]
+    fn global_bandwidth_is_split_across_all_active_transfer_legs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut downloads = Downloads {
+            path: dir.path().join("downloads.json"),
+            tasks: vec![
+                task("magnet:?xt=urn:btih:one", DownloadStatus::Downloading),
+                task("magnet:?xt=urn:btih:two", DownloadStatus::Downloading),
+                task("magnet:?xt=urn:btih:seed", DownloadStatus::Seeding),
+            ],
+            history: Vec::new(),
+            foreground: ForegroundTransfers::default(),
+            download_limit_bps: Some(1200),
+            upload_limit_bps: Some(900),
+            library_json: String::from("[]"),
+            cache_keys: HashSet::new(),
+            library_dirty: false,
+            seed_refreshed_at: Instant::now(),
+            seed_stats_dirty: false,
+            dirty: false,
+            saved_at: Instant::now(),
+        };
+
+        let shares = downloads.plan_bandwidth(ForegroundTransfers {
+            bt_download: true,
+            bt_upload: true,
+            pikpak_download: true,
+        });
+
+        // 下载：两个后台任务 + 播放器 BT + PikPak；上传：三个后台会话 + 播放器 BT。
+        assert_eq!(shares.player_download, Some(300));
+        assert_eq!(shares.player_upload, Some(225));
+    }
+
+    #[test]
+    fn disabled_bandwidth_does_not_reserve_a_share() {
+        assert_eq!(split_bandwidth(None, 4), None);
+        assert_eq!(split_bandwidth(Some(10), 4), Some(2));
+        assert_eq!(split_bandwidth(Some(10), 0), Some(10));
+    }
+
     fn history_item(source: &str, subject_id: i32, title: &str) -> HistoryItem {
         HistoryItem {
             key: format!("history:{source}"),
@@ -1789,6 +1971,9 @@ mod tests {
             path: dir.path().join("downloads.json"),
             tasks: Vec::new(),
             history: Vec::new(),
+            foreground: ForegroundTransfers::default(),
+            download_limit_bps: None,
+            upload_limit_bps: None,
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: false,
@@ -1839,6 +2024,9 @@ mod tests {
             path: dir.path().join("downloads.json"),
             tasks: Vec::new(),
             history: Vec::new(),
+            foreground: ForegroundTransfers::default(),
+            download_limit_bps: None,
+            upload_limit_bps: None,
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: false,
@@ -1872,6 +2060,9 @@ mod tests {
             path: dir.path().join("downloads.json"),
             tasks: Vec::new(),
             history: Vec::new(),
+            foreground: ForegroundTransfers::default(),
+            download_limit_bps: None,
+            upload_limit_bps: None,
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: false,
@@ -1909,6 +2100,9 @@ mod tests {
             path: dir.path().join("downloads.json"),
             tasks: Vec::new(),
             history: Vec::new(),
+            foreground: ForegroundTransfers::default(),
+            download_limit_bps: None,
+            upload_limit_bps: None,
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: false,
@@ -1990,6 +2184,9 @@ mod tests {
             path: dir.path().join("downloads.json"),
             tasks: Vec::new(),
             history: Vec::new(),
+            foreground: ForegroundTransfers::default(),
+            download_limit_bps: None,
+            upload_limit_bps: None,
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: false,
@@ -2040,6 +2237,9 @@ mod tests {
             path: dir.path().join("downloads.json"),
             tasks: Vec::new(),
             history: Vec::new(),
+            foreground: ForegroundTransfers::default(),
+            download_limit_bps: None,
+            upload_limit_bps: None,
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: false,
@@ -2098,6 +2298,9 @@ mod tests {
             path: dir.path().join("downloads.json"),
             tasks: Vec::new(),
             history: Vec::new(),
+            foreground: ForegroundTransfers::default(),
+            download_limit_bps: None,
+            upload_limit_bps: None,
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: false,
@@ -2135,6 +2338,9 @@ mod tests {
             path: dir.path().join("downloads.json"),
             tasks: Vec::new(),
             history: Vec::new(),
+            foreground: ForegroundTransfers::default(),
+            download_limit_bps: None,
+            upload_limit_bps: None,
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: false,
@@ -2169,6 +2375,9 @@ mod tests {
             path: dir.path().join("downloads.json"),
             tasks: Vec::new(),
             history: Vec::new(),
+            foreground: ForegroundTransfers::default(),
+            download_limit_bps: None,
+            upload_limit_bps: None,
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: false,
@@ -2196,6 +2405,9 @@ mod tests {
             path: dir.path().join("downloads.json"),
             tasks: Vec::new(),
             history: Vec::new(),
+            foreground: ForegroundTransfers::default(),
+            download_limit_bps: None,
+            upload_limit_bps: None,
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: false,
@@ -2229,6 +2441,9 @@ mod tests {
             path: dir.path().join("downloads.json"),
             tasks: Vec::new(),
             history: Vec::new(),
+            foreground: ForegroundTransfers::default(),
+            download_limit_bps: None,
+            upload_limit_bps: None,
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
             library_dirty: false,

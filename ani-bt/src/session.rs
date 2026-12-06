@@ -1,13 +1,14 @@
 use std::collections::HashSet;
 use std::fs;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
 use librqbit::{
-    AddTorrent, AddTorrentOptions, DhtSessionConfig, ListenerOptions, Magnet, ManagedTorrent,
-    Session as RqbitSession, SessionOptions,
+    limits::LimitsConfig, AddTorrent, AddTorrentOptions, DhtSessionConfig, ListenerOptions, Magnet,
+    ManagedTorrent, Session as RqbitSession, SessionOptions,
 };
 use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex as AsyncMutex;
@@ -432,6 +433,8 @@ pub struct Session {
     stop: Arc<StopToken>,
     choice: Arc<Choice>,
     download: Arc<DownloadState>,
+    download_limit_bps: Arc<AtomicU32>,
+    upload_limit_bps: Arc<AtomicU32>,
 }
 
 #[derive(Debug, Default)]
@@ -484,6 +487,10 @@ impl Session {
         let thread_choice = Arc::clone(&choice);
         let download = Arc::new(DownloadState::default());
         let thread_download = Arc::clone(&download);
+        let download_limit_bps = Arc::new(AtomicU32::new(config.download_limit_bps.unwrap_or(0)));
+        let thread_download_limit_bps = Arc::clone(&download_limit_bps);
+        let upload_limit_bps = Arc::new(AtomicU32::new(config.upload_limit_bps.unwrap_or(0)));
+        let thread_upload_limit_bps = Arc::clone(&upload_limit_bps);
         let notify = Arc::new(notify);
         std::thread::Builder::new()
             .name("ani-qt-bt".to_owned())
@@ -497,6 +504,8 @@ impl Session {
                     notify,
                     download_only,
                     thread_download,
+                    thread_download_limit_bps,
+                    thread_upload_limit_bps,
                 )
             })
             .map_err(|err| format!("无法启动 BT 后台线程：{err}"))?;
@@ -504,6 +513,8 @@ impl Session {
             stop,
             choice,
             download,
+            download_limit_bps,
+            upload_limit_bps,
         })
     }
 
@@ -513,6 +524,20 @@ impl Session {
 
     pub fn start_downloading(&self) {
         self.download.request();
+    }
+
+    /// 动态调整下载限速；`None` 表示不限速。已在运行的 BT 会话会在下一次
+    /// 进度轮询时应用。
+    pub fn set_download_limit_bps(&self, limit: Option<u32>) {
+        self.download_limit_bps
+            .store(limit.unwrap_or(0), Ordering::Relaxed);
+    }
+
+    /// 动态调整上传限速；`None` 表示不限速。已在运行的 BT 会话会在下一次
+    /// 进度轮询时应用。
+    pub fn set_upload_limit_bps(&self, limit: Option<u32>) {
+        self.upload_limit_bps
+            .store(limit.unwrap_or(0), Ordering::Relaxed);
     }
 
     /// 在收到 [`Event::Candidates`] 后选择要播放的文件。
@@ -549,6 +574,8 @@ fn run(
     notify: Arc<dyn Fn(Event) + Send + Sync>,
     download_only: bool,
     download: Arc<DownloadState>,
+    download_limit_bps: Arc<AtomicU32>,
+    upload_limit_bps: Arc<AtomicU32>,
 ) {
     let result = run_inner(
         &source,
@@ -559,6 +586,8 @@ fn run(
         Arc::clone(&notify),
         download_only,
         download,
+        download_limit_bps,
+        upload_limit_bps,
     );
     if let Err(reason) = result {
         if !stop.is_stopped() {
@@ -578,6 +607,8 @@ fn run_inner(
     notify: Arc<dyn Fn(Event) + Send + Sync>,
     download_only: bool,
     download: Arc<DownloadState>,
+    download_limit_bps: Arc<AtomicU32>,
+    upload_limit_bps: Arc<AtomicU32>,
 ) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -587,6 +618,8 @@ fn run_inner(
         .map_err(|err| format!("无法启动 BT 运行时：{err}"))?;
 
     let result = runtime.block_on(async {
+        let initial_download_limit = download_limit_bps.load(Ordering::Relaxed);
+        let initial_upload_limit = upload_limit_bps.load(Ordering::Relaxed);
         let meta_key = meta_key(source);
         let cached = read_cached_torrent(&config.meta_dir, &meta_key);
         let cached_hit = cached.is_some();
@@ -601,6 +634,11 @@ fn run_inner(
                     ..DhtSessionConfig::default()
                 }),
                 listen: Some(ListenerOptions::default()),
+                ratelimits: LimitsConfig {
+                    download_bps: NonZeroU32::new(initial_download_limit),
+                    upload_bps: NonZeroU32::new(initial_upload_limit),
+                    ..LimitsConfig::default()
+                },
                 ..SessionOptions::default()
             },
         )
@@ -803,6 +841,8 @@ fn run_inner(
         let mut subtitles_started = false;
 
         let mut interval = tokio::time::interval(PROGRESS_INTERVAL);
+        let mut applied_download_limit = initial_download_limit;
+        let mut applied_upload_limit = initial_upload_limit;
         loop {
             if stop.is_stopped() {
                 break;
@@ -821,6 +861,20 @@ fn run_inner(
             }
             tokio::select! {
                 _ = interval.tick() => {
+                    let requested = download_limit_bps.load(Ordering::Relaxed);
+                    if requested != applied_download_limit {
+                        session
+                            .ratelimits
+                            .set_download_bps(NonZeroU32::new(requested));
+                        applied_download_limit = requested;
+                    }
+                    let requested = upload_limit_bps.load(Ordering::Relaxed);
+                    if requested != applied_upload_limit {
+                        session
+                            .ratelimits
+                            .set_upload_bps(NonZeroU32::new(requested));
+                        applied_upload_limit = requested;
+                    }
                     if !download_only && download.requested() && !download.started() {
                         if let Err(reason) = download.start(&session, &handle).await {
                             notify(Event::Failed(reason));
@@ -1137,6 +1191,8 @@ mod tests {
             meta_dir: dir.join("meta"),
             subtitle_dir: dir.join("subs"),
             subtitle_tags: vec!["chs".to_owned()],
+            download_limit_bps: None,
+            upload_limit_bps: None,
         }
     }
 
@@ -1226,6 +1282,8 @@ mod tests {
             meta_dir: root.join("meta"),
             subtitle_dir: root.join("subs"),
             subtitle_tags: Vec::new(),
+            download_limit_bps: None,
+            upload_limit_bps: None,
         };
         std::fs::create_dir_all(&config.meta_dir).unwrap();
         std::fs::write(
@@ -1306,6 +1364,8 @@ mod tests {
             meta_dir: root.join("meta"),
             subtitle_dir: root.join("subs"),
             subtitle_tags: Vec::new(),
+            download_limit_bps: None,
+            upload_limit_bps: None,
         };
         std::fs::create_dir_all(&config.meta_dir).unwrap();
         std::fs::write(
@@ -1330,6 +1390,8 @@ mod tests {
                 }),
                 false,
                 Arc::new(DownloadState::default()),
+                Arc::new(AtomicU32::new(0)),
+                Arc::new(AtomicU32::new(0)),
             )
         });
 

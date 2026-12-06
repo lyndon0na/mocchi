@@ -30,6 +30,17 @@ Item {
     readonly property var subtitleLanguageOptions: [
         { "value": "auto", "label": "自动" }
     ].concat(languageChoices)
+    readonly property var bandwidthLimitOptions: [
+        { "value": 0, "label": "不限速" },
+        { "value": 512, "label": "512 KB/s" },
+        { "value": 1024, "label": "1 MB/s" },
+        { "value": 2048, "label": "2 MB/s" },
+        { "value": 4096, "label": "4 MB/s" },
+        { "value": 8192, "label": "8 MB/s" },
+        { "value": 16384, "label": "16 MB/s" },
+        { "value": 32768, "label": "32 MB/s" },
+        { "value": 65536, "label": "64 MB/s" }
+    ]
     signal bangumiLoginRequested()
     signal bangumiLogoutRequested()
 
@@ -236,6 +247,84 @@ Item {
                         Label {
                             Layout.fillWidth: true
                             text: "关闭后磁力与选集直接走 BT，已保存的 PikPak 账号仍会保留。"
+                            color: theme.textMuted
+                            font.pixelSize: theme.fontMeta
+                            wrapMode: Text.Wrap
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.topMargin: theme.gapSm
+                            spacing: theme.gapMd
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: "全局下载限速"
+                                color: theme.textMuted
+                                font.pixelSize: theme.fontBody
+                            }
+
+                            ComboBox {
+                                id: downloadLimitBox
+
+                                Layout.preferredWidth: 200
+                                model: page.bandwidthLimitOptions
+                                textRole: "label"
+                                valueRole: "value"
+                                focusPolicy: Qt.NoFocus
+
+                                Component.onCompleted: syncFromBackend()
+                                onActivated: if (page.backend)
+                                    page.backend.setDownloadLimitKbps(currentValue)
+
+                                function syncFromBackend() {
+                                    if (!page.backend)
+                                        return
+                                    var index = indexOfValue(page.backend.downloadLimitKbps)
+                                    if (index >= 0 && index !== currentIndex)
+                                        currentIndex = index
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: theme.gapMd
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: "全局上传限速"
+                                color: theme.textMuted
+                                font.pixelSize: theme.fontBody
+                            }
+
+                            ComboBox {
+                                id: uploadLimitBox
+
+                                Layout.preferredWidth: 200
+                                model: page.bandwidthLimitOptions
+                                textRole: "label"
+                                valueRole: "value"
+                                focusPolicy: Qt.NoFocus
+
+                                Component.onCompleted: syncFromBackend()
+                                onActivated: if (page.backend)
+                                    page.backend.setUploadLimitKbps(currentValue)
+
+                                function syncFromBackend() {
+                                    if (!page.backend)
+                                        return
+                                    var index = indexOfValue(page.backend.uploadLimitKbps)
+                                    if (index >= 0 && index !== currentIndex)
+                                        currentIndex = index
+                                }
+                            }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: "所有 BT 下载与 PikPak 串流共享下载额度，所有 BT 上传"
+                                  + "共享上传额度；多个任务同时运行时会均分。"
                             color: theme.textMuted
                             font.pixelSize: theme.fontMeta
                             wrapMode: Text.Wrap

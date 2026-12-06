@@ -11,7 +11,7 @@ use ani_bt::{
     cached_ranges, local_cache, Config as BtConfig, Event as BtEvent, Session as BtSession,
 };
 
-use crate::downloads::{self, DownloadDraft};
+use crate::downloads::{self, BandwidthShares, DownloadDraft, ForegroundTransfers};
 use crate::history::{is_finished, HistoryItem, HistoryStore};
 use crate::media::{
     episode_key, episode_number, is_magnet, playback_episode, source_episode_hint, PlaybackMeta,
@@ -78,6 +78,8 @@ pub mod qobject {
         #[qproperty(bool, local_watch_uncollected, cxx_name = "localWatchUncollected", READ, NOTIFY = changed)]
         #[qproperty(bool, auto_play_next, cxx_name = "autoPlayNext", READ, NOTIFY = changed)]
         #[qproperty(bool, pikpak_enabled, cxx_name = "pikpakEnabled", READ, NOTIFY = changed)]
+        #[qproperty(i32, download_limit_kbps, cxx_name = "downloadLimitKbps", READ, NOTIFY = changed)]
+        #[qproperty(i32, upload_limit_kbps, cxx_name = "uploadLimitKbps", READ, NOTIFY = changed)]
         #[qproperty(bool, ended, READ, NOTIFY = changed)]
         #[qproperty(bool, bt_active, cxx_name = "btActive", READ, NOTIFY = changed)]
         #[qproperty(f64, bt_progress, cxx_name = "btProgress", READ, NOTIFY = changed)]
@@ -356,6 +358,14 @@ pub mod qobject {
         fn set_pikpak_enabled(self: Pin<&mut Self>, enabled: bool);
 
         #[qinvokable]
+        #[cxx_name = "setDownloadLimitKbps"]
+        fn set_download_limit_kbps(self: Pin<&mut Self>, kbps: i32);
+
+        #[qinvokable]
+        #[cxx_name = "setUploadLimitKbps"]
+        fn set_upload_limit_kbps(self: Pin<&mut Self>, kbps: i32);
+
+        #[qinvokable]
         #[cxx_name = "stop"]
         fn stop(self: Pin<&mut Self>);
 
@@ -438,6 +448,8 @@ pub struct PlayerRust {
     local_watch_uncollected: bool,
     auto_play_next: bool,
     pikpak_enabled: bool,
+    download_limit_kbps: i32,
+    upload_limit_kbps: i32,
     ended: bool,
     bt_active: bool,
     bt_progress: f64,
@@ -489,13 +501,15 @@ pub struct PlayerRust {
 impl Default for PlayerRust {
     fn default() -> Self {
         let history = HistoryStore::new();
+        let prefs = PlayerPrefsStore::new();
+        let saved = prefs.prefs().clone();
         if let Ok(mut manager) = downloads::service().lock() {
             manager.set_history(history.entries().to_vec());
+            manager.set_download_limit_bps(kbps_to_bps(saved.download_limit_kbps));
+            manager.set_upload_limit_bps(kbps_to_bps(saved.upload_limit_kbps));
         }
         let continue_json = history_json(&history);
         let home_hidden = crate::home_hidden::HomeHiddenStore::new();
-        let prefs = PlayerPrefsStore::new();
-        let saved = prefs.prefs().clone();
         Self {
             status: QString::from("打开一个本地视频开始"),
             title: QString::default(),
@@ -528,6 +542,8 @@ impl Default for PlayerRust {
             local_watch_uncollected: saved.local_watch_uncollected,
             auto_play_next: saved.auto_play_next,
             pikpak_enabled: saved.pikpak_enabled,
+            download_limit_kbps: saved.download_limit_kbps,
+            upload_limit_kbps: saved.upload_limit_kbps,
             ended: false,
             bt_active: false,
             bt_progress: 0.0,
@@ -725,6 +741,18 @@ fn speed_text(bytes_per_second: u64) -> String {
     }
 }
 
+fn kbps_to_bps(kbps: i32) -> Option<u32> {
+    let kbps = kbps.clamp(0, crate::player_prefs::MAX_BANDWIDTH_LIMIT_KBPS);
+    (kbps > 0).then(|| (kbps as u32).saturating_mul(1024))
+}
+
+fn plan_transfer_bandwidth(foreground: ForegroundTransfers) -> BandwidthShares {
+    downloads::service()
+        .lock()
+        .map(|mut manager| manager.plan_bandwidth(foreground))
+        .unwrap_or_default()
+}
+
 fn bt_status_text(progress: f64, bytes_per_second: u64, note: &str) -> String {
     let mut text = format!("BT 缓存 {:.0}%", progress * 100.0);
     if bytes_per_second > 0 {
@@ -806,6 +834,8 @@ impl PlayerRust {
             local_watch_uncollected: self.local_watch_uncollected,
             auto_play_next: self.auto_play_next,
             pikpak_enabled: self.pikpak_enabled,
+            download_limit_kbps: self.download_limit_kbps,
+            upload_limit_kbps: self.upload_limit_kbps,
             sub_font_size: self.sub_font_size,
             sub_pos: self.sub_position,
             sub_color: self.sub_color.to_string(),
@@ -819,6 +849,36 @@ impl PlayerRust {
         }
         self.prefs_dirty = false;
         self.prefs_saved_at = Instant::now();
+    }
+
+    fn foreground_transfers(&self) -> ForegroundTransfers {
+        ForegroundTransfers {
+            bt_download: self.bt_active && self.bt.is_some() && !self.local_cache_complete,
+            bt_upload: self.bt_active && self.bt.is_some(),
+            pikpak_download: self.pikpak_proxy.is_some(),
+        }
+    }
+
+    fn apply_bandwidth_shares(&mut self, foreground: ForegroundTransfers, shares: BandwidthShares) {
+        if let Some(session) = self.bt.as_ref() {
+            session.set_download_limit_bps(if foreground.bt_download {
+                shares.player_download
+            } else {
+                None
+            });
+            session.set_upload_limit_bps(if foreground.bt_upload {
+                shares.player_upload
+            } else {
+                None
+            });
+        }
+        if let Some(proxy) = self.pikpak_proxy.as_ref() {
+            proxy.set_download_limit_bps(if foreground.pikpak_download {
+                shares.player_download
+            } else {
+                None
+            });
+        }
     }
 
     fn record_progress(&mut self, position: u64, duration: u64, completed: bool) -> bool {
@@ -1338,13 +1398,26 @@ impl PlayerRust {
                             )
                         })
                         .unwrap_or(false);
+                    let proxy_download_limit = if stream_disabled {
+                        None
+                    } else {
+                        let mut foreground = self.foreground_transfers();
+                        foreground.pikpak_download = true;
+                        plan_transfer_bandwidth(foreground).player_download
+                    };
                     let play_url = if stream_disabled {
                         eprintln!("[ani-qt] ANI_PIKPAK_STREAM 已关闭本地多连接串流，使用直链");
                         settings.cache_pause_wait = Some(0.5);
                         direct_url
                     } else {
-                        match RangeProxy::start_with_relink(&urls, size, &file_name, prime, relink)
-                        {
+                        match RangeProxy::start_with_relink(
+                            &urls,
+                            size,
+                            &file_name,
+                            prime,
+                            relink,
+                            proxy_download_limit,
+                        ) {
                             Ok(proxy) => {
                                 let local = proxy.url().to_owned();
                                 eprintln!(
@@ -1862,6 +1935,16 @@ impl qobject::Player {
         if let Ok(mut queue) = locked {
             queue.clear();
         }
+        drop(rust);
+        self.as_mut().sync_bandwidth();
+    }
+
+    fn sync_bandwidth(mut self: Pin<&mut Self>) {
+        let foreground = self.as_ref().rust().foreground_transfers();
+        let shares = plan_transfer_bandwidth(foreground);
+        self.as_mut()
+            .rust_mut()
+            .apply_bandwidth_shares(foreground, shares);
     }
 
     /// 结束当前会话：先落历史，再停 mpv、PikPak 与 BT。
@@ -2643,7 +2726,15 @@ impl qobject::Player {
         let local_cache_complete =
             local_cache(&BtConfig::from_env(), &source, episode_hint).is_complete();
 
+        let foreground = ForegroundTransfers {
+            bt_download: !local_cache_complete,
+            bt_upload: true,
+            pikpak_download: false,
+        };
+        let shares = plan_transfer_bandwidth(foreground);
         let mut config = BtConfig::from_env();
+        config.download_limit_bps = shares.player_download;
+        config.upload_limit_bps = shares.player_upload;
         let preferred = PreferredLanguage::parse(&self.sub_lang.to_string()).tags();
         if !preferred.names.is_empty() {
             config.subtitle_tags = preferred.names;
@@ -2965,6 +3056,40 @@ impl qobject::Player {
             rust.pikpak_enabled = enabled;
             rust.save_prefs();
         }
+        self.as_mut().notify();
+    }
+
+    pub fn set_download_limit_kbps(mut self: Pin<&mut Self>, kbps: i32) {
+        let kbps = kbps.clamp(0, crate::player_prefs::MAX_BANDWIDTH_LIMIT_KBPS);
+        let limit = kbps_to_bps(kbps);
+        {
+            let mut rust = self.as_mut().rust_mut();
+            if rust.download_limit_kbps != kbps {
+                rust.download_limit_kbps = kbps;
+                rust.save_prefs();
+            }
+        }
+        if let Ok(mut manager) = downloads::service().lock() {
+            manager.set_download_limit_bps(limit);
+        }
+        self.as_mut().sync_bandwidth();
+        self.as_mut().notify();
+    }
+
+    pub fn set_upload_limit_kbps(mut self: Pin<&mut Self>, kbps: i32) {
+        let kbps = kbps.clamp(0, crate::player_prefs::MAX_BANDWIDTH_LIMIT_KBPS);
+        let limit = kbps_to_bps(kbps);
+        {
+            let mut rust = self.as_mut().rust_mut();
+            if rust.upload_limit_kbps != kbps {
+                rust.upload_limit_kbps = kbps;
+                rust.save_prefs();
+            }
+        }
+        if let Ok(mut manager) = downloads::service().lock() {
+            manager.set_upload_limit_bps(limit);
+        }
+        self.as_mut().sync_bandwidth();
         self.as_mut().notify();
     }
 
@@ -3346,6 +3471,7 @@ impl qobject::Player {
                 self.as_mut().start_auto_candidate(index, None);
             }
         }
+        self.as_mut().sync_bandwidth();
         if changed {
             self.as_mut().notify();
         }

@@ -12,6 +12,7 @@ use crate::store;
 const STORE_VERSION: u32 = 1;
 pub const DEFAULT_VOLUME: i32 = 80;
 pub const DEFAULT_SPEED: f64 = 1.0;
+pub const MAX_BANDWIDTH_LIMIT_KBPS: i32 = 1_048_576;
 
 fn default_true() -> bool {
     true
@@ -55,6 +56,12 @@ pub struct PlayerPrefs {
     /// 是否优先使用 PikPak 秒传取链；关闭后磁力一律走 BT。
     #[serde(default = "default_true")]
     pub pikpak_enabled: bool,
+    /// 全局下载限速；0 表示不限速。
+    #[serde(default)]
+    pub download_limit_kbps: i32,
+    /// BT 上传限速；0 表示不限速。
+    #[serde(default)]
+    pub upload_limit_kbps: i32,
     #[serde(default = "default_sub_font_size")]
     pub sub_font_size: i32,
     #[serde(default = "default_sub_pos")]
@@ -84,6 +91,8 @@ impl Default for PlayerPrefs {
             local_watch_uncollected: true,
             auto_play_next: true,
             pikpak_enabled: true,
+            download_limit_kbps: 0,
+            upload_limit_kbps: 0,
             sub_font_size: default_sub_font_size(),
             sub_pos: default_sub_pos(),
             sub_color: default_sub_color(),
@@ -103,6 +112,8 @@ impl PlayerPrefs {
         } else {
             DEFAULT_SPEED
         };
+        self.download_limit_kbps = self.download_limit_kbps.clamp(0, MAX_BANDWIDTH_LIMIT_KBPS);
+        self.upload_limit_kbps = self.upload_limit_kbps.clamp(0, MAX_BANDWIDTH_LIMIT_KBPS);
         self.sub_font_size = self.sub_font_size.clamp(
             i32::from(settings::SUB_FONT_SIZE_MIN),
             i32::from(settings::SUB_FONT_SIZE_MAX),
@@ -199,6 +210,8 @@ mod tests {
                 local_watch_uncollected: false,
                 auto_play_next: false,
                 pikpak_enabled: false,
+                download_limit_kbps: MAX_BANDWIDTH_LIMIT_KBPS + 1,
+                upload_limit_kbps: MAX_BANDWIDTH_LIMIT_KBPS + 1,
                 sub_font_size: 1,
                 sub_pos: 999,
                 sub_color: "not-a-color".to_owned(),
@@ -217,6 +230,11 @@ mod tests {
         assert!(!reloaded.prefs().local_watch_uncollected);
         assert!(!reloaded.prefs().auto_play_next);
         assert!(!reloaded.prefs().pikpak_enabled);
+        assert_eq!(
+            reloaded.prefs().download_limit_kbps,
+            MAX_BANDWIDTH_LIMIT_KBPS
+        );
+        assert_eq!(reloaded.prefs().upload_limit_kbps, MAX_BANDWIDTH_LIMIT_KBPS);
         assert_eq!(
             reloaded.prefs().sub_font_size,
             i32::from(settings::SUB_FONT_SIZE_MIN)
@@ -286,6 +304,8 @@ mod tests {
         assert!(prefs.local_watch_uncollected);
         assert!(prefs.auto_play_next);
         assert!(prefs.pikpak_enabled);
+        assert_eq!(prefs.download_limit_kbps, 0);
+        assert_eq!(prefs.upload_limit_kbps, 0);
         let _ = fs::remove_dir_all(&dir);
     }
 }
