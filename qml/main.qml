@@ -133,6 +133,18 @@ ApplicationWindow {
         route = detailReturnRoute
     }
 
+    // 侧栏从上到下的页面顺序，用来判断纵向转场方向。
+    function routeOrder(route) {
+        switch (route) {
+        case 0: return 0
+        case 5: return 1
+        case 1: return 2
+        case 6: return 3
+        case 4: return 4
+        default: return -1
+        }
+    }
+
     // 详情页只做横向滑入，避免和淡入叠成竖向移动的观感。
     function setPageTransition(fromRoute, toRoute) {
         if (toRoute === 2 && fromRoute !== 2) {
@@ -144,8 +156,14 @@ ApplicationWindow {
             pageLift = 0
             pageFadeFrom = 0.5
         } else {
+            var fromOrder = routeOrder(fromRoute)
+            var toOrder = routeOrder(toRoute)
             pageSlide = 0
-            pageLift = theme.motionPageLift
+            // 切到侧栏下方的页面时从下往上滑入，切到上方时从上往下滑入。
+            pageLift = fromOrder < 0 || toOrder < 0 || fromOrder === toOrder
+                ? 0
+                : (toOrder > fromOrder
+                    ? theme.motionPageLift : -theme.motionPageLift)
             pageFadeFrom = 0
         }
     }
