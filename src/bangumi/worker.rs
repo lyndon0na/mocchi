@@ -12,12 +12,16 @@ use crate::bangumi::auth::{AuthError, SessionManager, SessionView};
 use crate::bangumi::cache::Cache;
 use crate::bangumi::model::{
     CalendarDay, CollectionCard, CommentItem, Episode, EpisodeItem, Page, SubjectCard,
-    SubjectDetail, SubjectSummary, SubjectView, UserCollection,
+    SubjectCharacter, SubjectDetail, SubjectRecItem, SubjectRelationItem, SubjectSummary,
+    SubjectView, UserCollection,
 };
 use crate::bangumi::on_deck::{
     build_backlog, build_on_deck_at, main_episodes, BacklogItem, OnDeckItem,
 };
-use crate::bangumi::snapshot::{CollectionSnapshot, PendingEpisodeWatch, SnapshotStore};
+use crate::bangumi::snapshot::{
+    subject_characters_key, subject_relations_key, subject_recs_key, CollectionSnapshot,
+    PendingEpisodeWatch, SnapshotStore,
+};
 use crate::bangumi::thumbnails::ThumbnailResolver;
 
 const SEARCH_LIMIT: i32 = 24;
@@ -35,6 +39,8 @@ const ON_DECK_COLLECTION_LIMIT: i32 = 50;
 const EPISODE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 /// 吐槽更新不快，半小时内复用；进详情或切集时不重复拉整页。
 const COMMENT_TTL: Duration = Duration::from_secs(30 * 60);
+/// 角色 / 关联 / 推荐变化很慢，但角色与关联可能随 wiki 编辑更新，保留一天。
+const SUBJECT_EXTRAS_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const ON_DECK_EPISODE_TTL: Duration = Duration::from_secs(60 * 60);
 const CALENDAR_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 /// 探索页首屏变化很慢，20 分钟内直接复用；更旧的缓存先展示再后台刷新。
@@ -133,6 +139,10 @@ pub enum Command {
     },
     EpisodeComments {
         episode_id: i32,
+        generation: u64,
+    },
+    SubjectExtras {
+        id: i32,
         generation: u64,
     },
     OnDeck {
@@ -277,6 +287,15 @@ pub enum Event {
         total: i32,
         cached: bool,
         error: Option<String>,
+        final_event: bool,
+    },
+    SubjectExtras {
+        generation: u64,
+        id: i32,
+        characters: Option<Vec<SubjectCharacter>>,
+        characters_total: i32,
+        relations: Option<Vec<SubjectRelationItem>>,
+        recs: Option<Vec<SubjectRecItem>>,
         final_event: bool,
     },
     EpisodeThumbnails {
@@ -995,6 +1014,8 @@ impl Worker {
         let key = format!("subject-{id}");
         let cached = self.cache.load::<SubjectDetail>(&key, SUBJECT_TTL);
         if let Some(cached) = cached {
+            // 旧缓存没有 rating.count 时分布全是 0，即使未过 TTL 也要重取。
+            let fresh = cached.fresh && !cached.data.needs_rating_refresh();
             let view = SubjectView::from(&cached.data);
             self.emit(Event::Subject {
                 generation,
@@ -1002,9 +1023,9 @@ impl Worker {
                 view: Some(view),
                 cached: true,
                 error: None,
-                final_event: cached.fresh,
+                final_event: fresh,
             });
-            if cached.fresh {
+            if fresh {
                 return;
             }
         }
@@ -1032,6 +1053,112 @@ impl Worker {
                 });
             }
         }
+    }
+
+    /// 详情页扩展模块（角色 / 关联 / 推荐）：需要登录，失败或未登录时
+    /// 静默返回空数据，不写入错误也不打断主详情。
+    fn subject_extras(&mut self, id: i32, generation: u64) {
+        if id <= 0 {
+            self.emit(Event::SubjectExtras {
+                generation,
+                id,
+                characters: Some(Vec::new()),
+                characters_total: 0,
+                relations: Some(Vec::new()),
+                recs: Some(Vec::new()),
+                final_event: true,
+            });
+            return;
+        }
+
+        // v3 缓存：角色改用竖版 small 小图并保存 total，关联 / 推荐已过滤为非动画。
+        let characters_key = subject_characters_key(id);
+        let relations_key = subject_relations_key(id);
+        let recs_key = subject_recs_key(id);
+        let cached_characters = self
+            .cache
+            .load::<Page<SubjectCharacter>>(&characters_key, SUBJECT_EXTRAS_TTL);
+        let cached_relations = self
+            .cache
+            .load::<Vec<SubjectRelationItem>>(&relations_key, SUBJECT_EXTRAS_TTL);
+        let cached_recs = self
+            .cache
+            .load::<Vec<SubjectRecItem>>(&recs_key, SUBJECT_EXTRAS_TTL);
+        let all_fresh = cached_characters.as_ref().is_some_and(|cached| cached.fresh)
+            && cached_relations.as_ref().is_some_and(|cached| cached.fresh)
+            && cached_recs.as_ref().is_some_and(|cached| cached.fresh);
+        let has_cached = cached_characters.is_some()
+            || cached_relations.is_some()
+            || cached_recs.is_some();
+        if has_cached {
+            self.emit(Event::SubjectExtras {
+                generation,
+                id,
+                characters: cached_characters
+                    .as_ref()
+                    .map(|cached| cached.data.data.clone()),
+                characters_total: cached_characters
+                    .as_ref()
+                    .map(|cached| cached.data.total)
+                    .unwrap_or(0),
+                relations: cached_relations.as_ref().map(|cached| cached.data.clone()),
+                recs: cached_recs.as_ref().map(|cached| cached.data.clone()),
+                final_event: all_fresh,
+            });
+            if all_fresh {
+                return;
+            }
+        }
+
+        if self.sessions.view().is_none() {
+            self.emit(Event::SubjectExtras {
+                generation,
+                id,
+                characters: None,
+                characters_total: 0,
+                relations: None,
+                recs: None,
+                final_event: true,
+            });
+            return;
+        }
+
+        let need_characters = cached_characters.is_none_or(|cached| !cached.fresh);
+        let need_relations = cached_relations.is_none_or(|cached| !cached.fresh);
+        let need_recs = cached_recs.is_none_or(|cached| !cached.fresh);
+
+        let mut characters = None;
+        let mut characters_total = 0;
+        if need_characters {
+            if let Ok(page) = self.with_auth(|api, token| api.subject_characters(id, token)) {
+                characters_total = page.total;
+                let _ = self.cache.store(&characters_key, &page);
+                characters = Some(page.data);
+            }
+        }
+        let mut relations = None;
+        if need_relations {
+            if let Ok(items) = self.with_auth(|api, token| api.subject_relations(id, token)) {
+                let _ = self.cache.store(&relations_key, &items);
+                relations = Some(items);
+            }
+        }
+        let mut recs = None;
+        if need_recs {
+            if let Ok(items) = self.with_auth(|api, token| api.subject_recs(id, token)) {
+                let _ = self.cache.store(&recs_key, &items);
+                recs = Some(items);
+            }
+        }
+        self.emit(Event::SubjectExtras {
+            generation,
+            id,
+            characters,
+            characters_total,
+            relations,
+            recs,
+            final_event: true,
+        });
     }
 
     fn episodes(&mut self, id: i32, offset: i32, generation: u64) {
@@ -1833,6 +1960,7 @@ fn run(receiver: Receiver<Command>, events: Arc<Mutex<Vec<Event>>>) {
             Command::EpisodeThumbnails { id, generation } => {
                 worker.episode_thumbnails(id, generation)
             }
+            Command::SubjectExtras { id, generation } => worker.subject_extras(id, generation),
             Command::EpisodeComments {
                 episode_id,
                 generation,
@@ -2294,6 +2422,237 @@ mod tests {
                 "sign": ""
             }));
         })
+    }
+
+    #[test]
+    fn subject_extras_uses_auth_and_failure_stays_silent() {
+        let server = MockServer::start();
+        let me = mock_me(&server);
+        let characters = server.mock(|when, then| {
+            when.method(GET)
+                .path("/p1/subjects/12/characters")
+                .query_param("limit", "100")
+                .query_param("offset", "0")
+                .header("authorization", "Bearer token");
+            then.status(200).json_body(serde_json::json!({
+                "total": 1,
+                "data": [{
+                    "character": {
+                        "id": 7,
+                        "name": "Alice",
+                        "nameCN": "爱丽丝",
+                        "role": 1,
+                        "images": {"medium": "https://example.invalid/alice.jpg"}
+                    },
+                    "casts": [{"relation": 0, "person": {"name": "Aoi", "nameCN": "葵"}}],
+                    "type": 1,
+                    "order": 0
+                }]
+            }));
+        });
+        let relations = server.mock(|when, then| {
+            when.method(GET)
+                .path("/p1/subjects/12/relations")
+                .query_param("limit", "50")
+                .query_param("type", "2")
+                .header("authorization", "Bearer token");
+            then.status(403).json_body(serde_json::json!({"error": "forbidden"}));
+        });
+        let recs = server.mock(|when, then| {
+            when.method(GET)
+                .path("/p1/subjects/12/recs")
+                .query_param("limit", "10")
+                .header("authorization", "Bearer token");
+            then.status(200).json_body(serde_json::json!({
+                "total": 1,
+                "data": [{
+                    "subject": {
+                        "id": 10,
+                        "type": 2,
+                        "name": "Similar",
+                        "nameCN": "相似",
+                        "images": {"common": "https://example.invalid/sim.jpg"},
+                        "info": "12话 / 2023-04-02",
+                        "rating": {"score": 7.5, "rank": 10, "total": 100}
+                    },
+                    "sim": 9,
+                    "count": 0
+                }]
+            }));
+        });
+        let (mut worker, events) = replay_worker(&server);
+        worker.restore_session();
+        me.assert();
+        events.lock().expect("events").clear();
+
+        worker.subject_extras(12, 7);
+        characters.assert();
+        relations.assert();
+        recs.assert();
+
+        let events = events.lock().expect("events");
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            Event::SubjectExtras {
+                generation,
+                id,
+                characters,
+                characters_total,
+                relations,
+                recs,
+                final_event,
+            } => {
+                assert_eq!(*generation, 7);
+                assert_eq!(*id, 12);
+                assert_eq!(characters.as_ref().map(Vec::len), Some(1));
+                assert_eq!(*characters_total, 1);
+                assert!(relations.is_none());
+                assert_eq!(recs.as_ref().map(Vec::len), Some(1));
+                assert_eq!(recs.as_ref().map(|items| items[0].sim), Some(90));
+                assert!(*final_event);
+            }
+            _ => panic!("expected SubjectExtras event"),
+        }
+    }
+
+    #[test]
+    fn subject_extras_skips_network_without_session() {
+        let server = MockServer::start();
+        let characters = server.mock(|when, then| {
+            when.method(GET).path("/p1/subjects/12/characters");
+            then.status(200).json_body(serde_json::json!({}));
+        });
+        let (mut worker, events) = replay_worker(&server);
+        worker.subject_extras(12, 3);
+        assert_eq!(characters.calls(), 0);
+        let events = events.lock().expect("events");
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            Event::SubjectExtras {
+                generation,
+                id,
+                characters,
+                characters_total,
+                relations,
+                recs,
+                final_event,
+            } => {
+                assert_eq!(*generation, 3);
+                assert_eq!(*id, 12);
+                assert!(characters.is_none());
+                assert_eq!(*characters_total, 0);
+                assert!(relations.is_none());
+                assert!(recs.is_none());
+                assert!(*final_event);
+            }
+            _ => panic!("expected SubjectExtras event"),
+        }
+    }
+
+    #[test]
+    fn subject_refetches_cached_detail_when_rating_counts_missing() {
+        let server = MockServer::start();
+        let fresh = server.mock(|when, then| {
+            when.method(GET).path("/p1/subjects/630160");
+            then.status(200).json_body(serde_json::json!({
+                "id": 630160,
+                "type": 2,
+                "name": "ダークサモナーとデキている",
+                "nameCN": "黑暗召唤师在地下恋爱中",
+                "rating": {
+                    "rank": 6369,
+                    "total": 620,
+                    "score": 6.28,
+                    "count": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+                }
+            }));
+        });
+        let dir = tempfile::tempdir().expect("tempdir");
+        let old = serde_json::json!({
+            "version": 1,
+            "cached_at": crate::store::now_secs(),
+            "data": {
+                "id": 630160,
+                "type": 2,
+                "name": "ダークサモナーとデキている",
+                "name_cn": "黑暗召唤师在地下恋爱中",
+                "rating": {"rank": 6369, "total": 620, "score": 6.28}
+            }
+        });
+        std::fs::write(
+            dir.path().join("subject-630160.json"),
+            serde_json::to_vec(&old).expect("old cache json"),
+        )
+        .expect("seed old cache");
+        let cache = Cache::at(dir.path());
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let mut worker = Worker {
+            api: BangumiClient::for_test(server.base_url()),
+            airtime: crate::bangumi::airtime::AirtimeResolver::disabled(),
+            thumbs: ThumbnailResolver::disabled(),
+            sessions: SessionManager::with_store(Box::new(MemoryStore::with_secret(
+                &stored_session(),
+            ))),
+            cache: Cache::at(dir.path()),
+            snapshot: SnapshotStore::at(cache),
+            events: Arc::clone(&events),
+        };
+
+        worker.subject(630160, 9);
+        fresh.assert();
+        assert_eq!(fresh.calls(), 1);
+        {
+            let events = events.lock().expect("events");
+            assert_eq!(events.len(), 2);
+            match &events[0] {
+                Event::Subject {
+                    cached,
+                    final_event,
+                    view,
+                    ..
+                } => {
+                    assert!(*cached);
+                    assert!(!*final_event);
+                    let view = view.as_ref().expect("cached view");
+                    assert_eq!(view.rating_counts.iter().sum::<i32>(), 0);
+                }
+                _ => panic!("expected cached subject event"),
+            }
+            match &events[1] {
+                Event::Subject {
+                    cached,
+                    final_event,
+                    view,
+                    ..
+                } => {
+                    assert!(!*cached);
+                    assert!(*final_event);
+                    let view = view.as_ref().expect("fresh view");
+                    assert_eq!(view.rating_counts, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+                }
+                _ => panic!("expected fresh subject event"),
+            }
+        }
+
+        // 新写入的缓存带回 count 后，下一次应直接命中新鲜缓存而不再请求。
+        worker.subject(630160, 10);
+        assert_eq!(fresh.calls(), 1);
+        let events = events.lock().expect("events");
+        assert_eq!(events.len(), 3);
+        match &events[2] {
+            Event::Subject {
+                cached,
+                final_event,
+                view,
+                ..
+            } => {
+                assert!(*cached);
+                assert!(*final_event);
+                let view = view.as_ref().expect("refreshed cache view");
+                assert_eq!(view.rating_counts, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+            }
+            _ => panic!("expected cached subject event"),
+        }
     }
 
     #[test]

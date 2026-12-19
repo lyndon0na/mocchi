@@ -17,6 +17,18 @@ Item {
     property var episodeStates: ({})
     property var metaItems: []
     property var tagItems: []
+    property var infoItems: []
+    property var metaChips: []
+    property var characters: []
+    property var relations: []
+    property var recs: []
+    property string lastCharactersJson: ""
+    property string lastRelationsJson: ""
+    property string lastRecsJson: ""
+    property color coverPrimary: "transparent"
+    property color coverSecondary: "transparent"
+    property bool hasCoverColor: false
+    property string lastCoverUrl: ""
     property int activeType: 0
     readonly property bool episodesLoading: bangumi ? bangumi.episodesLoading === true : false
     readonly property bool bangumiBusy: bangumi ? bangumi.busy === true : false
@@ -55,22 +67,20 @@ Item {
     signal back()
     signal playRequested()
     signal nextEpisodeReady(var item)
+    signal openSubject(int id)
 
-    // 详情内容列最大 1600：窗口再宽也不拉伸横幅与卡片，只增加两侧留白。
-    readonly property real contentWidth: Math.min(page.width, 1600)
-    // 横幅高度按内容宽度取比例，同时给矮窗口留出剧集区：保底 280，最多 460。
-    readonly property int heroHeight: Math.round(Math.max(280, Math.min(460,
-        Math.min(contentWidth * 0.3, page.height * 0.55))))
-    // 标题随内容宽度小幅放大：900 宽约 28px，1180 约 30px，1600 约 32px。
-    readonly property int titleSize: Math.round(28 + Math.max(0, Math.min(1,
-        (contentWidth - 900) / 540)) * 4)
-    // 封面按横幅高度等比放大，宽度保持 1:1.414 的画面比例。
-    readonly property real posterHeight: Math.max(160, Math.round(heroHeight * 0.62))
-    readonly property real posterWidth: Math.round(posterHeight / 1.414)
+    // 宽窗口采用左窄栏常驻 + 右主栏独立滚动；窄窗口回退为单栏纵向排列。
+    readonly property bool wideLayout: page.width >= 840
+    readonly property real sideWidth: Math.max(300,
+        Math.min(332, Math.round(page.width * 0.32)))
+    readonly property real mainPadding: page.wideLayout ? 22 : 16
+    readonly property real mainWidth: page.wideLayout
+        ? Math.max(0, page.width - page.sideWidth - 1) : page.width
+    readonly property real mainContentWidth: Math.max(0, page.mainWidth - page.mainPadding * 2)
     readonly property int totalEpisodes: subject && subject.total_episodes > 0
         ? subject.total_episodes : 0
     // 预留滚动条宽度，避免最右一列被悬浮滚动条压住。
-    readonly property real gridWidth: Math.max(0, contentWidth - theme.gapLg * 2
+    readonly property real gridWidth: Math.max(0, page.mainContentWidth
                                                - theme.scrollBarThickness)
     // 只有本篇可能带 AniList 缩略图；其余分类固定用紧凑网格。
     readonly property bool episodeThumbsActive: activeType === 0
@@ -115,11 +125,41 @@ Item {
         }
     }
 
+    function seasonLabelFromDate(date) {
+        var text = String(date || "")
+        if (text.length < 7)
+            return ""
+        var year = Number(text.slice(0, 4))
+        var month = Number(text.slice(5, 7))
+        if (!isFinite(year) || !isFinite(month) || year < 1900 || month < 1 || month > 12)
+            return ""
+        return year + " 年 " + month + " 月"
+    }
+
+    function resetCoverPalette() {
+        hasCoverColor = false
+        coverPrimary = "transparent"
+        coverSecondary = "transparent"
+    }
+
+    function refreshCoverPalette() {
+        var cover = subject && subject.cover ? subject.cover : ""
+        if (cover === lastCoverUrl)
+            return
+        lastCoverUrl = cover
+        resetCoverPalette()
+        if (cover.length > 0 && typeof CoverPalette !== "undefined" && CoverPalette)
+            CoverPalette.sample(cover)
+    }
+
     function refreshSubject() {
         subject = parseObject(bangumi.subjectJson)
+        refreshCoverPalette()
         if (!subject) {
             metaItems = []
+            metaChips = []
             tagItems = []
+            infoItems = []
             return
         }
         var meta = []
@@ -135,12 +175,75 @@ Item {
             meta.push("排名 " + subject.rank)
         metaItems = meta
 
+        var chips = []
+        if (subject.date)
+            chips.push(subject.date)
+        var episodesCount = subject.total_episodes > 0
+            ? subject.total_episodes : subject.eps
+        if (episodesCount > 0)
+            chips.push(episodesCount + " 集")
+        if (subject.platform)
+            chips.push(subject.platform)
+        var season = seasonLabelFromDate(subject.date)
+        if (season.length > 0)
+            chips.push(season)
+        metaChips = chips
+
         var tags = []
-        if (Array.isArray(subject.tags))
-            tags = tags.concat(subject.tags)
-        if (Array.isArray(subject.meta_tags))
-            tags = tags.concat(subject.meta_tags)
-        tagItems = tags.slice(0, 24)
+        var seen = {}
+        function addTag(value) {
+            if (value === undefined || value === null)
+                return
+            var text = String(value).trim()
+            if (text.length === 0 || seen[text])
+                return
+            seen[text] = true
+            tags.push(text)
+        }
+        if (Array.isArray(subject.tags)) {
+            for (var i = 0; i < subject.tags.length; i++)
+                addTag(subject.tags[i])
+        }
+        if (Array.isArray(subject.meta_tags)) {
+            for (var j = 0; j < subject.meta_tags.length; j++)
+                addTag(subject.meta_tags[j])
+        }
+        tagItems = tags
+
+        var infobox = subject.infobox && typeof subject.infobox === "object"
+            ? subject.infobox : ({})
+        var preferred = ["话数", "放送开始", "放送星期", "动画制作", "原作",
+            "系列构成", "角色设计", "音乐", "导演", "脚本", "分镜", "演出",
+            "人物设定", "美术监督", "作画监督", "音响总监", "色彩设计",
+            "摄影监督", "剪辑", "制作", "集数", "片长"]
+        var skipped = { "中文名": true, "别名": true, "別名": true }
+        var keys = []
+        for (var k = 0; k < preferred.length; k++) {
+            var preferredKey = preferred[k]
+            if (!skipped[preferredKey]
+                    && Object.prototype.hasOwnProperty.call(infobox, preferredKey))
+                keys.push(preferredKey)
+        }
+        var allKeys = Object.keys(infobox)
+        for (var m = 0; m < allKeys.length; m++) {
+            var extraKey = allKeys[m]
+            if (!skipped[extraKey] && keys.indexOf(extraKey) < 0)
+                keys.push(extraKey)
+        }
+        var info = []
+        for (var n = 0; n < keys.length && info.length < 10; n++) {
+            var value = String(infobox[keys[n]] === undefined
+                ? "" : infobox[keys[n]]).trim()
+            if (value.length > 0)
+                info.push({ key: keys[n], value: value })
+        }
+        infoItems = info
+    }
+
+    function refreshExtras() {
+        characters = parseItems(bangumi.charactersJson)
+        relations = parseItems(bangumi.relationsJson)
+        recs = parseItems(bangumi.recsJson)
     }
 
     function refreshEpisodes() {
@@ -282,9 +385,7 @@ Item {
 
     function openTileMenu(item, anchor) {
         tileMenu.target = item
-        var point = anchor.mapToItem(page, 0, anchor.height)
-        tileMenu.x = Math.min(page.width - tileMenu.implicitWidth, point.x)
-        tileMenu.y = point.y + 2
+        tileMenu.anchorItem = anchor
         tileMenu.open()
     }
 
@@ -295,6 +396,41 @@ Item {
         bangumi.loadSubject(subjectId)
         bangumi.loadEpisodes(subjectId, 0)
         bangumi.loadEpisodeThumbnails(subjectId)
+        bangumi.loadSubjectExtras(subjectId)
+    }
+
+    function requestOpenSubject(id) {
+        if (id > 0)
+            page.openSubject(id)
+    }
+
+    function tileMenuClose() { tileMenu.close() }
+    function batchMenuClose() { batchMenu.close() }
+    function collectionMenuClose() { collectionMenu.close() }
+    function recordPopupClose() { recordPopup.close() }
+
+    function openCollectionMenu(anchor) {
+        tileMenu.close()
+        batchMenu.close()
+        recordPopup.close()
+        collectionMenu.anchorItem = anchor
+        collectionMenu.open()
+    }
+
+    function openBatchMenu(anchor) {
+        tileMenu.close()
+        collectionMenu.close()
+        recordPopup.close()
+        batchMenu.anchorItem = anchor
+        batchMenu.open()
+    }
+
+    function openRecordMenu(anchor) {
+        tileMenu.close()
+        collectionMenu.close()
+        batchMenu.close()
+        recordPopup.anchorItem = anchor
+        recordPopup.open()
     }
 
     // 播放器右侧面板可能从“继续观看”进入，此时详情页不一定是同一条目。
@@ -307,6 +443,9 @@ Item {
             episodes = []
             shownEpisodes = []
             episodeStates = ({})
+            characters = []
+            relations = []
+            recs = []
             subjectId = id
         } else if (episodes.length === 0) {
             load()
@@ -325,6 +464,14 @@ Item {
         if (bangumi.episodeStatesJson !== lastEpisodeStatesJson) {
             lastEpisodeStatesJson = bangumi.episodeStatesJson
             refreshEpisodeStates()
+        }
+        if (bangumi.charactersJson !== lastCharactersJson
+                || bangumi.relationsJson !== lastRelationsJson
+                || bangumi.recsJson !== lastRecsJson) {
+            lastCharactersJson = bangumi.charactersJson
+            lastRelationsJson = bangumi.relationsJson
+            lastRecsJson = bangumi.recsJson
+            refreshExtras()
         }
         if (bangumi.subjectComment !== lastComment) {
             lastComment = bangumi.subjectComment
@@ -393,6 +540,23 @@ Item {
             titles.push(split > 0 ? backend.title.slice(0, split) : backend.title)
         }
         return titles
+    }
+
+    function characterName(item) {
+        if (!item)
+            return ""
+        return item.name_cn && item.name_cn.length > 0 ? item.name_cn : (item.name || "")
+    }
+
+    function characterCasts(item) {
+        if (!item || !Array.isArray(item.casts) || item.casts.length === 0)
+            return ""
+        return "CV. " + item.casts.join(" / ")
+    }
+
+    function openAllCharacters() {
+        if (characters.length > 0)
+            allCharactersPopup.open()
     }
 
     function openEpisode(item) {
@@ -747,6 +911,17 @@ Item {
     onSubjectIdChanged: {
         lastContinueJson = ""
         resumeItem = null
+        characters = []
+        relations = []
+        recs = []
+        metaChips = []
+        tagItems = []
+        infoItems = []
+        lastCharactersJson = ""
+        lastRelationsJson = ""
+        lastRecsJson = ""
+        lastCoverUrl = ""
+        resetCoverPalette()
         load()
         syncResume()
         syncDetailSkeleton()
@@ -793,699 +968,325 @@ Item {
         }
     }
 
+    Connections {
+        target: (typeof CoverPalette !== "undefined") ? CoverPalette : null
+        function onSampled(url, primary, secondary, ok) {
+            var cover = page.subject && page.subject.cover ? page.subject.cover : ""
+            if (url !== cover)
+                return
+            if (ok) {
+                page.coverPrimary = primary
+                page.coverSecondary = secondary
+                page.hasCoverColor = true
+            } else {
+                page.resetCoverPalette()
+            }
+        }
+    }
+
     Component.onCompleted: {
         lastSubjectJson = bangumi.subjectJson
         lastEpisodesJson = bangumi.episodesJson
         lastEpisodeStatesJson = bangumi.episodeStatesJson
+        lastCharactersJson = bangumi.charactersJson
+        lastRelationsJson = bangumi.relationsJson
+        lastRecsJson = bangumi.recsJson
         lastComment = bangumi.subjectComment
         commentDraft = bangumi.subjectComment
         refreshSubject()
         refreshEpisodes()
         refreshEpisodeStates()
+        refreshExtras()
         syncResume()
         syncEpisodeSkeleton()
         syncDetailSkeleton()
     }
-    Item {
+    SubjectTheme {
+        id: pageTheme
+        baseTheme: theme
+        hasCoverColor: page.hasCoverColor
+        coverPrimary: page.coverPrimary
+        coverSecondary: page.coverSecondary
+    }
+
+    // 页面底色：SystemPalette 表面 + 封面主 / 辅色按比例混合的渐变底。
+    Rectangle {
+        id: pageBackground
         anchors.fill: parent
-
-        DetailSkeleton {
-            anchors.fill: parent
-            theme: page.theme
-            visible: page.showDetailSkeleton
-            contentWidth: page.contentWidth
-            heroHeight: page.heroHeight
-            posterHeight: page.posterHeight
-            posterWidth: page.posterWidth
-            titleSize: page.titleSize
-            gridWidth: page.gridWidth
-            gridColumns: page.gridColumns
-            tileWidth: page.tileWidth
-            compactTiles: !page.episodeThumbsActive
+        gradient: Gradient {
+            GradientStop {
+                position: 0.0
+                color: pageTheme.pageBgTop
+            }
+            GradientStop {
+                position: 0.55
+                color: pageTheme.mix(pageTheme.pageBgTop, pageTheme.pageBgBottom, 0.55)
+            }
+            GradientStop {
+                position: 1.0
+                color: pageTheme.pageBgBottom
+            }
         }
+    }
 
-        StatusView {
-            anchors.fill: parent
-            theme: page.theme
-            visible: !page.subject && !bangumi.busy
-            title: "没有找到这个条目"
-            detail: "可能是网络问题，或条目已不可见。"
-            actionText: "重试"
-            onAction: page.load()
+    // 单层全宽横向渐变：左主色向右淡出、右辅色向右淡入，避免两块叠层硬边接缝。
+    Rectangle {
+        anchors.fill: parent
+        gradient: Gradient {
+            orientation: Gradient.Horizontal
+            GradientStop { position: 0.0; color: pageTheme.pageGlowPrimary }
+            GradientStop {
+                position: 0.48
+                color: pageTheme.alpha(pageTheme.pageGlowPrimary, 0)
+            }
+            GradientStop {
+                position: 0.52
+                color: pageTheme.alpha(pageTheme.pageGlowSecondary, 0)
+            }
+            GradientStop { position: 1.0; color: pageTheme.pageGlowSecondary }
         }
+    }
 
-        Item {
-            id: detail
+    DetailSkeleton {
+        anchors.fill: parent
+        visible: page.showDetailSkeleton
+        theme: pageTheme
+        wideLayout: page.wideLayout
+        sideWidth: page.sideWidth
+        mainPadding: page.mainPadding
+        gridWidth: page.gridWidth
+        gridColumns: page.gridColumns
+        tileWidth: page.tileWidth
+        compactTiles: !page.episodeThumbsActive
+    }
+
+    StatusView {
+        anchors.fill: parent
+        theme: pageTheme
+        visible: !page.subject && !bangumi.busy
+        title: "没有找到这个条目"
+        detail: "可能是网络问题，或条目已不可见。"
+        actionText: "重试"
+        onAction: page.load()
+    }
+
+    Item {
+        id: detail
+        anchors.fill: parent
+        anchors.topMargin: 50
+        visible: page.subject !== null
+
+        // —— 宽窗口：左栏常驻 + 右栏独立滚动 ——
+        Row {
             anchors.fill: parent
-            visible: page.subject !== null
+            visible: page.wideLayout
+            spacing: 0
 
-            // —— 影院式横幅：封面模糊成背景，压暗后叠标题与主操作 ——
+            Item {
+                width: page.sideWidth
+                height: parent.height
+
+                Flickable {
+                    id: leftFlick
+                    anchors.fill: parent
+                    clip: true
+                    contentWidth: width
+                    contentHeight: sideLoader.height
+                    boundsBehavior: Flickable.StopAtBounds
+                    ScrollBar.vertical: KScrollBar { theme: pageTheme }
+
+                    Loader {
+                        id: sideLoader
+                        width: leftFlick.width
+                        height: item ? item.implicitHeight : 0
+                        active: page.wideLayout && page.subject !== null
+                        sourceComponent: sideComponent
+                        onItemChanged: if (item) {
+                            item.width = Qt.binding(function () { return leftFlick.width })
+                            item.height = Qt.binding(function () { return item.implicitHeight })
+                        }
+                    }
+                }
+            }
+
             Rectangle {
-                id: hero
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                height: page.heroHeight
-                radius: 0
-                bottomLeftRadius: theme.radiusSurface
-                bottomRightRadius: theme.radiusSurface
+                width: 1
+                height: parent.height
+                color: pageTheme.divider
+            }
+
+            Flickable {
+                id: rightFlick
+                width: parent.width - page.sideWidth - 1
+                height: parent.height
                 clip: true
-                color: theme.base
-
-                Image {
-                    id: heroArt
-                    anchors.fill: parent
-                    source: page.subject && page.subject.cover ? page.subject.cover : ""
-                    fillMode: Image.PreserveAspectCrop
-                        sourceSize.width: 640
-                    asynchronous: true
-                    cache: true
-                    visible: false
-                }
-
-                MultiEffect {
-                    anchors.fill: parent
-                    source: heroArt
-                    visible: heroArt.status === Image.Ready
-                    autoPaddingEnabled: false
-                    blurEnabled: true
-                    blur: 0.9
-                    blurMax: 40
-                    brightness: -0.08
-                    saturation: 1.08
-                }
-
-                Rectangle {
-                    anchors.fill: parent
-                    visible: heroArt.status !== Image.Ready
-                    color: theme.base
-
-                    Rectangle {
-                        anchors.fill: parent
-                        gradient: Gradient {
-                            GradientStop {
-                                position: 0.0
-                                color: Qt.rgba(theme.accent.r, theme.accent.g,
-                                               theme.accent.b, 0.22)
-                            }
-                            GradientStop {
-                                position: 1.0
-                                color: Qt.rgba(theme.accent.r, theme.accent.g,
-                                               theme.accent.b, 0.04)
-                            }
-                        }
-                    }
-                }
-
-                Rectangle {
-                    id: verticalScrim
-                    anchors.fill: parent
-                    readonly property color backdrop: theme.videoBackdrop
-                    gradient: Gradient {
-                        GradientStop {
-                            position: 0.0
-                            color: Qt.rgba(verticalScrim.backdrop.r,
-                                           verticalScrim.backdrop.g,
-                                           verticalScrim.backdrop.b, 0.50)
-                        }
-                        GradientStop {
-                            position: 0.42
-                            color: Qt.rgba(verticalScrim.backdrop.r,
-                                           verticalScrim.backdrop.g,
-                                           verticalScrim.backdrop.b, 0.58)
-                        }
-                        GradientStop {
-                            position: 1.0
-                            color: Qt.rgba(verticalScrim.backdrop.r,
-                                           verticalScrim.backdrop.g,
-                                           verticalScrim.backdrop.b, 0.86)
-                        }
-                    }
-                }
-
-                Rectangle {
-                    id: horizontalScrim
-                    anchors.fill: parent
-                    readonly property color backdrop: theme.videoBackdrop
-                    gradient: Gradient {
-                        orientation: Gradient.Horizontal
-                        GradientStop {
-                            position: 0.0
-                            color: Qt.rgba(horizontalScrim.backdrop.r,
-                                           horizontalScrim.backdrop.g,
-                                           horizontalScrim.backdrop.b, 0.45)
-                        }
-                        GradientStop {
-                            position: 0.55
-                            color: Qt.rgba(horizontalScrim.backdrop.r,
-                                           horizontalScrim.backdrop.g,
-                                           horizontalScrim.backdrop.b, 0.08)
-                        }
-                        GradientStop {
-                            position: 1.0
-                            color: Qt.rgba(horizontalScrim.backdrop.r,
-                                           horizontalScrim.backdrop.g,
-                                           horizontalScrim.backdrop.b, 0.25)
-                        }
-                    }
-                }
-
-                RowLayout {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    anchors.bottom: parent.bottom
-                    anchors.bottomMargin: theme.gapLg
-                    width: page.contentWidth - (theme.gapLg + 4) * 2
-                    spacing: theme.gapLg
-
-                    Rectangle {
-                        Layout.preferredWidth: page.posterWidth
-                        Layout.preferredHeight: page.posterHeight
-                        Layout.alignment: Qt.AlignBottom
-                        radius: 6
-                        color: theme.base
-                        border.width: 1
-                        border.color: Qt.rgba(theme.videoText.r, theme.videoText.g,
-                                              theme.videoText.b, 0.22)
-                        clip: true
-
-                        Image {
-                            id: heroPoster
-                            anchors.fill: parent
-                            source: heroArt.source
-                            fillMode: Image.PreserveAspectCrop
-                            asynchronous: true
-                            cache: true
-                        }
-
-                        Text {
-                            anchors.centerIn: parent
-                            visible: heroPoster.status !== Image.Ready
-                            text: page.subject ? (page.subject.name_cn
-                                  || page.subject.name || "?").charAt(0) : "?"
-                            color: theme.textMuted
-                            font.pixelSize: Math.round(page.posterHeight * 0.23)
-                            font.bold: true
-                        }
-                    }
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        Layout.alignment: Qt.AlignBottom
-                        spacing: 6
-
-                        Label {
-                            Layout.fillWidth: true
-                            text: page.subject ? (page.subject.name_cn || page.subject.name) : ""
-                            color: theme.videoText
-                                font.pixelSize: page.titleSize
-                            font.bold: true
-                            elide: Text.ElideRight
-                        }
-
-                        Label {
-                            Layout.fillWidth: true
-                            visible: text.length > 0
-                            text: page.subject ? page.subject.name : ""
-                            color: theme.videoTextSecondary
-                            font.pixelSize: theme.fontMeta
-                            elide: Text.ElideRight
-                        }
-
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: theme.gapSm
-
-                            Repeater {
-                                model: page.metaItems
-
-                                delegate: Rectangle {
-                                    height: 22
-                                    width: heroMeta.implicitWidth + 18
-                                    radius: 11
-                                    color: Qt.rgba(theme.videoText.r, theme.videoText.g,
-                                                   theme.videoText.b, 0.12)
-
-                                    Label {
-                                        id: heroMeta
-                                        anchors.centerIn: parent
-                                        text: modelData
-                                        color: theme.videoTextSecondary
-                                        font.pixelSize: theme.fontMeta
-                                    }
-                                }
-                            }
-                        }
-
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: 6
-                            visible: page.tagItems.length > 0
-
-                            Repeater {
-                                model: page.tagItems.slice(0, 5)
-
-                                delegate: Rectangle {
-                                    height: 20
-                                    width: heroTag.implicitWidth + 14
-                                    radius: theme.radiusControl
-                                    color: Qt.rgba(theme.videoText.r, theme.videoText.g,
-                                                   theme.videoText.b, 0.14)
-                                    border.width: 1
-                                    border.color: Qt.rgba(theme.videoText.r, theme.videoText.g,
-                                                          theme.videoText.b, 0.16)
-
-                                    Label {
-                                        id: heroTag
-                                        anchors.centerIn: parent
-                                        text: modelData
-                                        color: theme.videoTextSecondary
-                                        font.pixelSize: 11
-                                    }
-                                }
-                            }
-
-                            Rectangle {
-                                height: 20
-                                width: moreTags.implicitWidth + 10
-                                radius: theme.radiusControl
-                                color: "transparent"
-                                visible: page.tagItems.length > 5
-
-                                Label {
-                                    id: moreTags
-                                    anchors.centerIn: parent
-                                    text: "+" + (page.tagItems.length - 5)
-                                    color: theme.videoTextMuted
-                                    font.pixelSize: 11
-                                }
-                            }
-                        }
-
-                        Label {
-                            Layout.fillWidth: true
-                            Layout.maximumWidth: Math.round(page.contentWidth * 0.62)
-                            visible: text.length > 0
-                            text: page.subject ? page.subject.summary || "" : ""
-                            color: theme.videoTextSecondary
-                            font.pixelSize: 12
-                            lineHeight: 1.35
-                            wrapMode: Text.Wrap
-                            maximumLineCount: 2
-                            elide: Text.ElideRight
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: theme.gapSm
-
-                            Button {
-                                id: primaryButton
-                                text: page.primaryLabel()
-                                enabled: page.episodes.length > 0
-                                focusPolicy: Qt.NoFocus
-                                implicitHeight: 34
-                                implicitWidth: primaryText.implicitWidth + 28
-                                padding: 0
-                                onClicked: page.playPrimary()
-
-                                background: Rectangle {
-                                    radius: theme.radiusControl
-                                    color: primaryButton.down
-                                        ? Qt.darker(theme.accent, 1.1)
-                                        : theme.accent
-                                }
-
-                                contentItem: Text {
-                                    id: primaryText
-                                    text: primaryButton.text
-                                    color: theme.accentForeground
-                                    font.pixelSize: theme.fontBody
-                                    font.bold: true
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                    opacity: primaryButton.enabled ? 1 : 0.6
-                                }
-                            }
-
-                            Button {
-                                id: collectionButton
-                                visible: bangumi.loggedIn
-                                text: page.collectionLabel() + "  ▾"
-                                focusPolicy: Qt.NoFocus
-                                implicitHeight: 34
-                                implicitWidth: collectionText.implicitWidth + 24
-                                padding: 0
-                                enabled: !bangumi.collectionPending
-                                onClicked: {
-                                    batchMenu.close()
-                                    tileMenu.close()
-                                    recordPopup.close()
-                                    collectionMenu.open()
-                                }
-
-                                background: Rectangle {
-                                    radius: theme.radiusControl
-                                    color: collectionButton.down
-                                        ? Qt.rgba(theme.videoText.r, theme.videoText.g,
-                                                  theme.videoText.b, 0.22)
-                                        : (collectionButton.hovered
-                                            ? Qt.rgba(theme.videoText.r, theme.videoText.g,
-                                                      theme.videoText.b, 0.18)
-                                            : Qt.rgba(theme.videoText.r, theme.videoText.g,
-                                                      theme.videoText.b, 0.12))
-                                    border.width: 1
-                                    border.color: Qt.rgba(theme.videoText.r, theme.videoText.g,
-                                                          theme.videoText.b, 0.24)
-                                }
-
-                                contentItem: Text {
-                                    id: collectionText
-                                    text: collectionButton.text
-                                    color: theme.videoText
-                                    font.pixelSize: theme.fontBody
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                    opacity: collectionButton.enabled ? 1 : 0.55
-                                }
-                            }
-
-                            Label {
-                                visible: bangumi.loggedIn && !bangumi.episodeStatesCollected
-                                         && Object.keys(page.episodeStates).length > 0
-                                text: "本机已看 " + Object.keys(page.episodeStates).length
-                                    + " 集 · 收藏后同步"
-                                color: theme.videoTextMuted
-                                font.pixelSize: 11
-                            }
-
-                            RowLayout {
-                                spacing: theme.gapSm
-                                visible: bangumi.episodeStatesReady
-                                         && page.subject !== null
-                                         && page.totalEpisodes > 0
-
-                                Rectangle {
-                                    Layout.preferredWidth: 150
-                                    Layout.preferredHeight: 4
-                                    radius: 2
-                                    color: Qt.rgba(theme.videoText.r, theme.videoText.g,
-                                                   theme.videoText.b, 0.24)
-
-                                    Rectangle {
-                                        width: parent.width * Math.max(0, Math.min(1,
-                                            bangumi.episodeWatchedTotal
-                                            / Math.max(1, page.totalEpisodes)))
-                                        height: parent.height
-                                        radius: 2
-                                        color: theme.accent
-                                    }
-                                }
-
-                                Label {
-                                    text: "已看 " + bangumi.episodeWatchedTotal
-                                        + " / " + page.totalEpisodes
-                                    color: theme.videoTextMuted
-                                    font.pixelSize: 11
-                                }
-                            }
-
-                            Item { Layout.fillWidth: true }
-                        }
-                    }
-                }
-            }
-
-            // —— 剧集网格 ——
-            ColumnLayout {
-                anchors.horizontalCenter: parent.horizontalCenter
-                anchors.top: hero.bottom
-                anchors.bottom: parent.bottom
-                anchors.bottomMargin: theme.gapSm
-                anchors.topMargin: theme.gapMd
-                width: page.gridWidth
-                spacing: theme.gapSm
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.rightMargin: theme.gapLg
-                    spacing: theme.gapXs
-
-                    Repeater {
-                        model: page.tabs
-
-                        delegate: Button {
-                            id: typeTab
-                            required property var modelData
-
-                            readonly property bool selected: page.activeType === modelData.value
-
-                            Accessible.role: Accessible.RadioButton
-                            Accessible.name: "剧集分类 " + modelData.label
-                            Accessible.checkable: true
-                            Accessible.checked: typeTab.selected
-                            Accessible.onPressAction: page.activeType = modelData.value
-                            focusPolicy: Qt.NoFocus
-                            implicitHeight: 28
-                            implicitWidth: typeTabText.implicitWidth + 20
-                            padding: 0
-                            onClicked: page.activeType = modelData.value
-
-                            background: Rectangle {
-                                radius: theme.radiusControl
-                                color: typeTab.selected ? theme.surfaceRaised
-                                    : (typeTabHover.hovered ? theme.hover : "transparent")
-                            }
-
-                            contentItem: Text {
-                                id: typeTabText
-                                text: modelData.label + (page.typeCount(modelData.value) > 0
-                                    ? " " + page.typeCount(modelData.value) : "")
-                                color: typeTab.selected ? theme.accent : theme.textSecondary
-                                font.pixelSize: theme.fontBody
-                                font.bold: typeTab.selected
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
-
-                            HoverHandler {
-                                id: typeTabHover
-                                cursorShape: Qt.PointingHandCursor
-                            }
-                        }
-                    }
-
-                    Label {
-                        visible: page.episodes.length > 0 && page.episodesLoading
-                        text: "更新中…"
-                        color: theme.textMuted
-                        font.pixelSize: 11
-                    }
-
-                    Item { Layout.fillWidth: true }
-
-                    KFlatButton {
-                        id: batchButton
-                        text: "批量 ▾"
-                        theme: page.theme
-                        enabled: page.shownEpisodes.length > 0
-                        onClicked: {
-                            tileMenu.close()
-                            collectionMenu.close()
-                            recordPopup.close()
-                            batchMenu.open()
-                        }
-                    }
-
-                    KFlatButton {
-                        id: recordButton
-                        text: "评价"
-                        theme: page.theme
-                        visible: bangumi.loggedIn
-                        onClicked: {
-                            tileMenu.close()
-                            collectionMenu.close()
-                            batchMenu.close()
-                            recordPopup.open()
-                        }
-                    }
-                }
-
-                Item {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-
-                    Flickable {
-                        id: epFlick
-                        anchors.fill: parent
-                        clip: true
-                        contentWidth: width
-                        contentHeight: (page.showEpisodeSkeleton
-                            ? epSkeleton.height : epGrid.height) + theme.gapSm
-                        boundsBehavior: Flickable.StopAtBounds
-                        ScrollBar.vertical: KScrollBar { theme: page.theme }
-
-                        Flow {
-                            id: epGrid
-                            width: epFlick.width
-                            spacing: theme.gapSm
-                            visible: !page.showEpisodeSkeleton
-
-                            Repeater {
-                                model: page.shownEpisodes
-
-                                delegate: EpisodeTile {
-                                    required property var modelData
-
-                                    width: page.tileWidth
-                                    compact: !page.episodeThumbsActive
-                                    item: modelData
-                                    theme: page.theme
-                                    unaired: page.isUnaired(modelData)
-                                    watched: page.episodeStates[modelData.id] === 2
-                                    current: page.resumeEpisodeId > 0
-                                             && page.resumeEpisodeId === modelData.id
-                                    progress: page.resumeItem
-                                        ? page.resumeItem.progress || 0 : 0
-                                    markable: page.canMarkEpisodes
-                                    pending: bangumi.episodeStatePendingId === modelData.id
-                                    locked: bangumi.episodeStatePendingId !== 0
-                                            || bangumi.episodeBatchPending
-                                    onActivated: function (item) { page.openEpisode(item) }
-                                    onWatchedToggled: function (item, watched) {
-                                        page.toggleWatched(item, watched)
-                                    }
-                                    onMenuRequested: function (item, anchor) {
-                                        page.openTileMenu(item, anchor)
-                                    }
-                                }
-                            }
-                        }
-
-                        Flow {
-                            id: epSkeleton
-                            width: epFlick.width
-                            spacing: theme.gapSm
-                            visible: page.showEpisodeSkeleton
-
-                            Repeater {
-                                model: Math.max(1, page.gridColumns * 2)
-
-                                delegate: EpisodeSkeletonTile {
-                                    theme: page.theme
-                                    tileWidth: page.tileWidth
-                                    compact: !page.episodeThumbsActive
-                                }
-                            }
-
-                            SequentialAnimation on opacity {
-                                running: epSkeleton.visible
-                                loops: Animation.Infinite
-
-                                NumberAnimation {
-                                    from: 1
-                                    to: 0.55
-                                    duration: 900
-                                    easing.type: Easing.InOutSine
-                                }
-
-                                NumberAnimation {
-                                    from: 0.55
-                                    to: 1
-                                    duration: 900
-                                    easing.type: Easing.InOutSine
-                                }
-                            }
-                        }
-
-                    }
-
-                    StatusView {
-                        anchors.fill: parent
-                        theme: page.theme
-                        visible: page.shownEpisodes.length === 0
-                            && !page.showEpisodeSkeleton
-                            && (!page.episodesLoading || page.episodes.length > 0)
-                        title: "这个分类还没有剧集"
-                        detail: "换一个剧集分类看看，或稍后刷新。"
-                    }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.rightMargin: theme.gapLg
-                    visible: bangumi.episodesHasMore && !page.episodesLoading
-
-                    Item { Layout.fillWidth: true }
-
-                    Button {
-                        text: "加载更多剧集"
-                        enabled: !bangumi.busy
-                        onClicked: bangumi.loadEpisodes(page.subjectId, bangumi.episodesOffset)
+                contentWidth: width
+                contentHeight: mainLoader.height
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: KScrollBar { theme: pageTheme }
+
+                Loader {
+                    id: mainLoader
+                    width: rightFlick.width
+                    height: item ? item.implicitHeight : 0
+                    active: page.wideLayout && page.subject !== null
+                    sourceComponent: mainComponent
+                    onItemChanged: if (item) {
+                        item.width = Qt.binding(function () { return rightFlick.width })
+                        item.height = Qt.binding(function () { return item.implicitHeight })
                     }
                 }
             }
         }
 
-        // —— 浮层：返回与缓存状态压在横幅上 ——
-        RowLayout {
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.top: parent.top
-            anchors.topMargin: theme.gapMd
-            width: page.contentWidth - (theme.gapLg + 4) * 2
+        // —— 窄窗口：单栏纵向排列，整页一起滚动 ——
+        Flickable {
+            id: narrowFlick
+            anchors.fill: parent
+            visible: !page.wideLayout
+            clip: true
+            contentWidth: width
+            contentHeight: narrowColumn.height
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: KScrollBar { theme: pageTheme }
 
-            Button {
-                id: backButton
-                text: "← 返回"
-                focusPolicy: Qt.NoFocus
-                implicitHeight: 30
-                implicitWidth: backText.implicitWidth + 26
-                padding: 0
-                onClicked: page.back()
+            Column {
+                id: narrowColumn
+                width: narrowFlick.width
+                spacing: 0
 
-                background: Rectangle {
-                    radius: theme.radiusControl
-                    color: backButton.down
-                        ? Qt.rgba(theme.videoBackdrop.r, theme.videoBackdrop.g,
-                                  theme.videoBackdrop.b, 0.62)
-                        : (backButton.hovered
-                            ? Qt.rgba(theme.videoBackdrop.r, theme.videoBackdrop.g,
-                                      theme.videoBackdrop.b, 0.52)
-                            : Qt.rgba(theme.videoBackdrop.r, theme.videoBackdrop.g,
-                                      theme.videoBackdrop.b, 0.42))
-                    border.width: 1
-                    border.color: Qt.rgba(theme.videoText.r, theme.videoText.g,
-                                          theme.videoText.b, 0.18)
+                Loader {
+                    id: narrowSideLoader
+                    width: narrowColumn.width
+                    height: item ? item.implicitHeight : 0
+                    active: !page.wideLayout && page.subject !== null
+                    sourceComponent: sideComponent
+                    onItemChanged: if (item) {
+                        item.width = Qt.binding(function () { return narrowSideLoader.width })
+                        item.height = Qt.binding(function () { return item.implicitHeight })
+                    }
                 }
 
-                contentItem: Text {
-                    id: backText
-                    text: backButton.text
-                    color: theme.videoText
-                    font.pixelSize: theme.fontBody
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
+                Rectangle {
+                    width: parent.width
+                    height: 1
+                    color: pageTheme.divider
+                }
+
+                Loader {
+                    id: narrowMainLoader
+                    width: narrowColumn.width
+                    height: item ? item.implicitHeight : 0
+                    active: !page.wideLayout && page.subject !== null
+                    sourceComponent: mainComponent
+                    onItemChanged: if (item) {
+                        item.width = Qt.binding(function () { return narrowMainLoader.width })
+                        item.height = Qt.binding(function () { return item.implicitHeight })
+                    }
                 }
             }
+        }
+    }
 
-            Item { Layout.fillWidth: true }
+    Component {
+        id: sideComponent
 
-            Label {
-                visible: page.subject !== null
-                text: bangumi.status
-                color: theme.videoTextMuted
-                font.pixelSize: theme.fontMeta
+        SubjectSidePanel {
+            controller: page
+            theme: pageTheme
+            horizontalPadding: page.wideLayout ? 16 : 24
+
+            onPlayRequested: page.playPrimary()
+            onCollectionRequested: function (anchor) {
+                page.openCollectionMenu(anchor)
+            }
+            onRecordRequested: function (anchor) {
+                page.openRecordMenu(anchor)
+            }
+        }
+    }
+
+    Component {
+        id: mainComponent
+
+        SubjectMainSections {
+            controller: page
+            theme: pageTheme
+            horizontalPadding: page.mainPadding
+
+            onBatchRequested: function (anchor) {
+                page.openBatchMenu(anchor)
+            }
+            onRecordRequested: function (anchor) {
+                page.openRecordMenu(anchor)
+            }
+        }
+    }
+
+    // —— 顶栏：返回与缓存状态 ——
+    Item {
+        id: topBar
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.leftMargin: 18
+        anchors.rightMargin: 18
+        anchors.topMargin: 12
+        height: 30
+        z: 20
+
+        Button {
+            id: backButton
+            text: "← 返回"
+            focusPolicy: Qt.NoFocus
+            height: 30
+            width: backText.implicitWidth + 26
+            padding: 0
+            Accessible.name: "返回"
+            onClicked: page.back()
+
+            background: Rectangle {
+                radius: pageTheme.radiusControl
+                color: backButton.down
+                    ? pageTheme.selected
+                    : (backButton.hovered
+                       ? pageTheme.hover
+                       : pageTheme.controlSurface)
+                border.width: 1
+                border.color: pageTheme.outlineBorder
+            }
+
+            contentItem: Text {
+                id: backText
+                text: backButton.text
+                color: pageTheme.textPrimary
+                font.pixelSize: pageTheme.fontBody
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
             }
         }
 
-        ErrorBanner {
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.top: parent.top
-            anchors.topMargin: 56
-            width: page.contentWidth - (theme.gapLg + 4) * 2
-            theme: page.theme
-            text: bangumi.error
-            onDismissed: bangumi.clearError()
+        Text {
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            visible: page.subject !== null
+            text: bangumi.status
+            color: pageTheme.textMuted
+            font.pixelSize: pageTheme.fontMeta
+            elide: Text.ElideRight
+            width: Math.min(implicitWidth, parent.width - backButton.width - 24)
         }
+    }
+
+    ErrorBanner {
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.top: parent.top
+        anchors.topMargin: 52
+        width: Math.min(page.width - 40, 1200)
+        theme: pageTheme
+        text: bangumi.error
+        onDismissed: bangumi.clearError()
+        z: 30
     }
 
     Menu {
@@ -1493,17 +1294,18 @@ Item {
         parent: page
         property var target: null
         property var anchorItem: null
-        topPadding: theme.gapXs
-        bottomPadding: theme.gapXs
-        leftPadding: theme.gapXs
-        rightPadding: theme.gapXs
+        topPadding: pageTheme.gapXs
+        bottomPadding: pageTheme.gapXs
+        leftPadding: pageTheme.gapXs
+        rightPadding: pageTheme.gapXs
 
         onAboutToShow: {
             var point = anchorItem
                 ? anchorItem.mapToItem(page, 0, anchorItem.height)
                 : Qt.point(0, 0)
-            x = Math.min(page.width - width - theme.gapSm, point.x)
-            y = point.y + 2
+            x = Math.max(pageTheme.gapSm,
+                Math.min(page.width - width - pageTheme.gapSm, point.x))
+            y = Math.min(page.height - height - pageTheme.gapSm, point.y + 2)
         }
 
         MenuItem {
@@ -1534,16 +1336,20 @@ Item {
     Menu {
         id: batchMenu
         parent: page
-        topPadding: theme.gapXs
-        bottomPadding: theme.gapXs
-        leftPadding: theme.gapXs
-        rightPadding: theme.gapXs
+        property var anchorItem: null
+        topPadding: pageTheme.gapXs
+        bottomPadding: pageTheme.gapXs
+        leftPadding: pageTheme.gapXs
+        rightPadding: pageTheme.gapXs
 
         onAboutToShow: {
-            var point = batchButton.mapToItem(page, 0, batchButton.height)
-            x = Math.min(page.width - width - theme.gapSm,
-                         point.x + batchButton.width - width)
-            y = point.y + 2
+            var anchor = anchorItem
+            var point = anchor
+                ? anchor.mapToItem(page, 0, anchor.height)
+                : Qt.point(page.width / 2, page.height / 2)
+            x = Math.max(pageTheme.gapSm, Math.min(page.width - width - pageTheme.gapSm,
+                point.x + (anchor ? anchor.width : 0) - width))
+            y = Math.min(page.height - height - pageTheme.gapSm, point.y + 2)
         }
 
         MenuItem {
@@ -1569,15 +1375,19 @@ Item {
     Menu {
         id: collectionMenu
         parent: page
-        topPadding: theme.gapXs
-        bottomPadding: theme.gapXs
-        leftPadding: theme.gapXs
-        rightPadding: theme.gapXs
+        property var anchorItem: null
+        topPadding: pageTheme.gapXs
+        bottomPadding: pageTheme.gapXs
+        leftPadding: pageTheme.gapXs
+        rightPadding: pageTheme.gapXs
 
         onAboutToShow: {
-            var point = collectionButton.mapToItem(page, 0, collectionButton.height)
-            x = Math.min(page.width - width - theme.gapSm, point.x)
-            y = point.y + 2
+            var point = anchorItem
+                ? anchorItem.mapToItem(page, 0, anchorItem.height)
+                : Qt.point(page.width / 2, page.height / 2)
+            x = Math.max(pageTheme.gapSm,
+                Math.min(page.width - width - pageTheme.gapSm, point.x))
+            y = Math.min(page.height - height - pageTheme.gapSm, point.y + 2)
         }
 
         Repeater {
@@ -1597,37 +1407,42 @@ Item {
     Popup {
         id: recordPopup
         parent: page
-        width: 380
-        padding: theme.gapLg
+        property var anchorItem: null
+        width: Math.min(380, page.width - 24)
+        padding: pageTheme.gapLg
         modal: false
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
         onAboutToShow: {
-            var point = recordButton.mapToItem(page, 0, recordButton.height)
-            x = Math.min(page.width - width - theme.gapSm, point.x + recordButton.width - width)
-            y = point.y + 4
+            var anchor = anchorItem
+            var point = anchor
+                ? anchor.mapToItem(page, 0, anchor.height)
+                : Qt.point(page.width / 2, page.height / 2)
+            x = Math.max(pageTheme.gapSm, Math.min(page.width - width - pageTheme.gapSm,
+                point.x + (anchor ? anchor.width : 0) - width))
+            y = Math.min(page.height - height - pageTheme.gapSm, point.y + 4)
             recordField.text = bangumi.subjectComment
             page.commentDraft = bangumi.subjectComment
         }
 
         background: Rectangle {
-            color: theme.surfaceRaised
-            radius: theme.radiusSurface
+            color: pageTheme.surfaceRaised
+            radius: pageTheme.radiusSurface
             border.width: 1
-            border.color: theme.hairline
+            border.color: pageTheme.hairline
         }
 
         contentItem: ColumnLayout {
-            spacing: theme.gapMd
+            spacing: pageTheme.gapMd
 
             RowLayout {
                 Layout.fillWidth: true
-                spacing: theme.gapSm
+                spacing: pageTheme.gapSm
 
                 Label {
                     text: "评分"
-                    color: theme.textMuted
-                    font.pixelSize: theme.fontMeta
+                    color: pageTheme.textMuted
+                    font.pixelSize: pageTheme.fontMeta
                 }
 
                 Row {
@@ -1654,11 +1469,11 @@ Item {
                                 height: 13
                                 radius: 6.5
                                 color: (index + 1) <= bangumi.subjectRate
-                                    ? theme.accent
+                                    ? pageTheme.accent
                                     : "transparent"
                                 border.width: (index + 1) <= bangumi.subjectRate ? 0 : 1
                                 border.color: rateHover.hovered
-                                    ? theme.accent : theme.hairline
+                                    ? pageTheme.accent : pageTheme.hairline
                             }
 
                             HoverHandler {
@@ -1683,14 +1498,14 @@ Item {
                 Label {
                     text: bangumi.subjectRate > 0
                         ? bangumi.subjectRate + " 分" : "未评分"
-                    color: theme.textSecondary
-                    font.pixelSize: theme.fontMeta
+                    color: pageTheme.textSecondary
+                    font.pixelSize: pageTheme.fontMeta
                 }
             }
 
             RowLayout {
                 Layout.fillWidth: true
-                spacing: theme.gapSm
+                spacing: pageTheme.gapSm
 
                 TextField {
                     id: recordField
@@ -1698,7 +1513,7 @@ Item {
                     placeholderText: "写点短评（最多 380 字）"
                     maximumLength: 380
                     selectByMouse: true
-                    color: theme.textPrimary
+                    color: pageTheme.textPrimary
                     enabled: !bangumi.collectionPending
                     Accessible.name: "短评"
                     onTextEdited: page.commentDraft = text
@@ -1708,7 +1523,7 @@ Item {
                 KFlatButton {
                     text: "保存"
                     Accessible.name: "保存短评"
-                    theme: page.theme
+                    theme: pageTheme
                     enabled: !bangumi.collectionPending
                              && page.commentDraft.trim() !== bangumi.subjectComment
                     onClicked: page.saveComment()
@@ -1718,10 +1533,169 @@ Item {
             KFlatButton {
                 text: "清除评分"
                 Accessible.name: "清除评分"
-                theme: page.theme
+                theme: pageTheme
                 visible: bangumi.subjectRate > 0
                 enabled: !bangumi.collectionPending
                 onClicked: bangumi.setSubjectRating(0)
+            }
+        }
+    }
+
+    Popup {
+        id: allCharactersPopup
+        parent: page
+        width: Math.min(760, page.width - 40)
+        height: Math.min(560, page.height - 72)
+        x: Math.round((page.width - width) / 2)
+        y: Math.round((page.height - height) / 2)
+        padding: 0
+        modal: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+        background: Rectangle {
+            color: pageTheme.surfaceRaised
+            radius: pageTheme.radiusSurface
+            border.width: 1
+            border.color: pageTheme.hairline
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 0
+
+            Item {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 50
+
+                Rectangle {
+                    id: allCharsBar
+                    anchors.left: parent.left
+                    anchors.leftMargin: 20
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 3
+                    height: 16
+                    radius: 2
+                    color: pageTheme.accent
+                }
+
+                Text {
+                    anchors.left: allCharsBar.right
+                    anchors.leftMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "全部角色"
+                    color: pageTheme.textPrimary
+                    font.pixelSize: 15
+                    font.bold: true
+                }
+
+                Text {
+                    anchors.left: allCharsBar.right
+                    anchors.leftMargin: 76
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "共 " + page.characters.length + " 位"
+                    color: pageTheme.textMuted
+                    font.pixelSize: 11
+                }
+
+                KFlatButton {
+                    anchors.right: parent.right
+                    anchors.rightMargin: 16
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "关闭"
+                    Accessible.name: "关闭全部角色"
+                    theme: pageTheme
+                    onClicked: allCharactersPopup.close()
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 1
+                color: pageTheme.divider
+            }
+
+            Flickable {
+                id: allCharsFlick
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                contentWidth: width
+                contentHeight: allCharsFlow.height + 32
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: KScrollBar { theme: pageTheme }
+
+                Flow {
+                    id: allCharsFlow
+                    x: 18
+                    y: 16
+                    width: allCharsFlick.width - 36
+                    spacing: 14
+
+                    Repeater {
+                        model: page.characters
+
+                        delegate: Item {
+                            required property var modelData
+
+                            width: 76
+                            height: 106
+
+                            Column {
+                                width: parent.width
+                                spacing: 4
+
+                                Item {
+                                    width: 58
+                                    height: 58
+                                    anchors.horizontalCenter: parent.horizontalCenter
+
+                                    RoundedImage {
+                                        id: allCharImage
+                                        anchors.fill: parent
+                                        source: modelData.avatar || ""
+                                        radius: width / 2
+                                        borderWidth: 1
+                                        borderColor: pageTheme.hairline
+                                        backgroundColor: pageTheme.surfaceRaised
+                                        fillMode: Image.PreserveAspectCrop
+                                        verticalAlignment: Image.Top
+                                        asynchronous: true
+                                        cache: true
+                                        sourceSize: Qt.size(116, 116)
+                                    }
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        visible: allCharImage.status !== Image.Ready
+                                        text: page.characterName(modelData).charAt(0) || "?"
+                                        color: pageTheme.textMuted
+                                        font.pixelSize: 20
+                                        font.bold: true
+                                    }
+                                }
+
+                                Text {
+                                    width: parent.width
+                                    text: page.characterName(modelData)
+                                    color: pageTheme.textPrimary
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                    horizontalAlignment: Text.AlignHCenter
+                                    elide: Text.ElideRight
+                                }
+
+                                Text {
+                                    width: parent.width
+                                    visible: text.length > 0
+                                    text: page.characterCasts(modelData)
+                                    color: pageTheme.textMuted
+                                    font.pixelSize: 10
+                                    horizontalAlignment: Text.AlignHCenter
+                                    elide: Text.ElideRight
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1730,7 +1704,7 @@ Item {
         id: episodeDialog
         source: page.source
         backend: page.backend
-        theme: page.theme
+        theme: pageTheme
         onPlayRequested: {
             page.episodeSearchFailed = false
             page.episodeSearchMessage = ""

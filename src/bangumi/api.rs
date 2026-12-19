@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::bangumi::model::{
     local_date_from_unix, CalendarDay, CalendarSubject, CollectionCounts, Episode, EpisodeComment,
-    Images, InfoboxEntry, InfoboxItem, InfoboxValue, Page, Rating, SubjectDetail, SubjectSummary,
-    Tag, User, UserCollection, Weekday,
+    Images, InfoboxEntry, InfoboxItem, InfoboxValue, Page, Rating, SubjectCard, SubjectCharacter,
+    SubjectDetail, SubjectRecItem, SubjectRelationItem, SubjectSummary, Tag, User, UserCollection,
+    Weekday,
 };
 
 const DEFAULT_PRIVATE_API_BASE: &str = "https://next.bgm.tv";
@@ -21,6 +22,8 @@ const DEFAULT_MIN_INTERVAL: Duration = Duration::from_millis(250);
 const RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(10);
 const RATE_LIMIT_COOLDOWN_MIN: Duration = Duration::from_secs(5);
 const RATE_LIMIT_COOLDOWN_MAX: Duration = Duration::from_secs(60);
+/// 私有接口角色列表单页上限是 100，按 offset 翻页直到 total。
+const CHARACTER_PAGE_LIMIT: i32 = 100;
 
 #[derive(Debug, Clone)]
 pub struct ApiError {
@@ -412,6 +415,150 @@ impl PrivateSlimSubject {
                 })
                 .collect(),
             rating: Some(self.rating),
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct PrivateSlimCharacter {
+    #[serde(default)]
+    id: i32,
+    #[serde(default)]
+    name: String,
+    #[serde(default, rename = "nameCN")]
+    name_cn: String,
+    #[serde(default)]
+    role: i32,
+    #[serde(default)]
+    images: Images,
+}
+
+#[derive(Default, Deserialize)]
+struct PrivateSlimPerson {
+    #[serde(default)]
+    name: String,
+    #[serde(default, rename = "nameCN")]
+    name_cn: String,
+}
+
+#[derive(Default, Deserialize)]
+struct PrivateCharacterCast {
+    #[serde(default)]
+    person: PrivateSlimPerson,
+    #[serde(default)]
+    relation: i32,
+}
+
+#[derive(Default, Deserialize)]
+struct PrivateSubjectCharacter {
+    #[serde(default)]
+    character: PrivateSlimCharacter,
+    #[serde(default)]
+    casts: Vec<PrivateCharacterCast>,
+    /// 条目中的角色定位：1 主角、2 配角、4 其他；内层 character.role 恒为 1。
+    #[serde(default, rename = "type")]
+    role: i32,
+}
+
+fn person_name(person: &PrivateSlimPerson) -> Option<String> {
+    let name = if person.name_cn.trim().is_empty() {
+        person.name.trim()
+    } else {
+        person.name_cn.trim()
+    };
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+impl PrivateSubjectCharacter {
+    fn into_character(self) -> SubjectCharacter {
+        let cv = self
+            .casts
+            .iter()
+            .filter(|cast| cast.relation == 0)
+            .filter_map(|cast| person_name(&cast.person))
+            .collect::<Vec<_>>();
+        let casts = if cv.is_empty() {
+            self.casts
+                .iter()
+                .filter_map(|cast| person_name(&cast.person))
+                .collect()
+        } else {
+            cv
+        };
+        SubjectCharacter {
+            id: self.character.id,
+            name: self.character.name,
+            name_cn: self.character.name_cn,
+            role: if self.role > 0 { self.role } else { self.character.role },
+            avatar: self.character.images.avatar().to_owned(),
+            casts,
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct PrivateRelationType {
+    #[serde(default)]
+    en: String,
+    #[serde(default)]
+    cn: String,
+}
+
+#[derive(Default, Deserialize)]
+struct PrivateSubjectRelation {
+    #[serde(default)]
+    subject: PrivateSlimSubject,
+    #[serde(default)]
+    relation: PrivateRelationType,
+}
+
+impl PrivateSubjectRelation {
+    fn into_item(self) -> SubjectRelationItem {
+        let relation = if self.relation.cn.trim().is_empty() {
+            self.relation.en
+        } else {
+            self.relation.cn
+        };
+        let summary = self.subject.into_summary();
+        SubjectRelationItem {
+            subject: SubjectCard::from(&summary),
+            relation,
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct PrivateSubjectRec {
+    #[serde(default)]
+    subject: PrivateSlimSubject,
+    #[serde(default)]
+    sim: f64,
+    #[serde(default)]
+    count: i32,
+}
+
+/// 私有接口的 recs.sim 可能是 0..1 小数、0..10 的整数档位或 0..100 百分比，
+/// 统一归一化到百分比，避免不同版本语义变化直接显示错误数字。
+fn similarity_percent(sim: f64) -> i32 {
+    if !sim.is_finite() || sim <= 0.0 {
+        return 0;
+    }
+    if sim < 1.0 {
+        (sim * 100.0).round() as i32
+    } else if sim <= 10.0 {
+        (sim * 10.0).round() as i32
+    } else {
+        sim.round().clamp(0.0, 100.0) as i32
+    }
+}
+
+impl PrivateSubjectRec {
+    fn into_item(self) -> SubjectRecItem {
+        let summary = self.subject.into_summary();
+        SubjectRecItem {
+            subject: SubjectCard::from(&summary),
+            sim: similarity_percent(self.sim),
+            count: self.count,
         }
     }
 }
@@ -855,6 +1002,73 @@ impl BangumiClient {
     pub fn subject(&self, id: i32, token: Option<&str>) -> Result<SubjectDetail, ApiError> {
         let url = format!("{}/p1/subjects/{id}", self.private_base);
         self.get(&url, token).map(PrivateSubject::into_detail)
+    }
+
+    pub fn subject_characters(
+        &self,
+        id: i32,
+        token: Option<&str>,
+    ) -> Result<Page<SubjectCharacter>, ApiError> {
+        let mut data = Vec::new();
+        let mut offset = 0;
+        let total = loop {
+            let url = format!(
+                "{}/p1/subjects/{id}/characters?limit={CHARACTER_PAGE_LIMIT}&offset={offset}",
+                self.private_base
+            );
+            let page: PrivatePage<PrivateSubjectCharacter> = self.get(&url, token)?;
+            let count = page.data.len() as i32;
+            data.extend(
+                page.data
+                    .into_iter()
+                    .map(PrivateSubjectCharacter::into_character),
+            );
+            offset += count;
+            if count == 0 || offset >= page.total {
+                break page.total.max(offset);
+            }
+        };
+        let total_loaded = data.len() as i32;
+        Ok(Page {
+            total,
+            limit: total_loaded,
+            offset: 0,
+            data,
+        })
+    }
+
+    pub fn subject_relations(
+        &self,
+        id: i32,
+        token: Option<&str>,
+    ) -> Result<Vec<SubjectRelationItem>, ApiError> {
+        // 关联作品只保留动画；服务端已支持 type 过滤，客户端再兜底一次。
+        let url = format!(
+            "{}/p1/subjects/{id}/relations?limit=50&type=2",
+            self.private_base
+        );
+        let page: PrivatePage<PrivateSubjectRelation> = self.get(&url, token)?;
+        Ok(page
+            .data
+            .into_iter()
+            .filter(|item| item.subject.subject_type == 2)
+            .map(PrivateSubjectRelation::into_item)
+            .collect())
+    }
+
+    pub fn subject_recs(
+        &self,
+        id: i32,
+        token: Option<&str>,
+    ) -> Result<Vec<SubjectRecItem>, ApiError> {
+        let url = format!("{}/p1/subjects/{id}/recs?limit=10", self.private_base);
+        let page: PrivatePage<PrivateSubjectRec> = self.get(&url, token)?;
+        Ok(page
+            .data
+            .into_iter()
+            .filter(|item| item.subject.subject_type == 2)
+            .map(PrivateSubjectRec::into_item)
+            .collect())
     }
 
     pub fn episodes(
@@ -1894,6 +2108,221 @@ mod tests {
             .expect("mark watched");
         first.assert();
         second.assert();
+    }
+
+    #[test]
+    fn subject_extras_decode_characters_relations_and_recs() {
+        let server = MockServer::start();
+        let characters_mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/p1/subjects/42/characters")
+                .query_param("limit", "100")
+                .query_param("offset", "0")
+                .header("authorization", "Bearer token");
+            then.status(200).json_body(serde_json::json!({
+                "total": 1,
+                "data": [{
+                    "character": {
+                        "id": 7,
+                        "name": "Alice",
+                        "nameCN": "爱丽丝",
+                        "role": 1,
+                        "images": {"medium": "https://example.invalid/alice.jpg"}
+                    },
+                    "casts": [
+                        {"relation": 0, "person": {"name": "Aoi", "nameCN": "葵"}},
+                        {"relation": 0, "person": {"name": "Aoi EN", "nameCN": ""}},
+                        {"relation": 1, "person": {"name": "Dub"}}
+                    ],
+                    "type": 1,
+                    "order": 0
+                }]
+            }));
+        });
+        let relations_mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/p1/subjects/42/relations")
+                .query_param("limit", "50")
+                .query_param("type", "2")
+                .header("authorization", "Bearer token");
+            then.status(200).json_body(serde_json::json!({
+                "total": 2,
+                "data": [
+                    {
+                        "subject": {
+                            "id": 9,
+                            "type": 2,
+                            "name": "Prequel",
+                            "nameCN": "前传",
+                            "images": {"common": "https://example.invalid/pre.jpg"},
+                            "info": "12话 / 2024年10月1日",
+                            "platform": {"type": "TV"},
+                            "rating": {"score": 7.8, "rank": 100, "total": 1000}
+                        },
+                        "relation": {"id": 2, "en": "Prequel", "cn": "前传"},
+                        "order": 0
+                    },
+                    {
+                        "subject": {
+                            "id": 8,
+                            "type": 1,
+                            "name": "Manga",
+                            "nameCN": "漫画",
+                            "platform": {"type": "Comic"}
+                        },
+                        "relation": {"id": 1, "en": "Adaptation", "cn": "改编"},
+                        "order": 1
+                    }
+                ]
+            }));
+        });
+        let recs_mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/p1/subjects/42/recs")
+                .query_param("limit", "10")
+                .header("authorization", "Bearer token");
+            then.status(200).json_body(serde_json::json!({
+                "total": 3,
+                "data": [
+                    {
+                        "subject": {
+                            "id": 10,
+                            "type": 2,
+                            "name": "Similar",
+                            "nameCN": "相似",
+                            "images": {"common": "https://example.invalid/sim.jpg"},
+                            "info": "24话 / 2023-04-02",
+                            "rating": {"score": 8.5, "rank": 10, "total": 5000}
+                        },
+                        "sim": 8,
+                        "count": 0
+                    },
+                    {
+                        "subject": {
+                            "id": 12,
+                            "type": 4,
+                            "name": "Game",
+                            "nameCN": "游戏"
+                        },
+                        "sim": 90,
+                        "count": 0
+                    },
+                    {
+                        "subject": {"id": 11, "type": 2, "name": "Percent"},
+                        "sim": 96,
+                        "count": 2
+                    }
+                ]
+            }));
+        });
+
+        let client = client(&server);
+        let characters = client
+            .subject_characters(42, Some("token"))
+            .expect("characters");
+        characters_mock.assert();
+        assert_eq!(characters.total, 1);
+        assert_eq!(characters.data[0].id, 7);
+        assert_eq!(characters.data[0].name_cn, "爱丽丝");
+        assert_eq!(characters.data[0].avatar, "https://example.invalid/alice.jpg");
+        assert_eq!(characters.data[0].casts, vec!["葵", "Aoi EN"]);
+
+        let relations_items = client
+            .subject_relations(42, Some("token"))
+            .expect("relations");
+        relations_mock.assert();
+        assert_eq!(relations_items.len(), 1);
+        assert_eq!(relations_items[0].relation, "前传");
+        assert_eq!(relations_items[0].subject.id, 9);
+        assert_eq!(relations_items[0].subject.eps, 12);
+        assert_eq!(relations_items[0].subject.subject_type, 2);
+        assert_eq!(
+            relations_items[0].subject.cover,
+            "https://example.invalid/pre.jpg"
+        );
+
+        let recs_items = client.subject_recs(42, Some("token")).expect("recs");
+        recs_mock.assert();
+        assert_eq!(recs_items.len(), 2);
+        assert_eq!(recs_items[0].sim, 80);
+        assert_eq!(recs_items[0].subject.title, "相似");
+        assert_eq!(recs_items[0].subject.subject_type, 2);
+        assert_eq!(recs_items[1].sim, 96);
+        assert!(recs_items.iter().all(|item| item.subject.id != 12));
+    }
+
+    #[test]
+    fn subject_characters_paginates_and_prefers_small_avatar() {
+        let server = MockServer::start();
+        let first = server.mock(|when, then| {
+            when.method(GET)
+                .path("/p1/subjects/42/characters")
+                .query_param("limit", "100")
+                .query_param("offset", "0");
+            then.status(200).json_body(serde_json::json!({
+                "total": 2,
+                "data": [{
+                    "character": {
+                        "id": 1,
+                        "name": "Alice",
+                        "nameCN": "爱丽丝",
+                        "role": 1,
+                        "images": {
+                            "medium": "https://example.invalid/portrait.jpg",
+                            "grid": "https://example.invalid/grid.jpg",
+                            "small": "https://example.invalid/small.jpg"
+                        }
+                    },
+                    "casts": [],
+                    "type": 1,
+                    "order": 0
+                }]
+            }));
+        });
+        let second = server.mock(|when, then| {
+            when.method(GET)
+                .path("/p1/subjects/42/characters")
+                .query_param("limit", "100")
+                .query_param("offset", "1");
+            then.status(200).json_body(serde_json::json!({
+                "total": 2,
+                "data": [{
+                    "character": {
+                        "id": 2,
+                        "name": "Bob",
+                        "nameCN": "鲍勃",
+                        "role": 1,
+                        "images": {"grid": "https://example.invalid/bob-grid.jpg"}
+                    },
+                    "casts": [],
+                    "type": 2,
+                    "order": 1
+                }]
+            }));
+        });
+
+        let page = client(&server)
+            .subject_characters(42, None)
+            .expect("characters");
+        first.assert();
+        second.assert();
+        assert_eq!(page.total, 2);
+        assert_eq!(page.data.len(), 2);
+        assert_eq!(page.data[0].id, 1);
+        assert_eq!(page.data[0].role, 1);
+        assert_eq!(page.data[0].avatar, "https://example.invalid/small.jpg");
+        assert_eq!(page.data[1].id, 2);
+        assert_eq!(page.data[1].role, 2);
+        assert_eq!(page.data[1].avatar, "https://example.invalid/bob-grid.jpg");
+    }
+
+    #[test]
+    fn similarity_percent_normalizes_scales() {
+        assert_eq!(similarity_percent(0.0), 0);
+        assert_eq!(similarity_percent(0.96), 96);
+        assert_eq!(similarity_percent(8.0), 80);
+        assert_eq!(similarity_percent(96.0), 96);
+        assert_eq!(similarity_percent(150.0), 100);
     }
 
     #[test]

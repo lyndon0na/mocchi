@@ -316,6 +316,7 @@ ApplicationWindow {
                         onBack: root.backFromDetail()
                         onPlayRequested: root.enterPlayer()
                         onNextEpisodeReady: function (item) { playerPage.scheduleNext(item) }
+                        onOpenSubject: function (id) { root.openSubject(id) }
                     }
 
                     SettingsPage {

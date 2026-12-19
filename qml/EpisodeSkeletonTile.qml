@@ -12,7 +12,7 @@ Rectangle {
     width: tileWidth
     height: compact ? 58 : imageHeight + 48
     radius: theme.radiusControl
-    color: theme.surfaceRaised
+    color: theme.tileSurface ? theme.tileSurface : theme.surfaceRaised
 
     Rectangle {
         anchors.top: parent.top

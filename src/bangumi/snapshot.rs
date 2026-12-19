@@ -10,7 +10,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::bangumi::auth::SessionView;
 use crate::bangumi::cache::{Cache, Cached};
-use crate::bangumi::model::{Episode, EpisodeItem, Page, SubjectDetail, SubjectView};
+use crate::bangumi::model::{
+    Episode, EpisodeItem, Page, SubjectCharacter, SubjectDetail, SubjectRecItem,
+    SubjectRelationItem, SubjectView,
+};
 
 const SNAPSHOT_KEY: &str = "session-snapshot";
 const ON_DECK_KEY: &str = "on-deck";
@@ -24,6 +27,25 @@ const EPISODE_STATES_TTL: Duration = Duration::from_secs(10 * 60);
 const ON_DECK_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const DEFAULT_COLLECTION_TYPE: i32 = 3;
 const COLLECTION_TYPES: std::ops::RangeInclusive<i32> = 0..=5;
+
+pub(crate) fn subject_characters_key(id: i32) -> String {
+    format!("subject-characters-v5-{id}")
+}
+
+pub(crate) fn subject_relations_key(id: i32) -> String {
+    format!("subject-relations-v2-{id}")
+}
+
+pub(crate) fn subject_recs_key(id: i32) -> String {
+    format!("subject-recs-v2-{id}")
+}
+
+#[derive(Debug, Default)]
+pub struct SubjectExtrasSnapshot {
+    pub characters: Option<Page<SubjectCharacter>>,
+    pub relations: Option<Vec<SubjectRelationItem>>,
+    pub recs: Option<Vec<SubjectRecItem>>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSnapshot {
@@ -258,6 +280,25 @@ impl SnapshotStore {
         Some(SubjectView::from(&detail))
     }
 
+    /// 详情页扩展模块（角色 / 关联 / 推荐）：进页面时同步读取缓存，
+    /// 不等 worker 回包，离线也能直接展示上次结果。
+    pub fn load_subject_extras(&self, id: i32) -> SubjectExtrasSnapshot {
+        SubjectExtrasSnapshot {
+            characters: self
+                .cache
+                .load::<Page<SubjectCharacter>>(&subject_characters_key(id), Duration::ZERO)
+                .map(|cached| cached.data),
+            relations: self
+                .cache
+                .load::<Vec<SubjectRelationItem>>(&subject_relations_key(id), Duration::ZERO)
+                .map(|cached| cached.data),
+            recs: self
+                .cache
+                .load::<Vec<SubjectRecItem>>(&subject_recs_key(id), Duration::ZERO)
+                .map(|cached| cached.data),
+        }
+    }
+
     /// 读取已看快照用于首屏。
     ///
     /// 过期也照常返回，只把 `fresh` 置假：Bangumi 服务不可用时宁可先显示
@@ -434,7 +475,7 @@ fn now_secs() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use crate::bangumi::model::CollectionCard;
+    use crate::bangumi::model::{CollectionCard, SubjectCard};
 
     use super::*;
 
@@ -745,6 +786,76 @@ mod tests {
         assert_eq!(view.title, "Test");
         assert_eq!(view.total_episodes, 12);
         assert!(store.load_subject(43).is_none());
+    }
+
+    #[test]
+    fn subject_extras_snapshot_is_read_from_cache() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cache = Cache::at(dir.path());
+        cache
+            .store(
+                &subject_characters_key(42),
+                &Page {
+                    total: 2,
+                    limit: 1,
+                    offset: 0,
+                    data: vec![SubjectCharacter {
+                        id: 7,
+                        name: "Alice".to_owned(),
+                        name_cn: "爱丽丝".to_owned(),
+                        role: 1,
+                        avatar: "https://example.invalid/a.jpg".to_owned(),
+                        casts: vec!["葵".to_owned()],
+                    }],
+                },
+            )
+            .expect("store characters");
+        cache
+            .store(
+                &subject_relations_key(42),
+                &vec![SubjectRelationItem {
+                    subject: SubjectCard {
+                        id: 9,
+                        subject_type: 2,
+                        title: "前传".to_owned(),
+                        ..SubjectCard::default()
+                    },
+                    relation: "前传".to_owned(),
+                }],
+            )
+            .expect("store relations");
+        cache
+            .store(
+                &subject_recs_key(42),
+                &vec![SubjectRecItem {
+                    subject: SubjectCard {
+                        id: 10,
+                        subject_type: 2,
+                        title: "推荐".to_owned(),
+                        ..SubjectCard::default()
+                    },
+                    sim: 80,
+                    count: 3,
+                }],
+            )
+            .expect("store recs");
+
+        let store = SnapshotStore::at(Cache::at(dir.path()));
+        let extras = store.load_subject_extras(42);
+        let characters = extras.characters.expect("characters snapshot");
+        assert_eq!(characters.total, 2);
+        assert_eq!(characters.data[0].name_cn, "爱丽丝");
+        let relations = extras.relations.expect("relations snapshot");
+        assert_eq!(relations.len(), 1);
+        assert_eq!(relations[0].relation, "前传");
+        let recs = extras.recs.expect("recs snapshot");
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].sim, 80);
+
+        let missing = store.load_subject_extras(43);
+        assert!(missing.characters.is_none());
+        assert!(missing.relations.is_none());
+        assert!(missing.recs.is_none());
     }
 
     #[test]

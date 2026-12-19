@@ -37,6 +37,9 @@ const QML_FILES: &[&str] = &[
     "qml/ContinueCard.qml",
     "qml/SearchPage.qml",
     "qml/SubjectPage.qml",
+    "qml/SubjectTheme.qml",
+    "qml/SubjectSidePanel.qml",
+    "qml/SubjectMainSections.qml",
     "qml/EpisodeDialog.qml",
     "qml/LoginDialog.qml",
     "qml/BtDialog.qml",
@@ -59,6 +62,7 @@ const QML_FILES: &[&str] = &[
 
 const CPP_FILES: &[&str] = &[
     "cpp/image_cache.cpp",
+    "cpp/cover_palette.cpp",
     "cpp/mpv_video_item.h",
     "cpp/mpv_video_item.cpp",
     "cpp/wayland_video_surface.h",
@@ -74,6 +78,7 @@ const CPP_FILES: &[&str] = &[
 
 const CPP_HEADERS: &[&str] = &[
     "cpp/image_cache.h",
+    "cpp/cover_palette.h",
     "cpp/embed_ffi.h",
     "cpp/protocol/color-management-v1-client-protocol.h",
     "cpp/protocol/content-type-v1-client-protocol.h",
@@ -129,5 +134,7 @@ fn main() {
     for file in CPP_FILES {
         builder = builder.cpp_file(*file);
     }
+    // 手写的 QObject 头文件需要显式交给 cxx-qt-build 跑 moc。
+    builder = builder.cpp_file("cpp/cover_palette.h");
     builder.build();
 }

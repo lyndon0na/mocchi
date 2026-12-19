@@ -9,6 +9,8 @@ Item {
     property alias source: image.source
     property alias fillMode: image.fillMode
     property alias sourceSize: image.sourceSize
+    property alias horizontalAlignment: image.horizontalAlignment
+    property alias verticalAlignment: image.verticalAlignment
     property alias asynchronous: image.asynchronous
     property alias cache: image.cache
     property alias status: image.status

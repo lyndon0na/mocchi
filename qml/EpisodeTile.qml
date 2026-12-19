@@ -26,7 +26,8 @@ Rectangle {
     implicitHeight: compact ? 58 : imageHeight + 48
     radius: theme.radiusControl
     color: current ? theme.selected
-        : (hovered ? theme.hover : theme.surfaceRaised)
+        : (hovered ? theme.hover
+           : (theme.tileSurface ? theme.tileSurface : theme.surfaceRaised))
     opacity: unaired ? 0.45 : 1
 
     Accessible.role: Accessible.Button
@@ -60,7 +61,7 @@ Rectangle {
         height: tile.imageHeight
         radius: tile.theme.radiusControl
         borderWidth: 0
-        backgroundColor: tile.theme.surfaceRaised
+        backgroundColor: tile.theme.tileSurface ? tile.theme.tileSurface : tile.theme.surfaceRaised
         source: tile.item.thumbnail || ""
         asynchronous: true
         cache: true

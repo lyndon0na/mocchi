@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -28,6 +30,19 @@ impl Images {
             self.card()
         } else {
             &self.large
+        }
+    }
+
+    /// 角色竖版小图优先，避免 grid 只保留上半身的裁切；缺失时再退回其它尺寸。
+    pub fn avatar(&self) -> &str {
+        if !self.small.is_empty() {
+            &self.small
+        } else if !self.grid.is_empty() {
+            &self.grid
+        } else if !self.medium.is_empty() {
+            &self.medium
+        } else {
+            self.card()
         }
     }
 }
@@ -95,6 +110,70 @@ pub struct Rating {
     pub total: i32,
     #[serde(default)]
     pub score: f64,
+    /// 1..10 分评分人数。私有接口返回数组，公有接口返回 {"1": n, ...} 对象，
+    /// 这里统一归一化为长度 10 的数组（下标 0 对应 1 分）。
+    #[serde(default, deserialize_with = "deserialize_rating_count")]
+    pub count: Vec<i32>,
+}
+
+impl Rating {
+    pub fn distribution(&self) -> Vec<i32> {
+        (0..10)
+            .map(|index| self.count.get(index).copied().unwrap_or_default().max(0))
+            .collect()
+    }
+
+    /// 旧版缓存可能只有 rank / total / score，补上分布后需要重新请求。
+    pub fn has_counts(&self) -> bool {
+        self.count.iter().any(|count| *count > 0)
+    }
+}
+
+fn deserialize_rating_count<'de, D>(deserializer: D) -> Result<Vec<i32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(normalize_rating_count(value))
+}
+
+fn normalize_rating_count(value: Option<serde_json::Value>) -> Vec<i32> {
+    let mut counts = vec![0; 10];
+    let Some(value) = value else {
+        return counts;
+    };
+    match value {
+        serde_json::Value::Array(items) => {
+            let numbers: Vec<i32> = items
+                .iter()
+                .map(|item| {
+                    item.as_i64()
+                        .unwrap_or_default()
+                        .clamp(0, i32::MAX as i64) as i32
+                })
+                .collect();
+            // 当前私有接口实际返回 10 项（下标 0 对应 1 分）；也兼容长度 11
+            // 的数组（下标 0 预留，1..=10 对应 1..10 分）。
+            let offset = if numbers.len() >= 11 { 1 } else { 0 };
+            for score in 1..=10 {
+                if let Some(count) = numbers.get(offset + score - 1) {
+                    counts[score - 1] = *count;
+                }
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for score in 1..=10 {
+                if let Some(count) = map.get(&score.to_string()) {
+                    counts[score - 1] = count
+                        .as_i64()
+                        .unwrap_or_default()
+                        .clamp(0, i32::MAX as i64) as i32;
+                }
+            }
+        }
+        _ => {}
+    }
+    counts
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -173,6 +252,35 @@ impl SubjectDetail {
         }
         aliases.retain(|alias| alias != self.name.trim() && alias != self.name_cn.trim());
         aliases
+    }
+
+    pub fn infobox_map(&self) -> BTreeMap<String, String> {
+        let mut map = BTreeMap::new();
+        for item in &self.infobox {
+            let key = item.key.trim();
+            if key.is_empty() {
+                continue;
+            }
+            let value = match &item.value {
+                InfoboxValue::Text(text) => text.trim().to_owned(),
+                InfoboxValue::Entries(entries) => entries
+                    .iter()
+                    .map(|entry| entry.v.trim())
+                    .filter(|entry| !entry.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" / "),
+                InfoboxValue::Other(serde_json::Value::String(text)) => text.trim().to_owned(),
+                InfoboxValue::Missing | InfoboxValue::Other(_) => String::new(),
+            };
+            if !value.is_empty() {
+                map.insert(key.to_owned(), value);
+            }
+        }
+        map
+    }
+
+    pub fn needs_rating_refresh(&self) -> bool {
+        self.rating.total > 0 && !self.rating.has_counts()
     }
 }
 
@@ -365,10 +473,12 @@ pub struct CalendarSubject {
     pub rating: Rating,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SubjectCard {
     #[serde(default)]
     pub id: i32,
+    #[serde(default)]
+    pub subject_type: i32,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
@@ -401,6 +511,7 @@ impl From<&SubjectSummary> for SubjectCard {
         };
         Self {
             id: subject.id,
+            subject_type: subject.subject_type,
             name: subject.name.clone(),
             name_cn: subject.name_cn.clone(),
             title: subject.title().to_owned(),
@@ -425,6 +536,7 @@ impl From<&CalendarSubject> for SubjectCard {
         };
         Self {
             id: subject.id,
+            subject_type: subject.subject_type,
             name: subject.name.clone(),
             name_cn: subject.name_cn.clone(),
             title,
@@ -649,6 +761,8 @@ pub struct SubjectView {
     pub meta_tags: Vec<String>,
     pub aliases: Vec<String>,
     pub collection: CollectionCounts,
+    pub rating_counts: Vec<i32>,
+    pub infobox: BTreeMap<String, String>,
 }
 
 impl From<&SubjectDetail> for SubjectView {
@@ -671,8 +785,36 @@ impl From<&SubjectDetail> for SubjectView {
             meta_tags: subject.meta_tags.clone(),
             aliases: subject.aliases(),
             collection: subject.collection.clone(),
+            rating_counts: subject.rating.distribution(),
+            infobox: subject.infobox_map(),
         }
     }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SubjectCharacter {
+    pub id: i32,
+    pub name: String,
+    pub name_cn: String,
+    pub role: i32,
+    pub avatar: String,
+    pub casts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SubjectRelationItem {
+    #[serde(flatten)]
+    pub subject: SubjectCard,
+    pub relation: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SubjectRecItem {
+    #[serde(flatten)]
+    pub subject: SubjectCard,
+    /// 归一化到 0..=100 的相似度百分比。
+    pub sim: i32,
+    pub count: i32,
 }
 
 #[cfg(test)]
@@ -847,5 +989,150 @@ mod tests {
         );
         let view = SubjectView::from(&detail);
         assert_eq!(view.aliases, detail.aliases());
+    }
+
+    #[test]
+    fn rating_count_accepts_private_array_and_public_object() {
+        let private: Rating = serde_json::from_str(
+            r#"{"rank":1,"total":55,"score":8.0,"count":[1,2,3,4,5,6,7,8,9,10]}"#,
+        )
+        .expect("private rating");
+        assert_eq!(private.distribution(), vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+
+        let offset: Rating = serde_json::from_str(
+            r#"{"rank":1,"total":55,"score":8.0,"count":[0,1,2,3,4,5,6,7,8,9,10]}"#,
+        )
+        .expect("offset rating");
+        assert_eq!(offset.distribution(), vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+
+        let public: Rating = serde_json::from_str(
+            r#"{"rank":1,"total":15,"score":7.5,"count":{"1":1,"2":2,"3":3,"4":4,"5":5,"6":0,"7":0,"8":0,"9":0,"10":0}}"#,
+        )
+        .expect("public rating");
+        assert_eq!(public.distribution(), vec![1, 2, 3, 4, 5, 0, 0, 0, 0, 0]);
+
+        let missing: Rating = serde_json::from_str(r#"{"rank":1,"total":1,"score":7.0}"#)
+            .expect("missing count");
+        assert_eq!(missing.distribution(), vec![0; 10]);
+
+        let short: Rating = serde_json::from_str(
+            r#"{"rank":1,"total":3,"score":7.0,"count":[2,1]}"#,
+        )
+        .expect("short count");
+        assert_eq!(short.distribution(), vec![2, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn rating_refresh_flag_detects_old_cache_without_counts() {
+        let old: SubjectDetail = serde_json::from_str(
+            r#"{"id":630160,"rating":{"rank":6369,"total":620,"score":6.28}}"#,
+        )
+        .expect("old detail");
+        assert!(!old.rating.has_counts());
+        assert!(old.needs_rating_refresh());
+
+        let zero_count: SubjectDetail = serde_json::from_str(
+            r#"{"id":1,"rating":{"rank":1,"total":10,"score":7.0,"count":[0,0,0,0,0,0,0,0,0,0]}}"#,
+        )
+        .expect("zero count detail");
+        assert!(zero_count.needs_rating_refresh());
+
+        let fresh: SubjectDetail = serde_json::from_str(
+            r#"{"id":2,"rating":{"rank":1,"total":3,"score":7.0,"count":[0,1,2,0,0,0,0,0,0,0]}}"#,
+        )
+        .expect("fresh detail");
+        assert!(fresh.rating.has_counts());
+        assert!(!fresh.needs_rating_refresh());
+
+        let no_ratings: SubjectDetail =
+            serde_json::from_str(r#"{"id":3,"rating":{"rank":0,"total":0,"score":0.0}}"#)
+                .expect("no ratings");
+        assert!(!no_ratings.needs_rating_refresh());
+
+        let view = SubjectView::from(&fresh);
+        assert_eq!(view.rating_counts[1], 1);
+        assert_eq!(view.rating_counts[2], 2);
+    }
+
+    #[test]
+    fn character_avatar_prefers_small_portrait_and_falls_back() {
+        let portrait = Images {
+            small: "https://example.invalid/small.jpg".to_owned(),
+            grid: "https://example.invalid/grid.jpg".to_owned(),
+            medium: "https://example.invalid/medium.jpg".to_owned(),
+            ..Images::default()
+        };
+        assert_eq!(portrait.avatar(), "https://example.invalid/small.jpg");
+
+        let grid_only = Images {
+            grid: "https://example.invalid/grid.jpg".to_owned(),
+            medium: "https://example.invalid/medium.jpg".to_owned(),
+            ..Images::default()
+        };
+        assert_eq!(grid_only.avatar(), "https://example.invalid/grid.jpg");
+
+        let medium_only = Images {
+            medium: "https://example.invalid/medium.jpg".to_owned(),
+            ..Images::default()
+        };
+        assert_eq!(medium_only.avatar(), "https://example.invalid/medium.jpg");
+    }
+
+    #[test]
+    fn subject_cards_keep_subject_type() {
+        let page: Page<SubjectSummary> = serde_json::from_str(
+            r#"{"total":1,"data":[{"id":1,"type":2,"name":"Anime"}]}"#,
+        )
+        .expect("summary page");
+        assert_eq!(SubjectCard::from(&page.data[0]).subject_type, 2);
+
+        let days: Vec<CalendarDay> = serde_json::from_str(
+            r#"[{"weekday":{"id":1,"cn":""},"items":[{"id":2,"type":1,"name":"Book"}]}]"#,
+        )
+        .expect("calendar");
+        assert_eq!(SubjectCard::from(&days[0].items[0]).subject_type, 1);
+    }
+
+    #[test]
+    fn infobox_map_joins_entries_and_skips_empty_values() {
+        let detail: SubjectDetail = serde_json::from_str(
+            r#"{
+                "id": 1,
+                "infobox": [
+                    {"key": "中文名", "value": "示例"},
+                    {"key": "别名", "value": [{"v": "A"}, {"v": ""}, {"v": "B"}]},
+                    {"key": "空项", "value": ""},
+                    {"key": "空条目", "value": [{"v": "  "}]},
+                    {"key": "话数", "value": 12}
+                ]
+            }"#,
+        )
+        .expect("subject detail");
+
+        let infobox = detail.infobox_map();
+        assert_eq!(infobox.get("中文名").map(String::as_str), Some("示例"));
+        assert_eq!(infobox.get("别名").map(String::as_str), Some("A / B"));
+        assert!(!infobox.contains_key("空项"));
+        assert!(!infobox.contains_key("空条目"));
+        assert!(!infobox.contains_key("话数"));
+
+        let view = SubjectView::from(&detail);
+        assert_eq!(view.infobox, infobox);
+        assert_eq!(view.rating_counts.len(), 10);
+    }
+
+    #[test]
+    fn relation_and_rec_items_roundtrip_flat_json() {
+        let relation: SubjectRelationItem = serde_json::from_str(
+            r#"{"id":1,"title":"示例","relation":"前传"}"#,
+        )
+        .expect("relation");
+        assert_eq!(relation.subject.id, 1);
+        assert_eq!(relation.relation, "前传");
+        let rec: SubjectRecItem =
+            serde_json::from_str(r#"{"id":2,"title":"推荐","sim":80,"count":3}"#)
+                .expect("rec");
+        assert_eq!(rec.subject.title, "推荐");
+        assert_eq!(rec.sim, 80);
     }
 }

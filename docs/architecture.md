@@ -49,7 +49,7 @@ QML 或根 crate。`ani-bt` / `ani-pikpak` / `ani-source` 内部不启动 mpv，
 | --- | --- |
 | `src/main.rs` | 创建 `QGuiApplication`，加载 `qrc:/qt/qml/io/ani/qml/main.qml`，安装日志与图片缓存 |
 | `src/cxxqt_object.rs` | `Player` QObject：播放状态、选源计划、BT/PikPak 编排、历史与偏好 |
-| `src/bangumi_bridge.rs` | `Bangumi` QObject：登录、搜索、探索、收藏、详情、剧集、首页待看 |
+| `src/bangumi_bridge.rs` | `Bangumi` QObject：登录、搜索、探索、收藏、详情、剧集、详情扩展模块、首页待看 |
 | `src/source_bridge.rs` | `Source` QObject：按番剧 ID / 集数 / 标题搜索资源 |
 | `src/pikpak_bridge.rs` | `PikPak` QObject：账号、验证码、保存的凭据 |
 | `src/downloads.rs` | `Downloads` QObject + 进程内任务管理器：后台 BT 下载与缓存库 |
@@ -137,8 +137,8 @@ QML 搜索 / 探索 / 详情 / 追番
 
 几个约定：
 
-- 读缓存优先：探索、详情、剧集、吐槽、放送日历都有 TTL；过期数据可以先展示
-  再后台刷新。
+- 读缓存优先：探索、详情、剧集、吐槽、放送日历与详情扩展模块（角色 / 关联 / 推荐）都有 TTL；
+  过期数据可以先展示再后台刷新。
 - 启动时 `hydrateLocal` 只读本地快照，不联网、不读钥匙串；真正需要账号时才
   校验会话。
 - 已看、收藏分类、评分、短评采用乐观更新：先改本地状态，写失败回滚并提示。

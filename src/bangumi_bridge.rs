@@ -71,6 +71,11 @@ pub mod qobject {
         #[qproperty(i32, collection_type, cxx_name = "collectionType", READ, NOTIFY = changed)]
         #[qproperty(QString, subject_json, cxx_name = "subjectJson", READ, NOTIFY = changed)]
         #[qproperty(i32, subject_id, cxx_name = "subjectId", READ, NOTIFY = changed)]
+        #[qproperty(QString, characters_json, cxx_name = "charactersJson", READ, NOTIFY = changed)]
+        #[qproperty(i32, characters_total, cxx_name = "charactersTotal", READ, NOTIFY = changed)]
+        #[qproperty(QString, relations_json, cxx_name = "relationsJson", READ, NOTIFY = changed)]
+        #[qproperty(QString, recs_json, cxx_name = "recsJson", READ, NOTIFY = changed)]
+        #[qproperty(bool, subject_extras_loading, cxx_name = "subjectExtrasLoading", READ, NOTIFY = changed)]
         #[qproperty(QString, episodes_json, cxx_name = "episodesJson", READ, NOTIFY = changed)]
         #[qproperty(i32, episodes_total, cxx_name = "episodesTotal", READ, NOTIFY = changed)]
         #[qproperty(i32, episodes_offset, cxx_name = "episodesOffset", READ, NOTIFY = changed)]
@@ -163,6 +168,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "loadSubject"]
         fn load_subject(self: Pin<&mut Self>, id: i32);
+
+        #[qinvokable]
+        #[cxx_name = "loadSubjectExtras"]
+        fn load_subject_extras(self: Pin<&mut Self>, id: i32);
 
         #[qinvokable]
         #[cxx_name = "loadEpisodes"]
@@ -300,6 +309,13 @@ pub struct BangumiRust {
     collection_type: i32,
     subject_json: QString,
     subject_id: i32,
+    characters_json: QString,
+    characters_total: i32,
+    relations_json: QString,
+    recs_json: QString,
+    subject_extras_loading: bool,
+    subject_extras_subject_id: i32,
+    subject_extras_generation: u64,
     episodes_json: QString,
     episodes_total: i32,
     episodes_offset: i32,
@@ -486,6 +502,13 @@ impl Default for BangumiRust {
             collection_type: selected_type,
             subject_json: QString::from("null"),
             subject_id: 0,
+            characters_json: QString::from("[]"),
+            characters_total: 0,
+            relations_json: QString::from("[]"),
+            recs_json: QString::from("[]"),
+            subject_extras_loading: false,
+            subject_extras_subject_id: 0,
+            subject_extras_generation: 0,
             episodes_json: QString::from("[]"),
             episodes_total: 0,
             episodes_offset: 0,
@@ -568,6 +591,26 @@ impl BangumiRust {
     fn finish_one(&mut self) {
         self.busy_count = self.busy_count.saturating_sub(1);
         self.busy = self.busy_count > 0;
+    }
+
+    /// 切到条目时先用本地缓存填充角色 / 关联 / 推荐，避免等待网络回包。
+    fn hydrate_subject_extras(&mut self, id: i32) {
+        let extras = self.snapshot.load_subject_extras(id);
+        if let Some(page) = extras.characters {
+            self.characters_total = page.total.max(page.data.len() as i32);
+            self.characters_json = json_qstring(&page.data);
+        } else {
+            self.characters_total = 0;
+            self.characters_json = QString::from("[]");
+        }
+        self.relations_json = match extras.relations {
+            Some(items) => json_qstring(&items),
+            None => QString::from("[]"),
+        };
+        self.recs_json = match extras.recs {
+            Some(items) => json_qstring(&items),
+            None => QString::from("[]"),
+        };
     }
 
     fn merge_search_page(&mut self, items: Vec<SubjectCard>, offset: i32, total: i32) {
@@ -1783,6 +1826,12 @@ impl qobject::Bangumi {
         let mut rust = self.as_mut().rust_mut();
         rust.subject_generation = rust.subject_generation.wrapping_add(1);
         let generation = rust.subject_generation;
+        if rust.subject_extras_subject_id != id {
+            rust.subject_extras_subject_id = id;
+            rust.hydrate_subject_extras(id);
+            rust.subject_extras_loading = false;
+            rust.subject_extras_generation = rust.subject_extras_generation.wrapping_add(1);
+        }
         rust.subject_id = id;
         rust.episodes_loading = false;
         rust.clear_subject_collection();
@@ -1798,6 +1847,23 @@ impl qobject::Bangumi {
         rust.error = QString::default();
         rust.enqueue(Command::Subject { id, generation });
         rust.reload_episode_states();
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    pub fn load_subject_extras(mut self: Pin<&mut Self>, id: i32) {
+        if id <= 0 {
+            return;
+        }
+        let mut rust = self.as_mut().rust_mut();
+        if rust.subject_extras_subject_id != id {
+            rust.subject_extras_subject_id = id;
+            rust.hydrate_subject_extras(id);
+        }
+        rust.subject_extras_generation = rust.subject_extras_generation.wrapping_add(1);
+        let generation = rust.subject_extras_generation;
+        rust.subject_extras_loading = true;
+        rust.enqueue(Command::SubjectExtras { id, generation });
         drop(rust);
         self.as_mut().notify();
     }
@@ -2622,6 +2688,38 @@ impl qobject::Bangumi {
                             } else {
                                 QString::from("读取详情失败")
                             };
+                        }
+                    }
+                    if final_event {
+                        rust.finish_one();
+                    }
+                }
+                Event::SubjectExtras {
+                    generation,
+                    id,
+                    characters,
+                    characters_total,
+                    relations,
+                    recs,
+                    final_event,
+                } => {
+                    if generation == rust.subject_extras_generation
+                        && id == rust.subject_extras_subject_id
+                        && id == rust.subject_id
+                    {
+                        if let Some(items) = characters {
+                            rust.characters_json = json_qstring(&items);
+                            rust.characters_total =
+                                characters_total.max(items.len() as i32);
+                        }
+                        if let Some(items) = relations {
+                            rust.relations_json = json_qstring(&items);
+                        }
+                        if let Some(items) = recs {
+                            rust.recs_json = json_qstring(&items);
+                        }
+                        if final_event {
+                            rust.subject_extras_loading = false;
                         }
                     }
                     if final_event {
