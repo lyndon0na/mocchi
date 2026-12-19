@@ -132,7 +132,11 @@ cargo test -p ani-bt
 
 ## 安装桌面文件
 
-消除启动时 `App info not found for 'io.ani.AniQt'` 的 portal 警告：
+程序优先按图标主题名 `io.ani.AniQt` 取图标，未安装时回退到可执行文件内置的
+SVG。KWin 6.8.4 在 `xdg_toplevel_icon_v1` 上会错误处理半透明像素
+（[KDE Bug 530518](https://bugs.kde.org/show_bug.cgi?id=530518)），导致标题栏
+图标边缘出现黑/彩色杂点；安装下面的桌面文件和图标后 KWin 会走主题图标，
+既避开该问题，也消除启动时 `App info not found for 'io.ani.AniQt'` 的 portal 警告：
 
 ```sh
 install -Dm644 packaging/io.ani.AniQt.desktop ~/.local/share/applications/io.ani.AniQt.desktop

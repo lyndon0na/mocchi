@@ -1,4 +1,4 @@
-use cxx_qt_build::{CxxQtBuilder, QmlModule};
+use cxx_qt_build::{CxxQtBuilder, QmlModule, QResource, QResources};
 
 const QML_FILES: &[&str] = &[
     "qml/main.qml",
@@ -108,6 +108,9 @@ fn main() {
     }
 
     let mut builder = CxxQtBuilder::new_qml_module(module)
+        .qrc_resources(
+            QResources::new().resource(QResource::new().prefix("/").file("assets/icon.svg")),
+        )
         .files([
             "src/cxxqt_object.rs",
             "src/bangumi_bridge.rs",

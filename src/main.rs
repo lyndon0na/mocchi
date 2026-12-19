@@ -23,6 +23,7 @@ use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 
 extern "C" {
     fn ani_install_message_handler();
+    fn ani_install_app_icon();
     fn ani_install_image_cache(engine: *mut std::ffi::c_void);
 }
 
@@ -36,6 +37,7 @@ fn main() {
     let mut app = QGuiApplication::new();
 
     QGuiApplication::set_desktop_file_name(&QString::from("io.ani.AniQt"));
+    unsafe { ani_install_app_icon() };
     if let Some(app) = app.as_mut() {
         app.set_application_version(&QString::from(env!("CARGO_PKG_VERSION")));
     }
