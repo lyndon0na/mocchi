@@ -6,25 +6,46 @@ Button {
     id: control
 
     property var theme
+    /// flat：无边框文字按钮；outline：描边按钮；primary：高亮主操作。
+    property string variant: "flat"
 
     flat: true
+    implicitHeight: 32
+    leftPadding: 10
+    rightPadding: 10
+    topPadding: 0
+    bottomPadding: 0
+    hoverEnabled: true
 
     // 不能沿用 KDE 原生按钮背景：它会在自定义 contentItem 之外再画一遍
     // 按钮文字，叠起来像文字下方多了一根下划线。
     background: Rectangle {
-        radius: control.theme ? control.theme.radiusControl : 4
-        color: control.down
-               ? (control.theme ? control.theme.selected
-                                : Qt.rgba(0, 0, 0, 0.14))
-               : control.hovered
-                 ? (control.theme ? control.theme.hover
-                                  : Qt.rgba(0, 0, 0, 0.07))
-                 : "transparent"
+        radius: control.theme ? control.theme.radiusButton : 8
+        opacity: control.enabled ? 1.0 : 0.55
+        color: {
+            if (control.variant === "primary") {
+                if (control.down || control.hovered)
+                    return control.theme ? Qt.lighter(control.theme.accent, 1.08)
+                                         : control.palette.highlight
+                return control.theme ? control.theme.accent : control.palette.highlight
+            }
+            if (control.down)
+                return control.theme ? control.theme.selected
+                                     : Qt.rgba(0, 0, 0, 0.14)
+            if (control.hovered)
+                return control.theme ? control.theme.hover
+                                     : Qt.rgba(0, 0, 0, 0.07)
+            return "transparent"
+        }
+        border.width: control.variant === "outline" ? 1 : 0
+        border.color: control.theme ? control.theme.hairline : control.palette.mid
     }
 
     contentItem: Text {
         text: control.text
-        color: control.theme ? control.theme.textPrimary : control.palette.buttonText
+        color: control.variant === "primary"
+            ? (control.theme ? control.theme.accentForeground : control.palette.highlightedText)
+            : (control.theme ? control.theme.textPrimary : control.palette.buttonText)
         font: control.font
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter

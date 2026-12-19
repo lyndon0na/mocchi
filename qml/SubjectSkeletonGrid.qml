@@ -23,7 +23,7 @@ Item {
 
         RowLayout {
             width: parent.width
-            height: 30
+            height: 32
             visible: root.withHeader
             spacing: root.theme.gapXs
 
@@ -43,8 +43,8 @@ Item {
 
                 delegate: Rectangle {
                     Layout.preferredWidth: 64
-                    Layout.preferredHeight: 30
-                    radius: root.theme.radiusControl
+                    Layout.preferredHeight: 32
+                    radius: root.theme.radiusButton
                     color: root.theme.surfaceRaised
                     border.width: 1
                     border.color: root.theme.hairline
@@ -78,7 +78,7 @@ Item {
     }
 
     readonly property real availableHeight: Math.max(0, height - (withHeader
-        ? 30 + column.spacing
+        ? 32 + column.spacing
         : 0))
     readonly property int rows: Math.max(1, Math.ceil(
         availableHeight / Math.max(1, metrics.implicitHeight + gap)))

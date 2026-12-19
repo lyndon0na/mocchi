@@ -22,8 +22,15 @@ Item {
     signal openSubject(int id)
 
     readonly property var sections: [
-        { key: "recent", title: "" },
+        { key: "recent", title: "近期注目" },
         { key: "today", title: "今日放送" }
+    ]
+
+    readonly property var sortOptions: [
+        { value: "match", label: "匹配" },
+        { value: "heat", label: "热度" },
+        { value: "score", label: "评分" },
+        { value: "rank", label: "排名" }
     ]
 
     function parseItems(text) {
@@ -134,107 +141,133 @@ Item {
         RowLayout {
             Layout.fillWidth: true
             Layout.rightMargin: theme.gapLg
-            spacing: theme.gapLg
+            spacing: theme.gapMd
 
             Label {
+                Layout.alignment: Qt.AlignVCenter
                 text: "探索"
                 color: theme.textPrimary
                 font.pixelSize: theme.fontDisplay
                 font.bold: true
-                Layout.alignment: Qt.AlignVCenter
             }
 
             Item { Layout.fillWidth: true }
 
-            TextField {
-                id: field
-                Layout.preferredWidth: 360
-                placeholderText: "搜索番剧名、原名或别名，回车搜索"
-                rightPadding: clearButton.visible ? 58 : 34
-                selectByMouse: true
-                onAccepted: {
-                    historyPopup.close()
-                    page.doSearch(true)
-                }
-                onActiveFocusChanged: {
-                    if (activeFocus)
-                        page.openHistory()
-                    else
-                        historyPopup.close()
-                }
-                onTextChanged: {
-                    if (text.trim().length === 0) {
-                        page.searchMode = false
-                        page.items = []
-                        if (activeFocus)
-                            page.openHistory()
-                    } else {
-                        historyPopup.close()
-                    }
-                }
+            Rectangle {
+                id: searchBox
+                Layout.alignment: Qt.AlignVCenter
+                Layout.preferredWidth: 320
+                Layout.minimumWidth: 160
+                Layout.preferredHeight: 32
+                radius: theme.radiusButton
+                color: theme.chipSurface
+                border.width: field.activeFocus ? 1 : 0
+                border.color: Qt.rgba(theme.accent.r, theme.accent.g,
+                                      theme.accent.b, 0.55)
 
-                Button {
-                    id: clearButton
-                    visible: field.text.length > 0
-                    anchors.right: searchButton.left
-                    anchors.rightMargin: 2
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 24
-                    height: 24
-                    padding: 0
-                    flat: true
-                    focusPolicy: Qt.NoFocus
-                    Accessible.name: "清空输入"
-                    onClicked: {
-                        field.text = ""
-                        field.forceActiveFocus()
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 8
+                    anchors.rightMargin: 6
+                    spacing: 6
+
+                    Button {
+                        id: searchButton
+                        Layout.alignment: Qt.AlignVCenter
+                        Layout.preferredWidth: 18
+                        Layout.preferredHeight: 18
+                        padding: 0
+                        flat: true
+                        focusPolicy: Qt.NoFocus
+                        hoverEnabled: true
+                        enabled: field.text.trim().length > 0
+                        Accessible.name: "搜索"
+                        onClicked: {
+                            historyPopup.close()
+                            page.doSearch(true)
+                        }
+
+                        contentItem: Item {
+                            NavIcon {
+                                anchors.centerIn: parent
+                                width: 15
+                                height: 15
+                                name: "search"
+                                color: searchButton.enabled && searchButton.hovered
+                                    ? page.theme.accentText
+                                    : page.theme.textMuted
+                            }
+                        }
+
+                        background: Item {}
                     }
 
-                    contentItem: Item {
-                        NavIcon {
-                            anchors.centerIn: parent
-                            width: 13
-                            height: 13
-                            name: "x"
-                            color: page.theme.textMuted
+                    TextField {
+                        id: field
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        padding: 0
+                        background: Rectangle { color: "transparent" }
+                        placeholderText: "搜索番剧名、原名或别名，回车搜索"
+                        placeholderTextColor: page.theme.textMuted
+                        color: page.theme.textPrimary
+                        selectionColor: page.theme.accent
+                        selectedTextColor: page.theme.accentForeground
+                        font.pixelSize: page.theme.fontBody
+                        verticalAlignment: TextInput.AlignVCenter
+                        selectByMouse: true
+                        onAccepted: {
+                            historyPopup.close()
+                            page.doSearch(true)
+                        }
+                        onActiveFocusChanged: {
+                            if (activeFocus)
+                                page.openHistory()
+                            else
+                                historyPopup.close()
+                        }
+                        onTextChanged: {
+                            if (text.trim().length === 0) {
+                                page.searchMode = false
+                                page.items = []
+                                if (activeFocus)
+                                    page.openHistory()
+                            } else {
+                                historyPopup.close()
+                            }
                         }
                     }
 
-                    background: Rectangle {
-                        radius: page.theme.radiusControl
-                        color: clearButton.hovered ? page.theme.hover : "transparent"
-                    }
-                }
+                    Item {
+                        visible: field.text.length > 0
+                        Layout.preferredWidth: 18
+                        Layout.preferredHeight: 18
 
-                Button {
-                    id: searchButton
-                    anchors.right: parent.right
-                    anchors.rightMargin: 4
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 26
-                    height: 26
-                    padding: 0
-                    flat: true
-                    focusPolicy: Qt.NoFocus
-                    enabled: field.text.trim().length > 0
-                    Accessible.name: "搜索"
-                    onClicked: page.doSearch(true)
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: 9
+                            color: clearHover.hovered ? page.theme.hover : "transparent"
 
-                    contentItem: Item {
-                        NavIcon {
-                            anchors.centerIn: parent
-                            width: 14
-                            height: 14
-                            name: "search"
-                            color: searchButton.enabled
-                                ? page.theme.accent
-                                : page.theme.textMuted
+                            HoverHandler {
+                                id: clearHover
+                            }
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: "×"
+                                color: page.theme.textMuted
+                                font.pixelSize: 15
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    field.text = ""
+                                    field.forceActiveFocus()
+                                }
+                            }
                         }
-                    }
-
-                    background: Rectangle {
-                        radius: page.theme.radiusControl
-                        color: searchButton.hovered ? page.theme.hover : "transparent"
                     }
                 }
 
@@ -242,16 +275,16 @@ Item {
                 Popup {
                     id: historyPopup
 
-                    parent: field
+                    parent: searchBox
                     x: 0
-                    y: field.height + 4
-                    width: field.width
+                    y: searchBox.height + 6
+                    width: searchBox.width
                     padding: page.theme.gapMd
                     focus: false
                     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
                     background: Rectangle {
-                        radius: page.theme.radiusSurface
+                        radius: page.theme.radiusCard
                         color: page.theme.surfaceRaised
                         border.width: 1
                         border.color: page.theme.hairline
@@ -264,6 +297,7 @@ Item {
                             Layout.fillWidth: true
 
                             Label {
+                                Layout.alignment: Qt.AlignVCenter
                                 text: "最近搜索"
                                 color: page.theme.textMuted
                                 font.pixelSize: page.theme.fontMeta
@@ -274,6 +308,7 @@ Item {
                             KFlatButton {
                                 text: "清空"
                                 Accessible.name: "清空搜索历史"
+                                focusPolicy: Qt.NoFocus
                                 theme: page.theme
                                 onClicked: {
                                     bangumi.clearSearchHistory()
@@ -290,11 +325,33 @@ Item {
                                 model: page.history
 
                                 delegate: Button {
+                                    id: historyChip
+
                                     text: modelData
                                     Accessible.name: "历史搜索 " + modelData
                                     focusPolicy: Qt.NoFocus
-                                    font.pixelSize: page.theme.fontMeta
+                                    hoverEnabled: true
+                                    implicitHeight: 26
+                                    leftPadding: 10
+                                    rightPadding: 10
+                                    topPadding: 0
+                                    bottomPadding: 0
                                     onClicked: page.chooseHistory(modelData)
+
+                                    contentItem: Text {
+                                        text: historyChip.text
+                                        color: page.theme.textPrimary
+                                        font.pixelSize: page.theme.fontMeta
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+
+                                    background: Rectangle {
+                                        radius: page.theme.radiusButton
+                                        color: historyChip.hovered || historyChip.down
+                                            ? page.theme.selected
+                                            : page.theme.chipSurface
+                                    }
                                 }
                             }
                         }
@@ -315,15 +372,16 @@ Item {
         ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: theme.gapSm
+            spacing: theme.gapMd
             visible: page.searchMode && page.items.length > 0
 
             RowLayout {
                 Layout.fillWidth: true
                 Layout.rightMargin: theme.gapLg
-                spacing: theme.gapXs
+                spacing: theme.gapSm
 
                 Label {
+                    Layout.alignment: Qt.AlignVCenter
                     text: "共 " + bangumi.searchTotal + " 条结果"
                     color: theme.textMuted
                     font.pixelSize: theme.fontMeta
@@ -331,22 +389,19 @@ Item {
 
                 Item { Layout.fillWidth: true }
 
-                Repeater {
-                    model: [
-                        { label: "匹配", value: "match" },
-                        { label: "热度", value: "heat" },
-                        { label: "评分", value: "score" },
-                        { label: "排名", value: "rank" }
-                    ]
+                Row {
+                    Layout.alignment: Qt.AlignVCenter
+                    spacing: theme.gapXs
 
-                    delegate: Button {
-                        text: modelData.label
-                        Accessible.name: "排序 " + modelData.label
-                        checkable: true
-                        checked: bangumi.searchSort === modelData.value
-                        focusPolicy: Qt.NoFocus
-                        font.pixelSize: theme.fontMeta
-                        onClicked: bangumi.setSearchSort(modelData.value)
+                    Repeater {
+                        model: page.sortOptions
+
+                        delegate: ChipTab {
+                            theme: page.theme
+                            text: modelData.label
+                            selected: bangumi.searchSort === modelData.value
+                            onClicked: bangumi.setSearchSort(modelData.value)
+                        }
                     }
                 }
             }
@@ -362,7 +417,7 @@ Item {
                 FluidFlow {
                     id: resultGrid
                     width: parent.width - theme.gapLg
-                    minItemWidth: 200
+                    minItemWidth: 190
                     spacing: theme.gapLg
 
                     Repeater {
@@ -378,16 +433,21 @@ Item {
                 }
             }
 
-            RowLayout {
+            Item {
                 Layout.fillWidth: true
                 Layout.rightMargin: theme.gapLg
                 visible: bangumi.searchHasMore
+                Layout.preferredHeight: visible ? 40 : 0
 
-                Item { Layout.fillWidth: true }
-
-                Button {
-                    text: "加载更多"
+                KFlatButton {
+                    anchors.centerIn: parent
+                    text: bangumi.searchBusy ? "加载中…" : "加载更多"
                     enabled: !bangumi.searchBusy
+                    theme: page.theme
+                    focusPolicy: Qt.NoFocus
+                    leftPadding: 16
+                    rightPadding: 16
+                    font.pixelSize: theme.fontBody
                     onClicked: bangumi.search(field.text, bangumi.searchOffset)
                 }
             }
@@ -406,7 +466,7 @@ Item {
             Column {
                 id: feedColumn
                 width: parent.width - page.theme.gapLg
-                spacing: page.theme.gapXl
+                spacing: page.theme.gapSection
 
                 Repeater {
                     model: page.sections
@@ -425,19 +485,20 @@ Item {
                             visible: modelData.title.length > 0
 
                             Label {
+                                Layout.alignment: Qt.AlignVCenter
                                 text: modelData.title
                                 color: page.theme.textPrimary
-                                font.pixelSize: page.theme.fontHeading
+                                font.pixelSize: page.theme.fontHomeHeading
                                 font.bold: true
                             }
 
                             Label {
+                                Layout.alignment: Qt.AlignVCenter
                                 visible: modelData.key === "today"
                                     && page.feed.todayLabel.length > 0
-                                text: "· " + page.feed.todayLabel
+                                text: page.feed.todayLabel
                                 color: page.theme.textMuted
-                                font.pixelSize: page.theme.fontMeta
-                                Layout.alignment: Qt.AlignBottom
+                                font.pixelSize: page.theme.fontHomeMeta
                             }
 
                             Item { Layout.fillWidth: true }
@@ -446,8 +507,8 @@ Item {
                         FluidFlow {
                             id: sectionGrid
                             width: parent.width
-                            minItemWidth: 176
-                            spacing: page.theme.gapMd
+                            minItemWidth: 190
+                            spacing: page.theme.gapLg
 
                             Repeater {
                                 model: section.sectionItems
@@ -471,8 +532,8 @@ Item {
             Layout.rightMargin: theme.gapLg
             visible: !page.searchMode && page.feedTotal() === 0 && bangumi.exploreBusy
             theme: page.theme
-            minItemWidth: 176
-            gap: theme.gapMd
+            minItemWidth: 190
+            gap: theme.gapLg
         }
 
         SubjectSkeletonGrid {
@@ -481,7 +542,7 @@ Item {
             Layout.rightMargin: theme.gapLg
             visible: page.searchMode && page.items.length === 0 && bangumi.searchBusy
             theme: page.theme
-            minItemWidth: 200
+            minItemWidth: 190
             gap: theme.gapLg
             withHeader: true
         }

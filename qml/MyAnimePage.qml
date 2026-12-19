@@ -75,42 +75,6 @@ Item {
         return list
     }
 
-    component CategoryTab: Button {
-        id: tab
-
-        property var theme
-        property bool selected: false
-
-        focusPolicy: Qt.NoFocus
-        hoverEnabled: true
-        implicitHeight: 32
-        leftPadding: 14
-        rightPadding: 14
-
-        Accessible.role: Accessible.RadioButton
-        Accessible.checkable: true
-        Accessible.checked: selected
-
-        background: Rectangle {
-            radius: tab.theme.radiusButton
-            color: tab.selected
-                ? tab.theme.selected
-                : tab.hovered ? tab.theme.hover : "transparent"
-            border.width: tab.selected ? 1 : 0
-            border.color: Qt.rgba(tab.theme.accent.r, tab.theme.accent.g,
-                                  tab.theme.accent.b, 0.55)
-        }
-
-        contentItem: Text {
-            text: tab.text
-            color: tab.selected ? tab.theme.accentText : tab.theme.textPrimary
-            font.pixelSize: tab.theme.fontBody
-            font.bold: tab.selected
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-        }
-    }
-
     component SortButton: Button {
         id: control
 
@@ -318,7 +282,7 @@ Item {
                 Repeater {
                     model: page.categoryOptions
 
-                    delegate: CategoryTab {
+                    delegate: ChipTab {
                         required property var modelData
                         theme: page.theme
                         text: modelData.label
