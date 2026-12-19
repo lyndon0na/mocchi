@@ -90,6 +90,8 @@ pub mod qobject {
         #[qproperty(i32, subject_rate, cxx_name = "subjectRate", READ, NOTIFY = changed)]
         #[qproperty(QString, subject_comment, cxx_name = "subjectComment", READ, NOTIFY = changed)]
         #[qproperty(bool, collection_pending, cxx_name = "collectionPending", READ, NOTIFY = changed)]
+        #[qproperty(QString, collection_notice, cxx_name = "collectionNotice", READ, NOTIFY = changed)]
+        #[qproperty(i32, moving_subject_id, cxx_name = "movingSubjectId", READ, NOTIFY = changed)]
         type Bangumi = super::BangumiRust;
 
         #[qsignal]
@@ -189,6 +191,14 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "setSubjectCollection"]
         fn set_subject_collection(self: Pin<&mut Self>, collection_type: i32);
+
+        #[qinvokable]
+        #[cxx_name = "moveSubjectToWatched"]
+        fn move_subject_to_watched(self: Pin<&mut Self>, subject_id: i32);
+
+        #[qinvokable]
+        #[cxx_name = "clearCollectionNotice"]
+        fn clear_collection_notice(self: Pin<&mut Self>);
 
         #[qinvokable]
         #[cxx_name = "setSubjectRating"]
@@ -297,6 +307,9 @@ pub struct BangumiRust {
     collection_previous_type: i32,
     collection_previous_rate: i32,
     collection_previous_comment: QString,
+    collection_notice: QString,
+    moving_subject_id: i32,
+    move_generation: u64,
     events: Arc<Mutex<Vec<Event>>>,
     sender: Sender<Command>,
     search_generation: u64,
@@ -469,6 +482,9 @@ impl Default for BangumiRust {
             collection_previous_type: 0,
             collection_previous_rate: 0,
             collection_previous_comment: QString::default(),
+            collection_notice: QString::default(),
+            moving_subject_id: 0,
+            move_generation: 0,
             events,
             sender,
             search_generation: 0,
@@ -1286,6 +1302,62 @@ impl BangumiRust {
             .save_backlog(self.backlog_json.to_string().as_str());
     }
 
+    /// 从「继续」的待看 / 已看完缓存里移除一个已移到「看过」的条目，
+    /// 返回标题用于提示；同时把当前收藏列表里的同条目去掉。
+    fn remove_completed_subject(&mut self, subject_id: i32) -> String {
+        let mut title = String::new();
+        if let Ok(mut items) =
+            serde_json::from_str::<Vec<BacklogItem>>(self.backlog_json.to_string().as_str())
+        {
+            if let Some(index) = items.iter().position(|item| item.subject_id == subject_id) {
+                let item = items.remove(index);
+                title = [item.title, item.name_cn, item.name]
+                    .into_iter()
+                    .find(|value| !value.trim().is_empty())
+                    .unwrap_or_default();
+                self.backlog_json = json_qstring(&items);
+                let _ = self
+                    .snapshot
+                    .save_backlog(self.backlog_json.to_string().as_str());
+            }
+        }
+        if let Ok(mut items) =
+            serde_json::from_str::<Vec<OnDeckItem>>(self.on_deck_json.to_string().as_str())
+        {
+            if let Some(index) = items.iter().position(|item| item.subject_id == subject_id) {
+                let item = items.remove(index);
+                if title.trim().is_empty() {
+                    title = [item.title, item.name_cn, item.name]
+                        .into_iter()
+                        .find(|value| !value.trim().is_empty())
+                        .unwrap_or_default();
+                }
+                self.on_deck_json = json_qstring(&items);
+                let _ = self
+                    .snapshot
+                    .save_on_deck(self.on_deck_json.to_string().as_str());
+            }
+        }
+        if let Some(index) = self
+            .collection_items
+            .iter()
+            .position(|item| item.subject.id == subject_id)
+        {
+            // 「全部」和「看过」里条目仍应保留，只更新分类；其他分类（如在看）
+            // 里直接移除，避免等刷新前还显示在旧分类下。
+            if self.collection_type == 0 || self.collection_type == 2 {
+                self.collection_items[index].collection_type = 2;
+                self.collections_json = json_qstring(&self.collection_items);
+            } else {
+                self.collection_items.remove(index);
+                self.collections_json = json_qstring(&self.collection_items);
+                self.collections_total = (self.collections_total - 1).max(0);
+            }
+            self.persist_collections();
+        }
+        title
+    }
+
     fn set_session(&mut self, view: Option<SessionView>, error: Option<String>, expired: bool) {
         self.session_expired = expired;
         let previous_user = self.username.to_string();
@@ -1304,6 +1376,9 @@ impl BangumiRust {
                 self.on_deck_json = QString::from("[]");
                 self.backlog_json = QString::from("[]");
                 self.on_deck_updated_at = 0.0;
+                self.moving_subject_id = 0;
+                self.move_generation = self.move_generation.wrapping_add(1);
+                self.collection_notice = QString::default();
             }
             self.logged_in = true;
             self.username = QString::from(view.username.as_str());
@@ -1355,6 +1430,9 @@ impl BangumiRust {
             self.on_deck_loading = false;
             self.on_deck_updated_at = 0.0;
             self.on_deck_error = QString::default();
+            self.moving_subject_id = 0;
+            self.move_generation = self.move_generation.wrapping_add(1);
+            self.collection_notice = QString::default();
             self.pending_sync_at = None;
             self.pending_backoff = PENDING_SYNC_BACKOFF_START;
             self.status = QString::from(if expired {
@@ -2024,6 +2102,43 @@ impl qobject::Bangumi {
             comment: None,
             generation,
         });
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    /// 首页「已看完」列表里的一键移至「看过」。
+    pub fn move_subject_to_watched(mut self: Pin<&mut Self>, subject_id: i32) {
+        let mut rust = self.as_mut().rust_mut();
+        if subject_id <= 0 {
+            return;
+        }
+        if !rust.logged_in {
+            rust.collection_notice = QString::from("请先登录 Bangumi");
+            drop(rust);
+            self.as_mut().notify();
+            return;
+        }
+        if rust.moving_subject_id != 0 {
+            return;
+        }
+        rust.moving_subject_id = subject_id;
+        rust.move_generation = rust.move_generation.wrapping_add(1);
+        let generation = rust.move_generation;
+        rust.collection_notice = QString::from("正在移至看过…");
+        rust.enqueue(Command::MoveToWatched {
+            id: subject_id,
+            generation,
+        });
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    pub fn clear_collection_notice(mut self: Pin<&mut Self>) {
+        let mut rust = self.as_mut().rust_mut();
+        if rust.moving_subject_id != 0 {
+            return;
+        }
+        rust.collection_notice = QString::default();
         drop(rust);
         self.as_mut().notify();
     }
@@ -2896,6 +3011,32 @@ impl qobject::Bangumi {
                         rust.collection_previous_type = 0;
                         rust.collection_previous_rate = 0;
                         rust.collection_previous_comment = QString::default();
+                    }
+                    if final_event {
+                        rust.finish_one();
+                    }
+                }
+                Event::WatchedMoved {
+                    id,
+                    generation,
+                    error,
+                    final_event,
+                } => {
+                    if generation == rust.move_generation && id == rust.moving_subject_id {
+                        rust.moving_subject_id = 0;
+                        if let Some(message) = error {
+                            rust.collection_notice =
+                                QString::from(format!("移至看过失败：{message}").as_str());
+                        } else {
+                            let title = rust.remove_completed_subject(id);
+                            rust.collection_notice = QString::from(if title.trim().is_empty() {
+                                "已移至看过".to_owned()
+                            } else {
+                                format!("《{title}》已移至看过")
+                            }
+                            .as_str());
+                            rust.refresh_collections();
+                        }
                     }
                     if final_event {
                         rust.finish_one();

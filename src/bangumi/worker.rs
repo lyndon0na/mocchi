@@ -161,6 +161,11 @@ pub enum Command {
         comment: Option<String>,
         generation: u64,
     },
+    /// 首页「已看完」把条目直接移到「看过」。
+    MoveToWatched {
+        id: i32,
+        generation: u64,
+    },
     SetEpisodeRange {
         id: i32,
         episode_ids: Vec<i32>,
@@ -307,6 +312,12 @@ pub enum Event {
         collection_type: Option<i32>,
         rate: Option<i32>,
         comment: Option<String>,
+        generation: u64,
+        error: Option<String>,
+        final_event: bool,
+    },
+    WatchedMoved {
+        id: i32,
         generation: u64,
         error: Option<String>,
         final_event: bool,
@@ -1404,6 +1415,31 @@ impl Worker {
         });
     }
 
+    fn move_to_watched(&mut self, id: i32, generation: u64) {
+        let result =
+            self.with_auth(|api, token| api.update_collection(id, Some(2), None, None, token));
+        let error = match result {
+            Ok(()) => None,
+            Err(error) => {
+                if error.expired {
+                    self.emit(Event::Session {
+                        view: None,
+                        error: Some(error.message.clone()),
+                        expired: true,
+                        final_event: false,
+                    });
+                }
+                Some(error.message)
+            }
+        };
+        self.emit(Event::WatchedMoved {
+            id,
+            generation,
+            error,
+            final_event: true,
+        });
+    }
+
     fn set_episode_range(&mut self, id: i32, episode_ids: Vec<i32>, generation: u64) {
         let result = if episode_ids.is_empty() {
             Ok(())
@@ -1743,6 +1779,9 @@ fn run(receiver: Receiver<Command>, events: Arc<Mutex<Vec<Event>>>) {
                 comment,
                 generation,
             } => worker.set_collection(id, collection_type, rate, comment, generation),
+            Command::MoveToWatched { id, generation } => {
+                worker.move_to_watched(id, generation)
+            }
             Command::SetEpisodeRange {
                 id,
                 episode_ids,

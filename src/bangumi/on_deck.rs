@@ -305,9 +305,10 @@ pub fn build_on_deck_at(
     items
 }
 
-/// 在看里尚未补完、但已经不在首页待看/等更新中的条目。
+/// 在看里没有进入首页待看/等更新的条目。
 ///
-/// 集数未知的条目无法判断剩余进度，直接跳过；已看完全的也不再列出。
+/// 集数未知的条目无法判断剩余进度，直接跳过；已看完的也一并返回，
+/// 由首页「继续」单独显示在「已看完」分区并允许移至「看过」。
 pub fn build_backlog(collections: &[CollectionCard], on_deck: &[OnDeckItem]) -> Vec<BacklogItem> {
     let shown = on_deck
         .iter()
@@ -318,7 +319,6 @@ pub fn build_backlog(collections: &[CollectionCard], on_deck: &[OnDeckItem]) -> 
         .iter()
         .filter(|collection| {
             collection.subject.eps > 0
-                && collection.ep_status < collection.subject.eps
                 && !shown.contains(&collection.subject.id)
                 && seen.insert(collection.subject.id)
         })
@@ -789,7 +789,7 @@ mod tests {
     }
 
     #[test]
-    fn backlog_skips_fully_watched_unknown_and_on_deck_shows() {
+    fn backlog_keeps_finished_but_skips_unknown_and_on_deck_shows() {
         let finished = collection(1, 12, "2026-11-01T00:00:00+08:00");
         let mut unknown = collection(2, 1, "2026-11-02T00:00:00+08:00");
         unknown.subject.eps = 0;
@@ -806,7 +806,10 @@ mod tests {
         assert_eq!(on_deck.len(), 1);
         assert_eq!(on_deck[0].subject_id, 3);
         let items = build_backlog(&[finished, unknown, shown], &on_deck);
-        assert!(items.is_empty());
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].subject_id, 1);
+        assert_eq!(items[0].ep_status, 12);
+        assert_eq!(items[0].eps, 12);
     }
 
     #[test]

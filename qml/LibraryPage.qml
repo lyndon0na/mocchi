@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// 继续：一条主推卡 + 待看 / 等更新 / 继续 / 本机播放 四段。
+// 继续：一条主推卡 + 待看 / 等更新 / 继续 / 已看完 / 本机播放 五段。
 // 所有展示文案（徽标、集数、相对时间）都在 rebuild() 里一次算好，
 // 卡片组件只负责画，不再各自解析日期。
 Item {
@@ -16,10 +16,12 @@ Item {
     property var items: []
     property var timelineItems: []
     property var continueItems: []
+    property var completedItems: []
     property string lastContinueJson: ""
     property string lastOnDeckJson: ""
     property string lastBacklogJson: ""
     property string lastHiddenJson: ""
+    property string lastCollectionNotice: ""
     property bool lastSessionChecked: false
     property bool lastLoggedIn: false
     property double lastRefreshAt: 0
@@ -427,8 +429,19 @@ Item {
         var backlog = parseItems(lastBacklogJson)
         var result = []
         var timeline = []
+        var completed = []
+        var completedSeen = {}
+        var completedSubjects = {}
         var seenSubjects = {}
         var playbackBySubject = {}
+
+        for (var b = 0; b < backlog.length; b++) {
+            var scanned = backlog[b]
+            var scannedTotal = scanned.eps || 0
+            var scannedWatched = Math.max(0, scanned.ep_status || 0)
+            if (scannedTotal > 0 && scannedWatched >= scannedTotal)
+                completedSubjects[scanned.subject_id] = true
+        }
 
         for (var h = 0; h < history.length; h++) {
             var played = history[h]
@@ -466,6 +479,24 @@ Item {
                 update.unwatched = 1
             }
             if (update.kind === "waiting") {
+                // 整部看完的条目不再留在等更新里，转到下方「已看完」。
+                if (total > 0 && watched >= total) {
+                    if (!hidden && !completedSeen[update.subject_id]) {
+                        completedSeen[update.subject_id] = true
+                        completed.push({
+                            subject_id: update.subject_id,
+                            title: page.updateTitle(update),
+                            cover: update.cover || "",
+                            ep_status: watched,
+                            total_episodes: total,
+                            status_line: "已看 " + watched + " / " + total + " 集 · 已看完",
+                            sort_time: Math.max(activity,
+                                page.timestampSeconds(update.updated_at))
+                        })
+                    }
+                    completedSubjects[update.subject_id] = true
+                    continue
+                }
                 var upcomingEpisode = update.upcoming_episode || update.next_episode || 0
                 var upcomingNumber = update.upcoming_episode_number
                     || update.next_episode_number || ""
@@ -621,8 +652,9 @@ Item {
         var latestAt = {}
         for (var k = 0; k < history.length; k++) {
             var entry = history[k]
-            if (entry.subject_id > 0 && seenSubjects[entry.subject_id] === true
-                    && entry.episode_type === 0)
+            if (entry.subject_id > 0 && entry.episode_type === 0
+                    && (seenSubjects[entry.subject_id] === true
+                        || completedSubjects[entry.subject_id] === true))
                 continue
             var group = entry.subject_id > 0
                 ? entry.subject_id + ":" + entry.episode_type
@@ -644,8 +676,9 @@ Item {
 
         for (var m = 0; m < history.length; m++) {
             var chosen = history[m]
-            if (chosen.subject_id > 0 && seenSubjects[chosen.subject_id] === true
-                    && chosen.episode_type === 0)
+            if (chosen.subject_id > 0 && chosen.episode_type === 0
+                    && (seenSubjects[chosen.subject_id] === true
+                        || completedSubjects[chosen.subject_id] === true))
                 continue
             var chosenGroup = chosen.subject_id > 0
                 ? chosen.subject_id + ":" + chosen.episode_type
@@ -752,8 +785,24 @@ Item {
             var staleId = stale.subject_id || 0
             var staleTotal = stale.eps || 0
             var staleWatched = Math.max(0, stale.ep_status || 0)
-            if (staleTotal <= 0 || staleWatched >= staleTotal)
+            if (staleTotal <= 0)
                 continue
+            if (staleWatched >= staleTotal) {
+                if (!completedSeen[staleId]) {
+                    completedSeen[staleId] = true
+                    completed.push({
+                        subject_id: staleId,
+                        title: stale.title || stale.name_cn || stale.name || "",
+                        cover: stale.cover || "",
+                        ep_status: staleWatched,
+                        total_episodes: staleTotal,
+                        status_line: "已看 " + staleWatched + " / " + staleTotal
+                            + " 集 · 已看完",
+                        sort_time: page.timestampSeconds(stale.updated_at)
+                    })
+                }
+                continue
+            }
             if (waitingIds[staleId] || pendingSubjects[staleId] || continueSeen[staleId])
                 continue
             continueSeen[staleId] = true
@@ -782,6 +831,11 @@ Item {
                 || (left.subject_id || 0) - (right.subject_id || 0)
         })
         continueItems = continues
+        completed.sort(function (left, right) {
+            return (right.sort_time || 0) - (left.sort_time || 0)
+                || (left.subject_id || 0) - (right.subject_id || 0)
+        })
+        completedItems = completed
         page.scheduleAiringTimer()
     }
 
@@ -843,6 +897,14 @@ Item {
             lastBacklogJson = backlogText
             rebuild()
         }
+        var notice = bangumi.collectionNotice || ""
+        if (notice !== lastCollectionNotice) {
+            lastCollectionNotice = notice
+            if (notice.length > 0 && bangumi.movingSubjectId === 0)
+                noticeTimer.restart()
+            else if (notice.length === 0)
+                noticeTimer.stop()
+        }
     }
 
     Connections {
@@ -866,6 +928,7 @@ Item {
         lastBacklogJson = bangumi ? (bangumi.backlogJson || "[]") : "[]"
         lastSessionChecked = bangumi ? bangumi.sessionChecked === true : false
         lastLoggedIn = bangumi ? bangumi.loggedIn === true : false
+        lastCollectionNotice = bangumi ? (bangumi.collectionNotice || "") : ""
         lastRefreshHistoryJson = backend ? backend.continueJson : "[]"
         rebuild()
         if (bangumi && bangumi.loggedIn)
@@ -906,6 +969,15 @@ Item {
         }
     }
 
+    Timer {
+        id: noticeTimer
+        interval: 3200
+        onTriggered: {
+            if (page.bangumi)
+                page.bangumi.clearCollectionNotice()
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
         anchors.leftMargin: page.homeMargin
@@ -921,6 +993,7 @@ Item {
                 anchors.fill: parent
                 theme: page.theme
                 visible: page.items.length === 0 && page.continueItems.length === 0
+                         && page.completedItems.length === 0
                 busy: bangumi && bangumi.restoring && !bangumi.loggedIn
                 title: "还没有待看的番剧"
                 detail: bangumi && bangumi.loggedIn
@@ -933,6 +1006,7 @@ Item {
             Flickable {
                 anchors.fill: parent
                 visible: page.items.length > 0 || page.continueItems.length > 0
+                         || page.completedItems.length > 0
                 clip: true
                 contentWidth: width
                 contentHeight: homeColumn.height + theme.gapMd
@@ -1261,6 +1335,81 @@ Item {
 
                     Column {
                         width: homeColumn.width
+                        visible: page.completedItems.length > 0
+                        spacing: theme.gapSm
+
+                        Item {
+                            width: parent.width
+                            height: completedTitle.implicitHeight
+
+                            Label {
+                                id: completedTitle
+                                text: "已看完"
+                                color: page.theme.textPrimary
+                                font.pixelSize: theme.fontHomeHeading
+                                font.bold: true
+                            }
+
+                            Rectangle {
+                                id: completedCount
+                                anchors.left: completedTitle.right
+                                anchors.leftMargin: 8
+                                anchors.verticalCenter: completedTitle.verticalCenter
+                                implicitWidth: completedCountText.implicitWidth + 14
+                                implicitHeight: 18
+                                radius: 9
+                                color: theme.chipSurface
+
+                                Text {
+                                    id: completedCountText
+                                    anchors.centerIn: parent
+                                    text: page.completedItems.length
+                                    color: theme.chipText
+                                    font.pixelSize: 11
+                                }
+                            }
+
+                            Label {
+                                anchors.left: completedCount.right
+                                anchors.leftMargin: theme.gapSm
+                                anchors.verticalCenter: completedTitle.verticalCenter
+                                text: "全部看完，可移至「看过」"
+                                color: page.theme.textMuted
+                                font.pixelSize: theme.fontHomeMeta
+                            }
+                        }
+
+                        FluidFlow {
+                            id: completedGrid
+                            width: parent.width
+                            minItemWidth: 280
+                            maxColumns: 5
+                            spacing: theme.gapCard
+
+                            Repeater {
+                                model: page.completedItems
+
+                                delegate: HomeCompletedCard {
+                                    width: completedGrid.itemWidth
+                                    item: modelData
+                                    theme: page.theme
+                                    moving: bangumi ? bangumi.movingSubjectId
+                                        === modelData.subject_id : false
+                                    moveBusy: bangumi ? bangumi.movingSubjectId > 0 : false
+                                    onOpenDetailRequested: page.openSubjectRequested(
+                                        modelData.subject_id)
+                                    onMoveRequested: {
+                                        if (page.bangumi)
+                                            page.bangumi.moveSubjectToWatched(
+                                                modelData.subject_id)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Column {
+                        width: homeColumn.width
                         visible: page.localItems.length > 0
                         spacing: theme.gapSm
 
@@ -1303,6 +1452,33 @@ Item {
                     }
                 }
             }
+        }
+    }
+
+    // 移至「看过」的成功 / 失败提示，几秒后自动消失。
+    Rectangle {
+        id: noticeToast
+        readonly property string noticeText: page.bangumi
+            ? (page.bangumi.collectionNotice || "") : ""
+
+        visible: noticeText.length > 0
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: theme.gapLg
+        implicitWidth: noticeLabel.implicitWidth + 32
+        implicitHeight: noticeLabel.implicitHeight + 18
+        radius: theme.radiusControl
+        color: theme.surfaceRaised
+        border.width: 1
+        border.color: theme.accent
+        z: 10
+
+        Text {
+            id: noticeLabel
+            anchors.centerIn: parent
+            text: noticeToast.noticeText
+            color: page.theme.textPrimary
+            font.pixelSize: page.theme.fontBody
         }
     }
 }
