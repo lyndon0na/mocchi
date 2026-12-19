@@ -1,6 +1,6 @@
 import QtQuick
 
-// 探索 / 搜索结果里的卡片骨架：形状对齐 SubjectCard 的封面 + 两行文字，
+// 探索 / 搜索结果里的卡片骨架：形状对齐 SubjectCard 的封面 + 标题 + 信息行，
 // 颜色全部从主题推导，不写死。动画由外层的 SubjectSkeletonGrid 统一驱动。
 Item {
     id: card
@@ -46,6 +46,14 @@ Item {
                 color: Qt.rgba(card.theme.textPrimary.r, card.theme.textPrimary.g,
                                card.theme.textPrimary.b, 0.16)
             }
+        }
+
+        Rectangle {
+            width: parent.width * 0.42
+            height: 9
+            radius: 4
+            color: Qt.rgba(card.theme.textPrimary.r, card.theme.textPrimary.g,
+                           card.theme.textPrimary.b, 0.12)
         }
 
     }

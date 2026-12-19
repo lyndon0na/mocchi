@@ -57,6 +57,8 @@ pub struct SubjectSummary {
     #[serde(default)]
     pub date: Option<String>,
     #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
     pub images: Images,
     #[serde(default)]
     pub eps: i32,
@@ -382,6 +384,8 @@ pub struct SubjectCard {
     #[serde(default)]
     pub date: String,
     #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
     pub eps: i32,
     #[serde(default)]
     pub collection_total: i32,
@@ -404,6 +408,7 @@ impl From<&SubjectSummary> for SubjectCard {
             score,
             rank,
             date: subject.date.clone().unwrap_or_default(),
+            platform: subject.platform.clone(),
             eps: subject.eps,
             collection_total: subject.collection_total,
             summary: subject.short_summary.clone(),
@@ -427,6 +432,7 @@ impl From<&CalendarSubject> for SubjectCard {
             score: subject.rating.score,
             rank: 0,
             date: subject.air_date.clone(),
+            platform: String::new(),
             eps: 0,
             collection_total: subject.rating.total,
             summary: String::new(),

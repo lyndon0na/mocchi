@@ -7,6 +7,7 @@ const QML_FILES: &[&str] = &[
     "qml/KFlatButton.qml",
     "qml/ChipTab.qml",
     "qml/ChipTabBar.qml",
+    "qml/FilterChip.qml",
     "qml/KTextField.qml",
     "qml/KComboBox.qml",
     "qml/KSwitch.qml",

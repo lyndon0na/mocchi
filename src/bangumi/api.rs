@@ -160,6 +160,161 @@ struct SearchFilter {
     nsfw: bool,
 }
 
+/// 探索页筛选条件：公开 v0 搜索按 meta_tags / tag / air_date 过滤，
+/// 私有 p1 搜索会忽略这些字段，所以筛选单独走公开接口。
+#[derive(Debug, Clone, Default)]
+pub struct BrowseQuery {
+    pub region: String,
+    pub kind: String,
+    pub tag: String,
+    pub year_from: i32,
+    pub year_to: i32,
+    pub season: i32,
+    pub sort: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct BrowseBody<'a> {
+    keyword: &'a str,
+    sort: &'a str,
+    filter: BrowseFilter,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct BrowseFilter {
+    #[serde(rename = "type")]
+    subject_types: Vec<i32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    meta_tags: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tag: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    air_date: Vec<String>,
+    nsfw: bool,
+}
+
+impl BrowseQuery {
+    fn sort_key(&self) -> &'static str {
+        match self.sort.as_str() {
+            "score" => "score",
+            "rank" => "rank",
+            _ => "heat",
+        }
+    }
+
+    fn filter(&self) -> BrowseFilter {
+        let meta_tags = [self.region.trim(), self.kind.trim()]
+            .into_iter()
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let tag = self.tag.trim();
+        BrowseFilter {
+            subject_types: vec![2],
+            meta_tags,
+            tag: (!tag.is_empty())
+                .then(|| vec![tag.to_owned()])
+                .unwrap_or_default(),
+            air_date: air_date_filter(self.year_from, self.year_to, self.season),
+            nsfw: false,
+        }
+    }
+}
+
+fn air_date_filter(year_from: i32, year_to: i32, season: i32) -> Vec<String> {
+    if year_from < 1000 || year_to < year_from || year_to > 9998 {
+        return Vec::new();
+    }
+    if year_from == year_to && (1..=4).contains(&season) {
+        let start_month = (season - 1) * 3 + 1;
+        let end_month = start_month + 3;
+        let start = format!("{year_from:04}-{start_month:02}-01");
+        let end = if end_month > 12 {
+            format!("{:04}-01-01", year_from + 1)
+        } else {
+            format!("{year_from:04}-{end_month:02}-01")
+        };
+        return vec![format!(">={start}"), format!("<{end}")];
+    }
+    vec![
+        format!(">={year_from:04}-01-01"),
+        format!("<{:04}-01-01", year_to + 1),
+    ]
+}
+
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct PublicSubject {
+    #[serde(default, deserialize_with = "null_as_default")]
+    id: i32,
+    #[serde(
+        default,
+        rename = "type",
+        deserialize_with = "null_as_default"
+    )]
+    subject_type: i32,
+    #[serde(default, deserialize_with = "null_as_default")]
+    name: String,
+    #[serde(
+        default,
+        rename = "name_cn",
+        deserialize_with = "null_as_default"
+    )]
+    name_cn: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    summary: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    date: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    platform: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    images: Images,
+    #[serde(default, deserialize_with = "null_as_default")]
+    eps: i32,
+    #[serde(default, deserialize_with = "null_as_default")]
+    volumes: i32,
+    #[serde(default, deserialize_with = "null_as_default")]
+    rating: Rating,
+    #[serde(default, deserialize_with = "null_as_default")]
+    collection: CollectionCounts,
+    #[serde(default, deserialize_with = "null_as_default")]
+    tags: Vec<Tag>,
+}
+
+impl PublicSubject {
+    fn into_summary(self) -> SubjectSummary {
+        let collection = &self.collection;
+        SubjectSummary {
+            id: self.id,
+            subject_type: self.subject_type,
+            name: self.name,
+            name_cn: self.name_cn,
+            short_summary: self.summary,
+            date: (!self.date.is_empty()).then_some(self.date),
+            platform: self.platform,
+            images: self.images,
+            eps: self.eps,
+            volumes: self.volumes,
+            collection_total: collection.wish
+                + collection.collect
+                + collection.doing
+                + collection.on_hold
+                + collection.dropped,
+            score: self.rating.score,
+            rank: self.rating.rank,
+            tags: self.tags,
+            rating: Some(self.rating),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct PrivatePage<T> {
     #[serde(default)]
@@ -213,6 +368,8 @@ struct PrivateSlimSubject {
     images: Images,
     #[serde(default)]
     info: String,
+    #[serde(default)]
+    platform: Option<PrivatePlatform>,
     #[serde(default, rename = "metaTags")]
     meta_tags: Vec<String>,
     #[serde(default)]
@@ -236,6 +393,10 @@ impl PrivateSlimSubject {
             name_cn: self.name_cn,
             short_summary: self.info.clone(),
             date: date_from_info(&self.info),
+            platform: self
+                .platform
+                .map(|platform| platform.platform_type)
+                .unwrap_or_default(),
             images: self.images,
             eps: episode_count_from_info(&self.info),
             volumes: 0,
@@ -261,7 +422,7 @@ struct PrivateAirtime {
     date: String,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 struct PrivatePlatform {
     #[serde(default, rename = "type")]
     platform_type: String,
@@ -318,6 +479,9 @@ impl From<&PrivateSubject> for PrivateSlimSubject {
             name_cn: subject.name_cn.clone(),
             images: subject.images.clone(),
             info: format!("{}话 / {}", subject.eps, subject.airtime.date),
+            platform: subject.platform.as_ref().map(|platform| PrivatePlatform {
+                platform_type: platform.platform_type.clone(),
+            }),
             meta_tags: subject.meta_tags.clone(),
             rating: subject.rating.clone(),
             nsfw: false,
@@ -600,6 +764,37 @@ impl BangumiClient {
             offset,
             PrivateSlimSubject::into_summary,
         )
+    }
+
+    /// 探索页筛选浏览：公开 v0 搜索支持 meta_tags / tag / air_date 过滤，
+    /// 空关键词按热度或评分浏览全部动画条目。
+    pub fn browse_subjects(
+        &self,
+        query: &BrowseQuery,
+        limit: i32,
+        offset: i32,
+    ) -> Result<Page<SubjectSummary>, ApiError> {
+        let body = BrowseBody {
+            keyword: "",
+            sort: query.sort_key(),
+            filter: query.filter(),
+        };
+        let url = format!(
+            "{}/v0/search/subjects?limit={limit}&offset={offset}",
+            self.public_base
+        );
+        let page: Page<PublicSubject> =
+            decode_api(self.send_json(&url, self.agent.post(&url), None, &body))?;
+        Ok(Page {
+            total: page.total,
+            limit,
+            offset,
+            data: page
+                .data
+                .into_iter()
+                .map(PublicSubject::into_summary)
+                .collect(),
+        })
     }
 
     /// 每日放送，返回一周七天；探索页只取本机当天那一组。
@@ -1205,6 +1400,142 @@ mod tests {
         assert_eq!(page.data[0].eps, 12);
         assert_eq!(page.data[0].date.as_deref(), Some("2022-10-08"));
         assert_eq!(page.data[0].collection_total, 41795);
+    }
+
+    #[test]
+    fn browse_sends_filters_to_public_search_and_decodes_subject() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(POST)
+                .path("/v0/search/subjects")
+                .query_param("limit", "24")
+                .query_param("offset", "0")
+                .header("user-agent", "ani-qt-test")
+                .json_body(serde_json::json!({
+                    "keyword": "",
+                    "sort": "score",
+                    "filter": {
+                        "type": [2],
+                        "meta_tags": ["日本", "TV"],
+                        "tag": ["科幻"],
+                        "air_date": [">=2026-10-01", "<2027-01-01"],
+                        "nsfw": false
+                    }
+                }));
+            then.status(200).json_body(serde_json::json!({
+                "total": 77,
+                "limit": 24,
+                "offset": 0,
+                "data": [{
+                    "id": 390200,
+                    "type": 2,
+                    "name": "例のアニメ",
+                    "name_cn": "示例动画",
+                    "summary": "简介",
+                    "date": "2026-10-05",
+                    "images": {"common": "https://example.invalid/cover.jpg"},
+                    "eps": 12,
+                    "volumes": 0,
+                    "platform": "TV",
+                    "rating": {"rank": 210, "total": 10052, "score": 8.0, "count": {}},
+                    "collection": {
+                        "wish": 1, "collect": 2, "doing": 3,
+                        "on_hold": 4, "dropped": 5
+                    },
+                    "tags": [{"name": "科幻", "count": 10, "total_count": 20}]
+                }]
+            }));
+        });
+
+        let query = BrowseQuery {
+            region: "日本".to_owned(),
+            kind: "TV".to_owned(),
+            tag: "科幻".to_owned(),
+            year_from: 2026,
+            year_to: 2026,
+            season: 4,
+            sort: "score".to_owned(),
+        };
+        let page = client(&server)
+            .browse_subjects(&query, 24, 0)
+            .expect("browse");
+        mock.assert();
+        assert_eq!(page.total, 77);
+        assert_eq!(page.data[0].id, 390200);
+        assert_eq!(page.data[0].title(), "示例动画");
+        assert_eq!(page.data[0].eps, 12);
+        assert_eq!(page.data[0].date.as_deref(), Some("2026-10-05"));
+        assert_eq!(page.data[0].platform, "TV");
+        assert_eq!(page.data[0].collection_total, 15);
+        assert_eq!(page.data[0].score, 8.0);
+        assert_eq!(page.data[0].tags[0].name, "科幻");
+    }
+
+    #[test]
+    fn browse_tolerates_null_subject_fields() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(POST).path("/v0/search/subjects");
+            then.status(200).json_body(serde_json::json!({
+                "total": 1,
+                "data": [{
+                    "id": 718086,
+                    "type": 2,
+                    "name": "Movie",
+                    "name_cn": null,
+                    "summary": null,
+                    "date": null,
+                    "platform": null,
+                    "eps": null,
+                    "rating": {"rank": 10, "total": 100, "score": 8.4}
+                }]
+            }));
+        });
+
+        let page = client(&server)
+            .browse_subjects(&BrowseQuery::default(), 24, 0)
+            .expect("browse with null fields");
+        mock.assert();
+        assert_eq!(page.data[0].title(), "Movie");
+        assert_eq!(page.data[0].date, None);
+        assert_eq!(page.data[0].platform, "");
+        assert_eq!(page.data[0].eps, 0);
+    }
+
+    #[test]
+    fn browse_builds_date_ranges_by_year_and_season() {
+        assert_eq!(
+            air_date_filter(2026, 2026, 4),
+            vec![">=2026-10-01", "<2027-01-01"]
+        );
+        assert_eq!(
+            air_date_filter(2026, 2026, 1),
+            vec![">=2026-01-01", "<2026-04-01"]
+        );
+        assert_eq!(
+            air_date_filter(2010, 2019, 4),
+            vec![">=2010-01-01", "<2020-01-01"]
+        );
+        assert!(air_date_filter(0, 0, 4).is_empty());
+        assert!(air_date_filter(2026, 2020, 0).is_empty());
+    }
+
+    #[test]
+    fn browse_maps_unknown_sort_to_heat_and_skips_blank_filters() {
+        let query = BrowseQuery {
+            region: " ".to_owned(),
+            kind: String::new(),
+            tag: " ".to_owned(),
+            year_from: 0,
+            year_to: 0,
+            season: 0,
+            sort: "match".to_owned(),
+        };
+        assert_eq!(query.sort_key(), "heat");
+        let filter = query.filter();
+        assert!(filter.meta_tags.is_empty());
+        assert!(filter.tag.is_empty());
+        assert!(filter.air_date.is_empty());
     }
 
     #[test]

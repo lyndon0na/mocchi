@@ -9,22 +9,27 @@ Item {
     property var theme
     property bool active: false
     property var items: []
+    property var browseItems: []
     property var history: []
-    property var feed: ({
-        todayLabel: "",
-        today: [],
-        recent: []
-    })
+    property var feed: ({ recent: [], seasonTop: [], recentFinished: [] })
     property string lastSearchJson: ""
     property string lastHistoryJson: ""
     property string lastExploreJson: ""
+    property string lastBrowseJson: ""
     property bool searchMode: false
-    signal openSubject(int id)
+    property bool browseMode: false
+    property bool filtersOpen: false
 
-    readonly property var sections: [
-        { key: "recent", title: "近期注目" },
-        { key: "today", title: "今日放送" }
-    ]
+    property string filterRegion: ""
+    property string filterKind: ""
+    property string filterTag: ""
+    property int filterYearFrom: 0
+    property int filterYearTo: 0
+    property int filterSeason: 0
+    property string browseSort: "heat"
+    property bool browsePending: false
+
+    signal openSubject(int id)
 
     readonly property var sortOptions: [
         { value: "match", label: "匹配" },
@@ -32,6 +37,120 @@ Item {
         { value: "score", label: "评分" },
         { value: "rank", label: "排名" }
     ]
+
+    readonly property var browseSortOptions: [
+        { value: "heat", label: "热度" },
+        { value: "score", label: "评分" },
+        { value: "rank", label: "排名" }
+    ]
+
+    readonly property var presetOptions: [
+        { key: "season", label: "本季新番" },
+        { key: "movies", label: "高分剧场版" },
+        { key: "classic", label: "经典神作" }
+    ]
+
+    readonly property var feedSections: [
+        { key: "recent", title: "近期注目", action: "" },
+        { key: "seasonTop", title: "本季高分", action: "seasonTop" },
+        { key: "recentFinished", title: "最近完结", action: "recentFinished" }
+    ]
+
+    readonly property var regionOptions: [
+        { value: "", label: "全部地区" },
+        { value: "日本", label: "日本" },
+        { value: "中国", label: "中国" },
+        { value: "欧美", label: "欧美" },
+        { value: "韩国", label: "韩国" }
+    ]
+
+    readonly property var kindOptions: [
+        { value: "", label: "全部类型" },
+        { value: "TV", label: "TV" },
+        { value: "剧场版", label: "剧场版" },
+        { value: "OVA", label: "OVA" },
+        { value: "WEB", label: "WEB" }
+    ]
+
+    readonly property var genreOptions: [
+        { value: "", label: "全部题材" },
+        { value: "科幻", label: "科幻" },
+        { value: "奇幻", label: "奇幻" },
+        { value: "恋爱", label: "恋爱" },
+        { value: "日常", label: "日常" },
+        { value: "悬疑", label: "悬疑" },
+        { value: "热血", label: "热血" },
+        { value: "搞笑", label: "搞笑" },
+        { value: "治愈", label: "治愈" },
+        { value: "机战", label: "机战" },
+        { value: "校园", label: "校园" },
+        { value: "冒险", label: "冒险" },
+        { value: "战斗", label: "战斗" },
+        { value: "百合", label: "百合" }
+    ]
+
+    readonly property var seasonOptions: [
+        { value: 0, label: "全部季度" },
+        { value: 1, label: "1 月" },
+        { value: 2, label: "4 月" },
+        { value: 3, label: "7 月" },
+        { value: 4, label: "10 月" }
+    ]
+
+    readonly property var yearOptions: {
+        var current = new Date().getFullYear()
+        var options = [{ label: "全部时间", from: 0, to: 0 }]
+        var oldest = Math.min(2010, current)
+        for (var year = current; year >= oldest; year--) {
+            options.push({ label: year + " 年", from: year, to: year })
+        }
+        options.push({ label: "2000 年代", from: 2000, to: 2009 })
+        options.push({ label: "2000 年以前", from: 1900, to: 1999 })
+        return options
+    }
+
+    readonly property bool showingResults: searchMode || browseMode
+    readonly property var resultItems: searchMode ? items : browseItems
+    readonly property int resultTotal: searchMode ? bangumi.searchTotal : bangumi.browseTotal
+    readonly property bool resultBusy: searchMode ? bangumi.searchBusy
+        : (bangumi.browseBusy || browsePending)
+    readonly property bool resultHasMore: searchMode ? bangumi.searchHasMore : bangumi.browseHasMore
+    readonly property bool singleYearSelected: filterYearFrom > 0
+        && filterYearFrom === filterYearTo
+
+    readonly property int activeFilterCount: {
+        var count = 0
+        if (page.filterRegion.length > 0)
+            count++
+        if (page.filterKind.length > 0)
+            count++
+        if (page.filterTag.length > 0)
+            count++
+        if (page.filterYearFrom > 0)
+            count++
+        if (page.filterSeason > 0)
+            count++
+        return count
+    }
+
+    readonly property string filterSummary: {
+        var parts = []
+        if (page.filterRegion.length > 0)
+            parts.push(page.filterRegion)
+        if (page.filterKind.length > 0)
+            parts.push(page.filterKind)
+        if (page.filterTag.length > 0)
+            parts.push(page.filterTag)
+        if (page.filterYearFrom > 0) {
+            var date = page.filterYearFrom === page.filterYearTo
+                ? page.filterYearFrom + " 年"
+                : page.filterYearFrom + "–" + page.filterYearTo + " 年"
+            if (page.filterSeason > 0)
+                date += " " + page.seasonLabel(page.filterSeason)
+            parts.push(date)
+        }
+        return parts.join(" · ")
+    }
 
     function parseItems(text) {
         try {
@@ -43,28 +162,39 @@ Item {
     }
 
     function parseFeed(text) {
-        var empty = { todayLabel: "", today: [], recent: [] }
+        var empty = { recent: [], seasonTop: [], recentFinished: [] }
         try {
             var value = JSON.parse(text || "{}")
             if (!value || typeof value !== "object")
                 return empty
             return {
-                todayLabel: value.todayLabel || "",
-                today: Array.isArray(value.today) ? value.today : [],
-                recent: Array.isArray(value.recent) ? value.recent : []
+                recent: Array.isArray(value.recent) ? value.recent : [],
+                seasonTop: Array.isArray(value.seasonTop) ? value.seasonTop : [],
+                recentFinished: Array.isArray(value.recentFinished)
+                    ? value.recentFinished : []
             }
         } catch (error) {
             return empty
         }
     }
 
-    function sectionItems(key) {
-        var value = feed ? feed[key] : null
+    function feedSectionItems(key) {
+        var value = page.feed ? page.feed[key] : null
         return Array.isArray(value) ? value : []
     }
 
     function feedTotal() {
-        return sectionItems("today").length + sectionItems("recent").length
+        return page.feedSectionItems("recent").length
+            + page.feedSectionItems("seasonTop").length
+            + page.feedSectionItems("recentFinished").length
+    }
+
+    function seasonLabel(season) {
+        for (var i = 0; i < seasonOptions.length; i++) {
+            if (seasonOptions[i].value === season)
+                return seasonOptions[i].label
+        }
+        return ""
     }
 
     function doSearch(remember) {
@@ -87,6 +217,205 @@ Item {
         doSearch(true)
     }
 
+    function loadMoreResults() {
+        if (page.searchMode) {
+            bangumi.search(field.text, bangumi.searchOffset)
+        } else if (page.browseMode) {
+            bangumi.browse(page.filterRegion, page.filterKind, page.filterTag,
+                           page.filterYearFrom, page.filterYearTo, page.filterSeason,
+                           page.browseSort, bangumi.browseOffset)
+        }
+    }
+
+    function reloadBrowse() {
+        browseTimer.stop()
+        browsePending = false
+        resultFlick.contentY = 0
+        bangumi.browse(page.filterRegion, page.filterKind, page.filterTag,
+                       page.filterYearFrom, page.filterYearTo, page.filterSeason,
+                       page.browseSort, 0)
+    }
+
+    function startBrowse() {
+        page.browseMode = true
+        if (field.text.length > 0)
+            field.text = ""
+        historyPopup.close()
+        bangumi.clearError()
+        page.browsePending = true
+        browseTimer.restart()
+    }
+
+    function setBrowseSort(value) {
+        if (page.browseSort === value)
+            return
+        page.browseSort = value
+        if (page.browseMode)
+            page.reloadBrowse()
+    }
+
+    function resetFilters() {
+        filterRegion = ""
+        filterKind = ""
+        filterTag = ""
+        filterYearFrom = 0
+        filterYearTo = 0
+        filterSeason = 0
+    }
+
+    function selectRegion(value) {
+        if (page.filterRegion === value)
+            return
+        page.filterRegion = value
+        page.startBrowse()
+    }
+
+    function selectKind(value) {
+        if (page.filterKind === value)
+            return
+        page.filterKind = value
+        page.startBrowse()
+    }
+
+    function selectTag(value) {
+        if (page.filterTag === value)
+            return
+        page.filterTag = value
+        page.startBrowse()
+    }
+
+    function chooseYear(option) {
+        if (page.filterYearFrom === option.from && page.filterYearTo === option.to)
+            return
+        page.filterYearFrom = option.from
+        page.filterYearTo = option.to
+        if (option.from === 0 || option.from !== option.to)
+            page.filterSeason = 0
+        page.startBrowse()
+    }
+
+    function selectSeason(value) {
+        if (!page.singleYearSelected || page.filterSeason === value)
+            return
+        page.filterSeason = value
+        page.startBrowse()
+    }
+
+    function currentSeason() {
+        var now = new Date()
+        return {
+            year: now.getFullYear(),
+            season: Math.floor(now.getMonth() / 3) + 1
+        }
+    }
+
+    function previousSeason(base) {
+        if (base.season > 1)
+            return { year: base.year, season: base.season - 1 }
+        return { year: base.year - 1, season: 4 }
+    }
+
+    function presetActive(key) {
+        if (page.filterRegion !== "日本" || page.filterTag !== "")
+            return false
+        var current = page.currentSeason()
+        if (key === "season") {
+            return page.filterKind === "TV"
+                && page.filterYearFrom === current.year
+                && page.filterYearTo === current.year
+                && page.filterSeason === current.season
+                && page.browseSort === "heat"
+        }
+        if (key === "movies") {
+            return page.filterKind === "剧场版"
+                && page.filterYearFrom === 0 && page.filterYearTo === 0
+                && page.filterSeason === 0
+                && page.browseSort === "score"
+        }
+        if (key === "classic") {
+            return page.filterKind === ""
+                && page.filterYearFrom === 0 && page.filterYearTo === 0
+                && page.filterSeason === 0
+                && page.browseSort === "rank"
+        }
+        return false
+    }
+
+    function applyPreset(key) {
+        if (page.presetActive(key))
+            return
+        var current = page.currentSeason()
+        page.filterRegion = "日本"
+        page.filterTag = ""
+        if (key === "season") {
+            page.filterKind = "TV"
+            page.filterYearFrom = current.year
+            page.filterYearTo = current.year
+            page.filterSeason = current.season
+            page.browseSort = "heat"
+        } else if (key === "movies") {
+            page.filterKind = "剧场版"
+            page.filterYearFrom = 0
+            page.filterYearTo = 0
+            page.filterSeason = 0
+            page.browseSort = "score"
+        } else if (key === "classic") {
+            page.filterKind = ""
+            page.filterYearFrom = 0
+            page.filterYearTo = 0
+            page.filterSeason = 0
+            page.browseSort = "rank"
+        } else {
+            return
+        }
+        page.startBrowse()
+    }
+
+    function openFeedSection(key) {
+        var current = page.currentSeason()
+        if (key === "seasonTop") {
+            page.filterRegion = "日本"
+            page.filterKind = "TV"
+            page.filterTag = ""
+            page.filterYearFrom = current.year
+            page.filterYearTo = current.year
+            page.filterSeason = current.season
+            page.browseSort = "score"
+        } else if (key === "recentFinished") {
+            var previous = page.previousSeason(current)
+            page.filterRegion = "日本"
+            page.filterKind = "TV"
+            page.filterTag = ""
+            page.filterYearFrom = previous.year
+            page.filterYearTo = previous.year
+            page.filterSeason = previous.season
+            page.browseSort = "heat"
+        } else {
+            return
+        }
+        page.filtersOpen = false
+        page.startBrowse()
+    }
+
+    function resetFiltersAndReload() {
+        var hadFilters = page.activeFilterCount > 0
+        page.resetFilters()
+        if (hadFilters)
+            page.startBrowse()
+    }
+
+    function toggleFilters() {
+        page.filtersOpen = !page.filtersOpen
+    }
+
+    function exitBrowse() {
+        browseTimer.stop()
+        browsePending = false
+        browseMode = false
+        filtersOpen = false
+        resetFilters()
+    }
+
     function syncFromBackend() {
         if (bangumi.searchJson !== lastSearchJson) {
             lastSearchJson = bangumi.searchJson
@@ -99,6 +428,10 @@ Item {
         if (bangumi.exploreJson !== lastExploreJson) {
             lastExploreJson = bangumi.exploreJson
             feed = parseFeed(lastExploreJson)
+        }
+        if (bangumi.browseJson !== lastBrowseJson) {
+            lastBrowseJson = bangumi.browseJson
+            browseItems = parseItems(lastBrowseJson)
         }
     }
 
@@ -121,6 +454,13 @@ Item {
         }
     }
 
+    Timer {
+        id: browseTimer
+        interval: 150
+        repeat: false
+        onTriggered: page.reloadBrowse()
+    }
+
     Component.onCompleted: {
         lastSearchJson = bangumi.searchJson
         items = parseItems(lastSearchJson)
@@ -128,6 +468,8 @@ Item {
         history = parseItems(lastHistoryJson)
         lastExploreJson = bangumi.exploreJson
         feed = parseFeed(lastExploreJson)
+        lastBrowseJson = bangumi.browseJson
+        browseItems = parseItems(lastBrowseJson)
         page.ensureFeed()
     }
 
@@ -358,22 +700,342 @@ Item {
                     }
                 }
             }
+
+            Button {
+                id: filterButton
+                Layout.alignment: Qt.AlignVCenter
+                implicitWidth: filterRow.implicitWidth + leftPadding + rightPadding
+                implicitHeight: 32
+                leftPadding: 10
+                rightPadding: 10
+                focusPolicy: Qt.NoFocus
+                hoverEnabled: true
+                Accessible.name: "筛选"
+                onClicked: page.toggleFilters()
+
+                contentItem: Row {
+                    id: filterRow
+                    spacing: 6
+
+                    NavIcon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 15
+                        height: 15
+                        name: "filter"
+                        color: page.filtersOpen || page.activeFilterCount > 0
+                            ? page.theme.accentText
+                            : page.theme.textMuted
+                    }
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "筛选"
+                        color: page.theme.textPrimary
+                        font.pixelSize: page.theme.fontBody
+                    }
+
+                    Rectangle {
+                        visible: page.activeFilterCount > 0
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: filterCount.implicitWidth + 10
+                        height: 18
+                        radius: 9
+                        color: page.theme.accent
+
+                        Text {
+                            id: filterCount
+                            anchors.centerIn: parent
+                            text: page.activeFilterCount
+                            color: page.theme.accentForeground
+                            font.pixelSize: page.theme.fontCaption
+                            font.bold: true
+                        }
+                    }
+                }
+
+                background: Rectangle {
+                    radius: page.theme.radiusButton
+                    color: page.filtersOpen || page.activeFilterCount > 0
+                        ? page.theme.selected
+                        : filterButton.hovered ? page.theme.hover : page.theme.chipSurface
+                    border.width: page.filtersOpen || page.activeFilterCount > 0 ? 1 : 0
+                    border.color: Qt.rgba(page.theme.accent.r, page.theme.accent.g,
+                                          page.theme.accent.b, 0.55)
+                }
+            }
+        }
+
+        // —— 筛选面板 ——
+        Rectangle {
+            id: filterPanel
+            property real expand: page.filtersOpen ? 1.0 : 0.0
+
+            Behavior on expand {
+                NumberAnimation {
+                    duration: page.theme.motionNormal
+                    easing.type: Easing.OutCubic
+                }
+            }
+
+            Layout.fillWidth: true
+            Layout.rightMargin: theme.gapLg
+            Layout.preferredHeight: visible
+                ? (panelColumn.implicitHeight + theme.gapMd * 2) * expand : 0
+            visible: page.filtersOpen || expand > 0
+            clip: true
+            opacity: expand
+            radius: theme.radiusCard
+            color: theme.surfaceRaised
+            border.width: 1
+            border.color: theme.hairline
+
+            ColumnLayout {
+                id: panelColumn
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.leftMargin: theme.gapMd
+                anchors.rightMargin: theme.gapMd
+                anchors.topMargin: theme.gapMd
+                spacing: theme.gapSm
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: theme.gapSm
+
+                    Label {
+                        Layout.preferredWidth: 36
+                        Layout.alignment: Qt.AlignTop
+                        Layout.topMargin: 6
+                        text: "快捷"
+                        color: theme.textMuted
+                        font.pixelSize: theme.fontMeta
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: theme.gapXs
+
+                        Repeater {
+                            model: page.presetOptions
+
+                            delegate: FilterChip {
+                                theme: page.theme
+                                text: modelData.label
+                                selected: page.presetActive(modelData.key)
+                                onClicked: page.applyPreset(modelData.key)
+                            }
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: theme.gapSm
+
+                    Label {
+                        Layout.preferredWidth: 36
+                        Layout.alignment: Qt.AlignTop
+                        Layout.topMargin: 6
+                        text: "地区"
+                        color: theme.textMuted
+                        font.pixelSize: theme.fontMeta
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: theme.gapXs
+
+                        Repeater {
+                            model: page.regionOptions
+
+                            delegate: FilterChip {
+                                theme: page.theme
+                                text: modelData.label
+                                selected: page.filterRegion === modelData.value
+                                onClicked: page.selectRegion(modelData.value)
+                            }
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: theme.gapSm
+
+                    Label {
+                        Layout.preferredWidth: 36
+                        Layout.alignment: Qt.AlignTop
+                        Layout.topMargin: 6
+                        text: "类型"
+                        color: theme.textMuted
+                        font.pixelSize: theme.fontMeta
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: theme.gapXs
+
+                        Repeater {
+                            model: page.kindOptions
+
+                            delegate: FilterChip {
+                                theme: page.theme
+                                text: modelData.label
+                                selected: page.filterKind === modelData.value
+                                onClicked: page.selectKind(modelData.value)
+                            }
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: theme.gapSm
+
+                    Label {
+                        Layout.preferredWidth: 36
+                        Layout.alignment: Qt.AlignTop
+                        Layout.topMargin: 6
+                        text: "题材"
+                        color: theme.textMuted
+                        font.pixelSize: theme.fontMeta
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: theme.gapXs
+
+                        Repeater {
+                            model: page.genreOptions
+
+                            delegate: FilterChip {
+                                theme: page.theme
+                                text: modelData.label
+                                selected: page.filterTag === modelData.value
+                                onClicked: page.selectTag(modelData.value)
+                            }
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: theme.gapSm
+
+                    Label {
+                        Layout.preferredWidth: 36
+                        Layout.alignment: Qt.AlignTop
+                        Layout.topMargin: 6
+                        text: "年份"
+                        color: theme.textMuted
+                        font.pixelSize: theme.fontMeta
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: theme.gapXs
+
+                        Repeater {
+                            model: page.yearOptions
+
+                            delegate: FilterChip {
+                                theme: page.theme
+                                text: modelData.label
+                                selected: page.filterYearFrom === modelData.from
+                                    && page.filterYearTo === modelData.to
+                                onClicked: page.chooseYear(modelData)
+                            }
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: theme.gapSm
+
+                    Label {
+                        Layout.preferredWidth: 36
+                        Layout.alignment: Qt.AlignTop
+                        Layout.topMargin: 6
+                        text: "季度"
+                        color: theme.textMuted
+                        font.pixelSize: theme.fontMeta
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: theme.gapXs
+
+                        Repeater {
+                            model: page.seasonOptions
+
+                            delegate: FilterChip {
+                                theme: page.theme
+                                text: modelData.label
+                                enabled: page.singleYearSelected
+                                selected: page.filterSeason === modelData.value
+                                onClicked: page.selectSeason(modelData.value)
+                            }
+                        }
+
+                        Label {
+                            visible: !page.singleYearSelected
+                            height: 28
+                            text: "选择单一年份后可限定季度"
+                            color: theme.textMuted
+                            font.pixelSize: theme.fontCaption
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: theme.gapSm
+
+                    KFlatButton {
+                        text: "重置"
+                        theme: page.theme
+                        focusPolicy: Qt.NoFocus
+                        font.pixelSize: page.theme.fontBody
+                        onClicked: page.resetFiltersAndReload()
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    KFlatButton {
+                        text: "收起"
+                        theme: page.theme
+                        focusPolicy: Qt.NoFocus
+                        font.pixelSize: page.theme.fontBody
+                        onClicked: page.filtersOpen = false
+                    }
+                }
+            }
         }
 
         ErrorBanner {
             Layout.fillWidth: true
             Layout.rightMargin: theme.gapLg
             theme: page.theme
-            text: bangumi.error
-            onDismissed: bangumi.clearError()
+            text: page.browseMode && !page.searchMode
+                ? bangumi.browseError
+                : bangumi.error
+            onDismissed: {
+                if (page.browseMode && !page.searchMode)
+                    bangumi.clearBrowseError()
+                else
+                    bangumi.clearError()
+            }
         }
 
-        // —— 搜索结果 ——
+        // —— 搜索结果 / 筛选结果 ——
         ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: theme.gapMd
-            visible: page.searchMode && page.items.length > 0
+            visible: page.showingResults && page.resultItems.length > 0
 
             RowLayout {
                 Layout.fillWidth: true
@@ -382,32 +1044,69 @@ Item {
 
                 Label {
                     Layout.alignment: Qt.AlignVCenter
-                    text: "共 " + bangumi.searchTotal + " 条结果"
+                    text: "共 " + page.resultTotal + " 条结果"
                     color: theme.textMuted
                     font.pixelSize: theme.fontMeta
                 }
 
+                Label {
+                    Layout.alignment: Qt.AlignVCenter
+                    visible: !page.searchMode && page.browseMode
+                        && page.filterSummary.length > 0
+                    Layout.maximumWidth: 220
+                    text: "· " + page.filterSummary
+                    color: theme.textMuted
+                    font.pixelSize: theme.fontMeta
+                    elide: Text.ElideRight
+                }
+
                 Item { Layout.fillWidth: true }
+
+                KFlatButton {
+                    Layout.alignment: Qt.AlignVCenter
+                    visible: !page.searchMode && page.browseMode
+                    text: "返回推荐"
+                    theme: page.theme
+                    focusPolicy: Qt.NoFocus
+                    font.pixelSize: theme.fontMeta
+                    onClicked: page.exitBrowse()
+                }
 
                 ChipTabBar {
                     Layout.alignment: Qt.AlignVCenter
                     theme: page.theme
-                    options: page.sortOptions
-                    currentValue: bangumi.searchSort
+                    options: page.searchMode ? page.sortOptions : page.browseSortOptions
+                    currentValue: page.searchMode ? bangumi.searchSort : page.browseSort
                     spacing: theme.gapXs
                     onSelected: function (value) {
-                        bangumi.setSearchSort(value)
+                        if (page.searchMode)
+                            bangumi.setSearchSort(value)
+                        else
+                            page.setBrowseSort(value)
                     }
                 }
             }
 
             Flickable {
+                id: resultFlick
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
                 contentWidth: width
                 contentHeight: resultGrid.height
                 ScrollBar.vertical: KScrollBar { theme: page.theme }
+
+                function maybeLoadMore() {
+                    if (!page.showingResults || page.resultBusy || !page.resultHasMore)
+                        return
+                    if (contentY + height < contentHeight - 160)
+                        return
+                    page.loadMoreResults()
+                }
+
+                onContentYChanged: maybeLoadMore()
+                onContentHeightChanged: maybeLoadMore()
+                onHeightChanged: maybeLoadMore()
 
                 FluidFlow {
                     id: resultGrid
@@ -416,7 +1115,7 @@ Item {
                     spacing: theme.gapLg
 
                     Repeater {
-                        model: page.items
+                        model: page.resultItems
 
                         delegate: SubjectCard {
                             width: resultGrid.itemWidth
@@ -427,32 +1126,13 @@ Item {
                     }
                 }
             }
-
-            Item {
-                Layout.fillWidth: true
-                Layout.rightMargin: theme.gapLg
-                visible: bangumi.searchHasMore
-                Layout.preferredHeight: visible ? 40 : 0
-
-                KFlatButton {
-                    anchors.centerIn: parent
-                    text: bangumi.searchBusy ? "加载中…" : "加载更多"
-                    enabled: !bangumi.searchBusy
-                    theme: page.theme
-                    focusPolicy: Qt.NoFocus
-                    leftPadding: 16
-                    rightPadding: 16
-                    font.pixelSize: theme.fontBody
-                    onClicked: bangumi.search(field.text, bangumi.searchOffset)
-                }
-            }
         }
 
-        // —— 探索内容 ——
+        // —— 探索推荐 ——
         Flickable {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: !page.searchMode && page.feedTotal() > 0
+            visible: !page.searchMode && !page.browseMode && page.feedTotal() > 0
             clip: true
             contentWidth: width
             contentHeight: feedColumn.height + theme.gapSm
@@ -464,52 +1144,50 @@ Item {
                 spacing: page.theme.gapSection
 
                 Repeater {
-                    model: page.sections
+                    model: page.feedSections
 
                     delegate: Column {
-                        id: section
+                        id: feedSection
+
+                        readonly property var sectionItems: page.feedSectionItems(modelData.key)
+                        visible: sectionItems.length > 0
                         width: feedColumn.width
                         spacing: page.theme.gapSm
-
-                        property var sectionItems: page.sectionItems(modelData.key)
-                        visible: sectionItems.length > 0
 
                         RowLayout {
                             width: parent.width
                             spacing: page.theme.gapSm
-                            visible: modelData.title.length > 0
 
                             Label {
-                                Layout.alignment: Qt.AlignVCenter
                                 text: modelData.title
                                 color: page.theme.textPrimary
                                 font.pixelSize: page.theme.fontHomeHeading
                                 font.bold: true
                             }
 
-                            Label {
-                                Layout.alignment: Qt.AlignVCenter
-                                visible: modelData.key === "today"
-                                    && page.feed.todayLabel.length > 0
-                                text: page.feed.todayLabel
-                                color: page.theme.textMuted
-                                font.pixelSize: page.theme.fontHomeMeta
-                            }
-
                             Item { Layout.fillWidth: true }
+
+                            KFlatButton {
+                                visible: modelData.action.length > 0
+                                text: "查看全部"
+                                theme: page.theme
+                                focusPolicy: Qt.NoFocus
+                                font.pixelSize: page.theme.fontMeta
+                                onClicked: page.openFeedSection(modelData.action)
+                            }
                         }
 
                         FluidFlow {
-                            id: sectionGrid
+                            id: feedSectionGrid
                             width: parent.width
                             minItemWidth: 190
                             spacing: page.theme.gapLg
 
                             Repeater {
-                                model: section.sectionItems
+                                model: feedSection.sectionItems
 
                                 delegate: SubjectCard {
-                                    width: sectionGrid.itemWidth
+                                    width: feedSectionGrid.itemWidth
                                     item: modelData
                                     theme: page.theme
                                     onClicked: page.openSubject(modelData.id)
@@ -525,28 +1203,30 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.rightMargin: theme.gapLg
-            visible: !page.searchMode && page.feedTotal() === 0 && bangumi.exploreBusy
-            theme: page.theme
-            minItemWidth: 190
-            gap: theme.gapLg
-        }
-
-        SubjectSkeletonGrid {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            Layout.rightMargin: theme.gapLg
-            visible: page.searchMode && page.items.length === 0 && bangumi.searchBusy
+            visible: page.showingResults && page.resultItems.length === 0 && page.resultBusy
             theme: page.theme
             minItemWidth: 190
             gap: theme.gapLg
             withHeader: true
         }
 
+        SubjectSkeletonGrid {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.rightMargin: theme.gapLg
+            visible: !page.searchMode && !page.browseMode
+                && page.feedTotal() === 0 && bangumi.exploreBusy
+            theme: page.theme
+            minItemWidth: 190
+            gap: theme.gapLg
+        }
+
         StatusView {
             Layout.fillWidth: true
             Layout.fillHeight: true
             theme: page.theme
-            visible: !page.searchMode && page.feedTotal() === 0 && !bangumi.exploreBusy
+            visible: !page.searchMode && !page.browseMode
+                && page.feedTotal() === 0 && !bangumi.exploreBusy
                 && bangumi.exploreError.length > 0
             title: "探索内容暂时加载失败"
             detail: bangumi.exploreError
@@ -558,10 +1238,11 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             theme: page.theme
-            visible: !page.searchMode && page.feedTotal() === 0 && !bangumi.exploreBusy
+            visible: !page.searchMode && !page.browseMode
+                && page.feedTotal() === 0 && !bangumi.exploreBusy
                 && bangumi.exploreError.length === 0
             title: "暂时没有可展示的内容"
-            detail: "用右上角的搜索框直接找番剧试试。"
+            detail: "点右上角的筛选按钮浏览全部番剧，或直接搜索。"
         }
 
         StatusView {
@@ -572,5 +1253,32 @@ Item {
             title: "没有找到匹配的番剧"
             detail: "换一个中文名、日文名或别名再试试。"
         }
+
+        StatusView {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            theme: page.theme
+            visible: page.browseMode && !page.searchMode
+                && page.browseItems.length === 0 && !page.resultBusy
+                && bangumi.browseError.length > 0
+            title: "筛选结果加载失败"
+            detail: "请检查网络后重试。"
+            actionText: "重试"
+            onAction: page.reloadBrowse()
+        }
+
+        StatusView {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            theme: page.theme
+            visible: page.browseMode && !page.searchMode
+                && page.browseItems.length === 0 && !page.resultBusy
+                && bangumi.browseError.length === 0
+            title: "没有符合条件的番剧"
+            detail: "放宽或修改筛选条件，也可以返回推荐看看。"
+            actionText: "返回推荐"
+            onAction: page.exitBrowse()
+        }
     }
+
 }

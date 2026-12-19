@@ -9,6 +9,7 @@ use cxx_qt::CxxQtType;
 use cxx_qt_lib::QString;
 use serde::Serialize;
 
+use crate::bangumi::api::BrowseQuery;
 use crate::bangumi::auth::SessionView;
 use crate::bangumi::model::{CollectionCard, EpisodeItem, SubjectCard, SubjectView};
 use crate::bangumi::on_deck::{BacklogItem, OnDeckItem};
@@ -53,6 +54,12 @@ pub mod qobject {
         #[qproperty(QString, search_sort, cxx_name = "searchSort", READ, NOTIFY = changed)]
         #[qproperty(QString, search_history_json, cxx_name = "searchHistoryJson", READ, NOTIFY = changed)]
         #[qproperty(bool, search_busy, cxx_name = "searchBusy", READ, NOTIFY = changed)]
+        #[qproperty(QString, browse_json, cxx_name = "browseJson", READ, NOTIFY = changed)]
+        #[qproperty(i32, browse_total, cxx_name = "browseTotal", READ, NOTIFY = changed)]
+        #[qproperty(i32, browse_offset, cxx_name = "browseOffset", READ, NOTIFY = changed)]
+        #[qproperty(bool, browse_has_more, cxx_name = "browseHasMore", READ, NOTIFY = changed)]
+        #[qproperty(bool, browse_busy, cxx_name = "browseBusy", READ, NOTIFY = changed)]
+        #[qproperty(QString, browse_error, cxx_name = "browseError", READ, NOTIFY = changed)]
         #[qproperty(QString, explore_json, cxx_name = "exploreJson", READ, NOTIFY = changed)]
         #[qproperty(bool, explore_busy, cxx_name = "exploreBusy", READ, NOTIFY = changed)]
         #[qproperty(bool, explore_loaded, cxx_name = "exploreLoaded", READ, NOTIFY = changed)]
@@ -126,6 +133,24 @@ pub mod qobject {
 
         #[qinvokable]
         fn explore(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "browse"]
+        fn browse(
+            self: Pin<&mut Self>,
+            region: QString,
+            kind: QString,
+            tag: QString,
+            year_from: i32,
+            year_to: i32,
+            season: i32,
+            sort: QString,
+            offset: i32,
+        );
+
+        #[qinvokable]
+        #[cxx_name = "clearBrowseError"]
+        fn clear_browse_error(self: Pin<&mut Self>);
 
         #[qinvokable]
         #[cxx_name = "loadCollections"]
@@ -258,6 +283,12 @@ pub struct BangumiRust {
     search_history: crate::search_history::SearchHistory,
     search_history_json: QString,
     search_busy: bool,
+    browse_json: QString,
+    browse_total: i32,
+    browse_offset: i32,
+    browse_has_more: bool,
+    browse_busy: bool,
+    browse_error: QString,
     explore_json: QString,
     explore_busy: bool,
     explore_loaded: bool,
@@ -313,6 +344,7 @@ pub struct BangumiRust {
     events: Arc<Mutex<Vec<Event>>>,
     sender: Sender<Command>,
     search_generation: u64,
+    browse_generation: u64,
     explore_generation: u64,
     collections_generation: u64,
     subject_generation: u64,
@@ -322,6 +354,7 @@ pub struct BangumiRust {
     on_deck_generation: u64,
     episode_states_generation: u64,
     search_items: Vec<SubjectCard>,
+    browse_items: Vec<SubjectCard>,
     collection_items: Vec<CollectionCard>,
     subject_view: Option<SubjectView>,
     episode_items: Vec<EpisodeItem>,
@@ -436,7 +469,13 @@ impl Default for BangumiRust {
             search_history,
             search_history_json,
             search_busy: false,
-            explore_json: QString::from(r#"{"todayLabel":"","today":[],"recent":[]}"#),
+            browse_json: QString::from("[]"),
+            browse_total: 0,
+            browse_offset: 0,
+            browse_has_more: false,
+            browse_busy: false,
+            browse_error: QString::default(),
+            explore_json: QString::from(r#"{"recent":[],"seasonTop":[],"recentFinished":[]}"#),
             explore_busy: false,
             explore_loaded: false,
             explore_error: QString::default(),
@@ -488,6 +527,7 @@ impl Default for BangumiRust {
             events,
             sender,
             search_generation: 0,
+            browse_generation: 0,
             explore_generation: 0,
             collections_generation: 0,
             subject_generation: 0,
@@ -497,6 +537,7 @@ impl Default for BangumiRust {
             on_deck_generation: 0,
             episode_states_generation: 0,
             search_items: Vec::new(),
+            browse_items: Vec::new(),
             collection_items: serde_json::from_str(&collections_json).unwrap_or_default(),
             subject_view: None,
             episode_items: Vec::new(),
@@ -541,6 +582,20 @@ impl BangumiRust {
         self.search_total = cursor.total;
         self.search_offset = cursor.offset;
         self.search_has_more = cursor.has_more;
+    }
+
+    fn merge_browse_page(&mut self, items: Vec<SubjectCard>, offset: i32, total: i32) {
+        let cursor = merge_page(
+            &mut self.browse_items,
+            items,
+            offset,
+            total,
+            |left, right| left.id == right.id,
+        );
+        self.browse_json = json_qstring(&self.browse_items);
+        self.browse_total = cursor.total;
+        self.browse_offset = cursor.offset;
+        self.browse_has_more = cursor.has_more;
     }
 
     fn merge_collection_page(&mut self, items: Vec<CollectionCard>, offset: i32, total: i32) {
@@ -1457,9 +1512,9 @@ fn json_object_qstring<T: Serialize>(value: &T) -> QString {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ExplorePayload {
-    today_label: String,
-    today: Vec<SubjectCard>,
     recent: Vec<SubjectCard>,
+    season_top: Vec<SubjectCard>,
+    recent_finished: Vec<SubjectCard>,
 }
 
 impl qobject::Bangumi {
@@ -1607,6 +1662,70 @@ impl qobject::Bangumi {
         rust.explore_error = QString::default();
         rust.enqueue(Command::Explore { generation });
         drop(rust);
+        self.as_mut().notify();
+    }
+
+    pub fn browse(
+        mut self: Pin<&mut Self>,
+        region: QString,
+        kind: QString,
+        tag: QString,
+        year_from: i32,
+        year_to: i32,
+        season: i32,
+        sort: QString,
+        offset: i32,
+    ) {
+        let region = region.to_string();
+        let kind = kind.to_string();
+        let tag = tag.to_string();
+        let sort = match sort.to_string().as_str() {
+            "score" => "score".to_owned(),
+            "rank" => "rank".to_owned(),
+            _ => "heat".to_owned(),
+        };
+        let mut year_from = year_from;
+        let mut year_to = year_to;
+        if year_from <= 0 || year_to < year_from {
+            year_from = 0;
+            year_to = 0;
+        }
+        let mut season = season.clamp(0, 4);
+        if year_from == 0 || year_from != year_to {
+            season = 0;
+        }
+        let query = BrowseQuery {
+            region: region.trim().to_owned(),
+            kind: kind.trim().to_owned(),
+            tag: tag.trim().to_owned(),
+            year_from,
+            year_to,
+            season,
+            sort,
+        };
+        let mut rust = self.as_mut().rust_mut();
+        rust.browse_generation = rust.browse_generation.wrapping_add(1);
+        let generation = rust.browse_generation;
+        let offset = offset.max(0);
+        if offset == 0 {
+            rust.browse_items.clear();
+            rust.browse_json = QString::from("[]");
+        }
+        rust.browse_offset = offset;
+        rust.browse_has_more = false;
+        rust.browse_error = QString::default();
+        rust.browse_busy = true;
+        rust.enqueue(Command::Browse {
+            query,
+            offset,
+            generation,
+        });
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    pub fn clear_browse_error(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().browse_error = QString::default();
         self.as_mut().notify();
     }
 
@@ -2397,11 +2516,32 @@ impl qobject::Bangumi {
                         rust.finish_one();
                     }
                 }
+                Event::Browse {
+                    generation,
+                    offset,
+                    data,
+                    total,
+                    error,
+                    final_event,
+                } => {
+                    if generation == rust.browse_generation {
+                        rust.browse_busy = false;
+                        if let Some(items) = data {
+                            rust.merge_browse_page(items, offset, total);
+                        }
+                        rust.browse_error = error
+                            .map(|message| QString::from(message.as_str()))
+                            .unwrap_or_default();
+                    }
+                    if final_event {
+                        rust.finish_one();
+                    }
+                }
                 Event::Explore {
                     generation,
-                    today_label,
-                    today,
                     recent,
+                    season_top,
+                    recent_finished,
                     error,
                     final_event,
                 } => {
@@ -2409,9 +2549,9 @@ impl qobject::Bangumi {
                         rust.explore_busy = false;
                         rust.explore_loaded = true;
                         rust.explore_json = json_object_qstring(&ExplorePayload {
-                            today_label,
-                            today,
                             recent,
+                            season_top,
+                            recent_finished,
                         });
                         rust.explore_error = error
                             .map(|message| QString::from(message.as_str()))

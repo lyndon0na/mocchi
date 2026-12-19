@@ -51,6 +51,20 @@ Item {
         return "继续观看"
     }
 
+    readonly property string infoText: {
+        var parts = []
+        var date = String(card.item.date || "")
+        if (date.length >= 4 && !isNaN(Number(date.slice(0, 4))))
+            parts.push(date.slice(0, 4))
+        var platform = String(card.item.platform || "")
+        if (platform.length > 0)
+            parts.push(platform)
+        var total = card.item.eps || 0
+        if (total > 1 || (total === 1 && platform.length === 0))
+            parts.push(total + " 集")
+        return parts.join(" · ")
+    }
+
     FontMetrics {
         id: titleMetrics
         font: titleLabel.font
@@ -243,6 +257,16 @@ Item {
                 : implicitHeight
             maximumLineCount: 2
             wrapMode: Text.Wrap
+            elide: Text.ElideRight
+        }
+
+        Label {
+            width: parent.width
+            visible: !card.showMeta && card.infoText.length > 0
+            text: card.infoText
+            color: theme.textMuted
+            font.pixelSize: theme.fontMeta
+            maximumLineCount: 1
             elide: Text.ElideRight
         }
 

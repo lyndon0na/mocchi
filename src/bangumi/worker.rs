@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::bangumi::airtime::{AirtimeRequest, AirtimeResolver};
-use crate::bangumi::api::{ApiError, BangumiClient};
+use crate::bangumi::api::{ApiError, BangumiClient, BrowseQuery};
 use crate::bangumi::auth::{AuthError, SessionManager, SessionView};
 use crate::bangumi::cache::Cache;
 use crate::bangumi::model::{
@@ -21,8 +21,10 @@ use crate::bangumi::snapshot::{CollectionSnapshot, PendingEpisodeWatch, Snapshot
 use crate::bangumi::thumbnails::ThumbnailResolver;
 
 const SEARCH_LIMIT: i32 = 24;
+const BROWSE_LIMIT: i32 = 24;
 const EXPLORE_RECENT_LIMIT: i32 = 40;
-const EXPLORE_TODAY_LIMIT: usize = 30;
+const EXPLORE_SECTION_LIMIT: usize = 12;
+const EXPLORE_FINISHED_FETCH_LIMIT: i32 = 18;
 // 最近约四个月（夏 + 秋两季），既包含当季新番也留住刚完结的话题作。
 const EXPLORE_RECENT_DAYS: i64 = 120;
 const COLLECTION_LIMIT: i32 = 24;
@@ -70,26 +72,25 @@ fn jitter(base: Duration) -> Duration {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ExploreFeed {
-    today_label: String,
-    today: Vec<SubjectCard>,
     recent: Vec<SubjectCard>,
+    season_top: Vec<SubjectCard>,
+    recent_finished: Vec<SubjectCard>,
 }
 
-/// 本机时区的 ISO 星期号：周一 = 1 … 周日 = 7，和 Bangumi 日历接口的
-/// `weekday.id` 对齐。取本地时间而不是 UTC，晚上 20 点后不会串到前一天。
-fn local_weekday() -> i32 {
-    let seconds = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs() as libc::time_t)
-        .unwrap_or_default();
-    let mut local: libc::tm = unsafe { std::mem::zeroed() };
-    if unsafe { libc::localtime_r(&seconds, &mut local) }.is_null() {
-        return 1;
+fn season_for_date(date: &str) -> Option<(i32, i32)> {
+    let year = date.get(0..4)?.parse::<i32>().ok()?;
+    let month = date.get(5..7)?.parse::<i32>().ok()?;
+    if !(1..=12).contains(&month) {
+        return None;
     }
-    if local.tm_wday == 0 {
-        7
+    Some((year, (month - 1) / 3 + 1))
+}
+
+fn previous_season(year: i32, season: i32) -> (i32, i32) {
+    if season > 1 {
+        (year, season - 1)
     } else {
-        local.tm_wday
+        (year - 1, 4)
     }
 }
 
@@ -101,6 +102,11 @@ pub enum Command {
     Search {
         keyword: String,
         sort: String,
+        offset: i32,
+        generation: u64,
+    },
+    Browse {
+        query: BrowseQuery,
         offset: i32,
         generation: u64,
     },
@@ -230,11 +236,19 @@ pub enum Event {
         error: Option<String>,
         final_event: bool,
     },
+    Browse {
+        generation: u64,
+        offset: i32,
+        data: Option<Vec<SubjectCard>>,
+        total: i32,
+        error: Option<String>,
+        final_event: bool,
+    },
     Explore {
         generation: u64,
-        today_label: String,
-        today: Vec<SubjectCard>,
         recent: Vec<SubjectCard>,
+        season_top: Vec<SubjectCard>,
+        recent_finished: Vec<SubjectCard>,
         error: Option<String>,
         final_event: bool,
     },
@@ -499,11 +513,38 @@ impl Worker {
         }
     }
 
-    /// 探索页首屏：近期注目 + 今日放送。20 分钟内复用缓存；过期时先展示
-    /// 旧内容再到后台刷新。部分请求失败就保留对应那一块旧数据，避免首屏
-    /// 因为一个接口抖动整块消失。
+    fn browse(&mut self, query: BrowseQuery, offset: i32, generation: u64) {
+        let result = retry_api(|| self.api.browse_subjects(&query, BROWSE_LIMIT, offset));
+        match result {
+            Ok(page) => {
+                let data = page.data.iter().map(SubjectCard::from).collect();
+                self.emit(Event::Browse {
+                    generation,
+                    offset,
+                    data: Some(data),
+                    total: page.total,
+                    error: None,
+                    final_event: true,
+                });
+            }
+            Err(error) => {
+                self.emit(Event::Browse {
+                    generation,
+                    offset,
+                    data: None,
+                    total: 0,
+                    error: Some(error.message),
+                    final_event: true,
+                });
+            }
+        }
+    }
+
+    /// 探索页首屏：近期注目 + 本季高分 + 最近完结。20 分钟内复用缓存；
+    /// 过期时先展示旧内容再到后台刷新。部分请求失败就保留对应那一块旧数据，
+    /// 避免首屏因为一个接口抖动整块消失。
     fn explore(&mut self, generation: u64) {
-        let cached = self.cache.load::<ExploreFeed>("explore-v2", EXPLORE_TTL);
+        let cached = self.cache.load::<ExploreFeed>("explore-v3", EXPLORE_TTL);
         if let Some(cached) = &cached {
             if cached.fresh {
                 self.emit_explore(generation, cached.data.clone(), None, true);
@@ -518,7 +559,6 @@ impl Worker {
         }
 
         let mut errors = Vec::new();
-
         let mut recent = None;
         match local_date_days_ago(EXPLORE_RECENT_DAYS) {
             None => errors.push("近期注目：无法读取本机日期".to_owned()),
@@ -534,46 +574,82 @@ impl Worker {
             }
         }
 
-        let mut today_label = None;
-        let mut today = None;
-        match retry_api(|| self.api.calendar()) {
-            Ok(days) => {
-                let weekday = local_weekday();
-                let day = days
-                    .iter()
-                    .find(|day| day.weekday.id == weekday)
-                    .or_else(|| days.first());
-                if let Some(day) = day {
-                    today_label = Some(day.weekday.cn.clone());
-                    today = Some(
-                        day.items
-                            .iter()
-                            .filter(|item| item.subject_type == 2)
-                            .take(EXPLORE_TODAY_LIMIT)
-                            .map(SubjectCard::from)
-                            .collect::<Vec<_>>(),
-                    );
+        let season = local_today().and_then(|today| season_for_date(&today));
+        let mut season_top = None;
+        let mut recent_finished = None;
+        match season {
+            None => {
+                errors.push("本季高分：无法读取本机日期".to_owned());
+                errors.push("最近完结：无法读取本机日期".to_owned());
+            }
+            Some((year, quarter)) => {
+                let query = BrowseQuery {
+                    region: "日本".to_owned(),
+                    kind: "TV".to_owned(),
+                    tag: String::new(),
+                    year_from: year,
+                    year_to: year,
+                    season: quarter,
+                    sort: "score".to_owned(),
+                };
+                match retry_api(|| {
+                    self.api
+                        .browse_subjects(&query, EXPLORE_SECTION_LIMIT as i32, 0)
+                }) {
+                    Ok(page) => {
+                        season_top = Some(page.data.iter().map(SubjectCard::from).collect());
+                    }
+                    Err(error) => errors.push(format!("本季高分：{}", error.message)),
+                }
+
+                let (prev_year, prev_quarter) = previous_season(year, quarter);
+                let query = BrowseQuery {
+                    region: "日本".to_owned(),
+                    kind: "TV".to_owned(),
+                    tag: String::new(),
+                    year_from: prev_year,
+                    year_to: prev_year,
+                    season: prev_quarter,
+                    sort: "heat".to_owned(),
+                };
+                match retry_api(|| {
+                    self.api
+                        .browse_subjects(&query, EXPLORE_FINISHED_FETCH_LIMIT, 0)
+                }) {
+                    Ok(page) => {
+                        let airing = self.calendar_ids();
+                        recent_finished = Some(
+                            page.data
+                                .iter()
+                                .filter(|item| {
+                                    airing.as_ref().is_none_or(|ids| !ids.contains(&item.id))
+                                })
+                                .take(EXPLORE_SECTION_LIMIT)
+                                .map(SubjectCard::from)
+                                .collect(),
+                        );
+                    }
+                    Err(error) => errors.push(format!("最近完结：{}", error.message)),
                 }
             }
-            Err(error) => errors.push(format!("今日放送：{}", error.message)),
         }
 
-        let recent = recent
-            .or_else(|| stale.as_ref().map(|feed| feed.recent.clone()))
-            .unwrap_or_default();
-        let today = today
-            .or_else(|| stale.as_ref().map(|feed| feed.today.clone()))
-            .unwrap_or_default();
-        let today_label = today_label
-            .or_else(|| stale.as_ref().map(|feed| feed.today_label.clone()))
-            .unwrap_or_default();
-
         let feed = ExploreFeed {
-            today_label,
-            today,
-            recent,
+            recent: recent
+                .or_else(|| stale.as_ref().map(|feed| feed.recent.clone()))
+                .unwrap_or_default(),
+            season_top: season_top
+                .or_else(|| stale.as_ref().map(|feed| feed.season_top.clone()))
+                .unwrap_or_default(),
+            recent_finished: recent_finished
+                .or_else(|| stale.as_ref().map(|feed| feed.recent_finished.clone()))
+                .unwrap_or_default(),
         };
-        if feed.today.is_empty() && feed.recent.is_empty() && !errors.is_empty() {
+        if feed.recent.is_empty()
+            && feed.season_top.is_empty()
+            && feed.recent_finished.is_empty()
+            && !errors.is_empty()
+        {
             let error = Some(errors.join("；"));
             let has_stale = stale.is_some();
             self.emit_explore(
@@ -584,7 +660,7 @@ impl Worker {
             );
             return;
         }
-        let _ = self.cache.store("explore-v2", &feed);
+        let _ = self.cache.store("explore-v3", &feed);
         self.emit_explore(generation, feed, None, true);
     }
 
@@ -597,9 +673,9 @@ impl Worker {
     ) {
         self.emit(Event::Explore {
             generation,
-            today_label: feed.today_label,
-            today: feed.today,
             recent: feed.recent,
+            season_top: feed.season_top,
+            recent_finished: feed.recent_finished,
             error,
             final_event,
         });
@@ -1737,6 +1813,11 @@ fn run(receiver: Receiver<Command>, events: Arc<Mutex<Vec<Event>>>) {
                 offset,
                 generation,
             } => worker.search(keyword, sort, offset, generation),
+            Command::Browse {
+                query,
+                offset,
+                generation,
+            } => worker.browse(query, offset, generation),
             Command::Explore { generation } => worker.explore(generation),
             Command::Collections {
                 collection_type,
@@ -1857,11 +1938,8 @@ mod tests {
 
     use httpmock::prelude::*;
 
-    use super::{
-        group_pending_watches, local_date_days_ago, local_weekday, Event, PendingWatchOutcome,
-        Worker,
-    };
-    use crate::bangumi::api::BangumiClient;
+    use super::{group_pending_watches, local_date_days_ago, Event, PendingWatchOutcome, Worker};
+    use crate::bangumi::api::{BangumiClient, BrowseQuery};
     use crate::bangumi::auth::{SessionManager, StoredSession};
     use crate::bangumi::cache::Cache;
     use crate::bangumi::snapshot::PendingEpisodeWatch;
@@ -1870,17 +1948,22 @@ mod tests {
     use crate::secret::MemoryStore;
 
     #[test]
-    fn local_weekday_uses_iso_numbers() {
-        assert!((1..=7).contains(&local_weekday()));
-    }
-
-    #[test]
     fn local_date_days_ago_formats_iso_date() {
         let today = local_date_days_ago(0).expect("today");
         assert_eq!(today.len(), 10);
         assert_eq!(today.as_bytes()[4], b'-');
         assert_eq!(today.as_bytes()[7], b'-');
         assert!(local_date_days_ago(120).expect("past") < today);
+    }
+
+    #[test]
+    fn season_helpers_map_months_and_previous_quarter() {
+        assert_eq!(super::season_for_date("2026-12-19"), Some((2026, 4)));
+        assert_eq!(super::season_for_date("2026-01-05"), Some((2026, 1)));
+        assert_eq!(super::season_for_date("2026-04-01"), Some((2026, 2)));
+        assert_eq!(super::season_for_date("bad"), None);
+        assert_eq!(super::previous_season(2026, 1), (2025, 4));
+        assert_eq!(super::previous_season(2026, 4), (2026, 3));
     }
 
     #[test]
@@ -1895,27 +1978,49 @@ mod tests {
                 "data": []
             }));
         });
+        let season_top = server.mock(|when, then| {
+            when.method(POST)
+                .path("/v0/search/subjects")
+                .query_param("limit", "12")
+                .json_body_includes(r#"{"sort":"score"}"#);
+            then.status(200).json_body(serde_json::json!({
+                "total": 0,
+                "data": []
+            }));
+        });
+        let recent_finished = server.mock(|when, then| {
+            when.method(POST)
+                .path("/v0/search/subjects")
+                .query_param("limit", "18")
+                .json_body_includes(r#"{"sort":"heat"}"#);
+            then.status(200).json_body(serde_json::json!({
+                "total": 0,
+                "data": []
+            }));
+        });
         let calendar = server.mock(|when, then| {
             when.method(GET).path("/p1/calendar");
-            then.status(200).json_body(serde_json::json!({
-                "1": [], "2": [], "3": [], "4": [], "5": [], "6": [], "7": []
-            }));
+            then.status(200).json_body(serde_json::json!({}));
         });
         let (mut worker, events) = replay_worker(&server);
 
         worker.explore(1);
         assert_eq!(trending.calls(), 1);
+        assert_eq!(season_top.calls(), 1);
+        assert_eq!(recent_finished.calls(), 1);
         assert_eq!(calendar.calls(), 1);
         assert_eq!(events.lock().expect("events").len(), 1);
 
         worker.explore(2);
         assert_eq!(trending.calls(), 1);
+        assert_eq!(season_top.calls(), 1);
+        assert_eq!(recent_finished.calls(), 1);
         assert_eq!(calendar.calls(), 1);
         assert_eq!(events.lock().expect("events").len(), 2);
     }
 
     #[test]
-    fn explore_combines_recent_subjects_with_today() {
+    fn explore_builds_recent_and_section_feeds() {
         let server = MockServer::start();
         let today = local_date_days_ago(0).expect("today");
         let recent_info = format!(
@@ -1940,48 +2045,170 @@ mod tests {
                 }]
             }));
         });
-        let calendar_item = serde_json::json!({
-            "subject": {
-                "id": 200,
-                "type": 2,
-                "name": "Today",
-                "nameCN": "今日动画",
-                "info": recent_info
-            }
+        let season_top = server.mock(|when, then| {
+            when.method(POST)
+                .path("/v0/search/subjects")
+                .query_param("limit", "12")
+                .json_body_includes(r#"{"sort":"score"}"#);
+            then.status(200).json_body(serde_json::json!({
+                "total": 1,
+                "data": [{
+                    "id": 300,
+                    "type": 2,
+                    "name": "Season Top",
+                    "name_cn": "本季高分",
+                    "date": "2026-10-05",
+                    "platform": "TV",
+                    "eps": 12,
+                    "images": {"common": "https://example.invalid/season.jpg"},
+                    "rating": {"score": 8.6, "rank": 100, "total": 1000}
+                }]
+            }));
         });
-        let days = (1..=7).fold(serde_json::Map::new(), |mut days, weekday| {
-            days.insert(
-                weekday.to_string(),
-                serde_json::json!([calendar_item.clone()]),
-            );
-            days
+        let recent_finished = server.mock(|when, then| {
+            when.method(POST)
+                .path("/v0/search/subjects")
+                .query_param("limit", "18")
+                .json_body_includes(r#"{"sort":"heat"}"#);
+            then.status(200).json_body(serde_json::json!({
+                "total": 2,
+                "data": [
+                    {
+                        "id": 400,
+                        "type": 2,
+                        "name": "Still Airing",
+                        "name_cn": "仍在放送",
+                        "date": "2026-07-05",
+                        "platform": "TV",
+                        "eps": 24
+                    },
+                    {
+                        "id": 401,
+                        "type": 2,
+                        "name": "Finished",
+                        "name_cn": "最近完结",
+                        "date": "2026-07-08",
+                        "platform": "TV",
+                        "eps": 12
+                    }
+                ]
+            }));
         });
         let calendar = server.mock(|when, then| {
             when.method(GET).path("/p1/calendar");
-            then.status(200).json_body(serde_json::Value::Object(days));
+            then.status(200).json_body(serde_json::json!({
+                "1": [{
+                    "subject": {
+                        "id": 400,
+                        "type": 2,
+                        "name": "Still Airing",
+                        "nameCN": "仍在放送",
+                        "info": "24话 / 2026年7月5日"
+                    }
+                }]
+            }));
         });
         let (mut worker, events) = replay_worker(&server);
 
         worker.explore(1);
 
         trending.assert();
+        season_top.assert();
+        recent_finished.assert();
         calendar.assert();
         let mut events = events.lock().expect("events");
         assert_eq!(events.len(), 1);
         match events.pop().expect("explore event") {
             Event::Explore {
-                today,
                 recent,
-                today_label,
+                season_top,
+                recent_finished,
                 error,
                 ..
             } => {
                 assert_eq!(error, None);
                 assert_eq!(recent.len(), 1);
                 assert_eq!(recent[0].id, 100);
-                assert_eq!(today.len(), 1);
-                assert_eq!(today[0].id, 200);
-                assert!(!today_label.is_empty());
+                assert_eq!(season_top.len(), 1);
+                assert_eq!(season_top[0].id, 300);
+                assert_eq!(season_top[0].platform, "TV");
+                assert_eq!(recent_finished.len(), 1);
+                assert_eq!(recent_finished[0].id, 401);
+            }
+            _ => panic!("unexpected event"),
+        }
+    }
+
+    #[test]
+    fn browse_emits_filtered_page() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(POST)
+                .path("/v0/search/subjects")
+                .query_param("limit", "24")
+                .query_param("offset", "24")
+                .json_body(serde_json::json!({
+                    "keyword": "",
+                    "sort": "heat",
+                    "filter": {
+                        "type": [2],
+                        "meta_tags": ["日本", "TV"],
+                        "tag": ["科幻"],
+                        "air_date": [">=2026-10-01", "<2027-01-01"],
+                        "nsfw": false
+                    }
+                }));
+            then.status(200).json_body(serde_json::json!({
+                "total": 77,
+                "limit": 24,
+                "offset": 24,
+                "data": [{
+                    "id": 390200,
+                    "type": 2,
+                    "name": "例のアニメ",
+                    "name_cn": "示例动画",
+                    "summary": "简介",
+                    "date": "2026-10-05",
+                    "images": {"common": "https://example.invalid/cover.jpg"},
+                    "eps": 12,
+                    "rating": {"rank": 210, "total": 10052, "score": 8.0}
+                }]
+            }));
+        });
+        let (mut worker, events) = replay_worker(&server);
+
+        worker.browse(
+            BrowseQuery {
+                region: "日本".to_owned(),
+                kind: "TV".to_owned(),
+                tag: "科幻".to_owned(),
+                year_from: 2026,
+                year_to: 2026,
+                season: 4,
+                sort: "heat".to_owned(),
+            },
+            24,
+            1,
+        );
+
+        mock.assert();
+        let mut events = events.lock().expect("events");
+        assert_eq!(events.len(), 1);
+        match events.pop().expect("browse event") {
+            Event::Browse {
+                offset,
+                data,
+                total,
+                error,
+                ..
+            } => {
+                assert_eq!(offset, 24);
+                assert_eq!(total, 77);
+                assert_eq!(error, None);
+                let data = data.expect("browse data");
+                assert_eq!(data.len(), 1);
+                assert_eq!(data[0].id, 390200);
+                assert_eq!(data[0].title, "示例动画");
             }
             _ => panic!("unexpected event"),
         }
