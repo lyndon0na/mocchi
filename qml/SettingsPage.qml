@@ -703,21 +703,15 @@ Item {
                                     lineHeight: 1.35
                                 }
 
-                                Row {
+                                ChipTabBar {
                                     Layout.topMargin: theme.gapXs
+                                    theme: page.theme
+                                    options: page.anime4kOptions
+                                    currentValue: page.backend ? page.backend.anime4k : 0
                                     spacing: theme.gapXs
-
-                                    Repeater {
-                                        model: page.anime4kOptions
-
-                                        delegate: ChipTab {
-                                            required property var modelData
-                                            theme: page.theme
-                                            text: modelData.label
-                                            selected: (page.backend ? page.backend.anime4k : 0)
-                                                === modelData.value
-                                            onClicked: page.backend.setAnime4k(modelData.value)
-                                        }
+                                    onSelected: function (value) {
+                                        if (page.backend)
+                                            page.backend.setAnime4k(value)
                                     }
                                 }
 

@@ -389,19 +389,14 @@ Item {
 
                 Item { Layout.fillWidth: true }
 
-                Row {
+                ChipTabBar {
                     Layout.alignment: Qt.AlignVCenter
+                    theme: page.theme
+                    options: page.sortOptions
+                    currentValue: bangumi.searchSort
                     spacing: theme.gapXs
-
-                    Repeater {
-                        model: page.sortOptions
-
-                        delegate: ChipTab {
-                            theme: page.theme
-                            text: modelData.label
-                            selected: bangumi.searchSort === modelData.value
-                            onClicked: bangumi.setSearchSort(modelData.value)
-                        }
+                    onSelected: function (value) {
+                        bangumi.setSearchSort(value)
                     }
                 }
             }

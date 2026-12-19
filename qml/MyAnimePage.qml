@@ -10,6 +10,7 @@ Item {
     property bool active: false
     property var items: []
     property int activeType: 3
+    property real contentSlide: 0
     property string sortMode: "updated"
     property string searchQuery: ""
     property bool lastLoggedIn: false
@@ -181,18 +182,37 @@ Item {
         }
     }
 
-    function selectType(type) {
+    function categoryIndex(type) {
+        for (var i = 0; i < categoryOptions.length; i++) {
+            if (categoryOptions[i].type === type)
+                return i
+        }
+        return -1
+    }
+
+    function switchType(type, animate) {
+        var changed = activeType !== type
+        if (changed) {
+            var fromIndex = categoryIndex(activeType)
+            var toIndex = categoryIndex(type)
+            contentSlide = toIndex < fromIndex
+                ? -contentArea.slideDistance : contentArea.slideDistance
+        }
         activeType = type
         bangumi.rememberCollectionType(type)
-        reload()
+        if (animate)
+            reload()
+        if (changed && animate)
+            contentTransition.restart()
+    }
+
+    function selectType(type) {
+        switchType(type, true)
     }
 
     /// 首页「继续」的查看全部入口：固定落到在看分类再切页。
     function showWatching() {
-        activeType = 3
-        bangumi.rememberCollectionType(3)
-        if (active)
-            reload()
+        switchType(3, active)
     }
 
     function emptyTitle() {
@@ -275,20 +295,15 @@ Item {
                 font.bold: true
             }
 
-            Row {
+            ChipTabBar {
                 Layout.alignment: Qt.AlignVCenter
+                theme: page.theme
+                options: page.categoryOptions
+                valueRole: "type"
+                currentValue: page.activeType
                 spacing: theme.gapSm
-
-                Repeater {
-                    model: page.categoryOptions
-
-                    delegate: ChipTab {
-                        required property var modelData
-                        theme: page.theme
-                        text: modelData.label
-                        selected: page.activeType === modelData.type
-                        onClicked: page.selectType(modelData.type)
-                    }
+                onSelected: function (value) {
+                    page.selectType(value)
                 }
             }
 
@@ -427,8 +442,39 @@ Item {
         }
 
         Item {
+            id: contentArea
             Layout.fillWidth: true
             Layout.fillHeight: true
+
+            transform: Translate {
+                id: contentMotion
+            }
+
+            readonly property int slideDistance: page.theme
+                ? Math.round(page.theme.motionPageSlide * 0.6) : 24
+
+            // 分类切换时按选项左右方向滑入，与页面切换保持同一动效语言。
+            ParallelAnimation {
+                id: contentTransition
+
+                NumberAnimation {
+                    target: contentArea
+                    property: "opacity"
+                    from: 0.5
+                    to: 1
+                    duration: page.theme ? page.theme.motionNormal : 200
+                    easing.type: Easing.OutCubic
+                }
+
+                NumberAnimation {
+                    target: contentMotion
+                    property: "x"
+                    from: page.contentSlide
+                    to: 0
+                    duration: page.theme ? page.theme.motionNormal : 200
+                    easing.type: Easing.OutCubic
+                }
+            }
 
             StatusView {
                 anchors.fill: parent
