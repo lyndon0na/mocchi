@@ -10,11 +10,63 @@ Item {
     /// 追番页需要展示观看进度；探索 / 搜索保持干净的海报网格。
     property bool showMeta: false
     signal clicked()
+    signal playRequested()
 
     implicitHeight: column.implicitHeight
     Accessible.name: item.title || ""
     Accessible.role: Accessible.Button
     Accessible.onPressAction: card.clicked()
+
+    readonly property real watchProgress: {
+        var total = card.item.eps || 0
+        var watched = card.item.ep_status || 0
+        if (total > 0)
+            return Math.max(0, Math.min(1, watched / total))
+        return 0
+    }
+
+    readonly property string progressBadge: {
+        if (!card.showMeta || card.item.ep_status === undefined)
+            return ""
+        var total = card.item.eps || 0
+        var watched = card.item.ep_status || 0
+        if (watched <= 0)
+            return total > 0 ? "未观看" : ""
+        if (total > 0 && watched >= total)
+            return "已看完"
+        if (total > 0)
+            return "下集 EP" + (watched + 1)
+        return ""
+    }
+
+    readonly property bool nextEpisodeBadge: progressBadge.indexOf("下集") === 0
+
+    readonly property string playActionLabel: {
+        var total = card.item.eps || 0
+        var watched = card.item.ep_status || 0
+        if (watched <= 0)
+            return "开始观看"
+        if (total > 0 && watched >= total)
+            return "重新观看"
+        return "继续观看"
+    }
+
+    FontMetrics {
+        id: titleMetrics
+        font: titleLabel.font
+    }
+
+    HoverHandler {
+        id: cardHover
+    }
+
+    MouseArea {
+        id: mouseArea
+        anchors.fill: parent
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        onClicked: card.clicked()
+    }
 
     Column {
         id: column
@@ -37,7 +89,7 @@ Item {
                 asynchronous: true
                 cache: true
                 fillMode: Image.PreserveAspectCrop
-                opacity: mouseArea.containsMouse ? 0.92 : 1
+                opacity: cardHover.hovered ? 0.92 : 1
             }
 
             Text {
@@ -50,7 +102,7 @@ Item {
             }
 
             Rectangle {
-                visible: (card.item.score || 0) > 0
+                visible: (card.item.score || 0) > 0 && !card.showMeta
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
                 anchors.margins: theme.gapSm
@@ -68,47 +120,178 @@ Item {
                     font.bold: true
                 }
             }
+
+            Rectangle {
+                visible: card.progressBadge.length > 0
+                anchors.left: parent.left
+                anchors.top: parent.top
+                anchors.margins: theme.gapSm
+                width: progressBadgeLabel.implicitWidth + theme.gapSm * 2
+                height: progressBadgeLabel.implicitHeight + theme.gapXs * 2
+                radius: theme.radiusControl
+                color: Qt.rgba(theme.surfaceRaised.r, theme.surfaceRaised.g,
+                               theme.surfaceRaised.b, 0.93)
+                border.width: 1
+                border.color: card.nextEpisodeBadge
+                    ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.45)
+                    : theme.hairline
+
+                Label {
+                    id: progressBadgeLabel
+                    anchors.centerIn: parent
+                    text: card.progressBadge
+                    color: card.nextEpisodeBadge ? theme.accentText : theme.textSecondary
+                    font.pixelSize: theme.fontCaption
+                    font.bold: true
+                }
+            }
+
+            Rectangle {
+                anchors.fill: parent
+                radius: card.theme.mediaRadius
+                color: "transparent"
+                border.width: 2
+                border.color: Qt.rgba(card.theme.accent.r, card.theme.accent.g,
+                                      card.theme.accent.b, 0.85)
+                opacity: cardHover.hovered ? 1 : 0
+                Behavior on opacity {
+                    NumberAnimation { duration: card.theme.motionFast }
+                }
+            }
+
+            Rectangle {
+                visible: card.showMeta && cardHover.hovered
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: 92
+                gradient: Gradient {
+                    GradientStop {
+                        position: 0.0
+                        color: Qt.rgba(card.theme.videoBackdrop.r,
+                                       card.theme.videoBackdrop.g,
+                                       card.theme.videoBackdrop.b, 0)
+                    }
+                    GradientStop {
+                        position: 0.5
+                        color: Qt.rgba(card.theme.videoBackdrop.r,
+                                       card.theme.videoBackdrop.g,
+                                       card.theme.videoBackdrop.b, 0.55)
+                    }
+                    GradientStop {
+                        position: 1.0
+                        color: Qt.rgba(card.theme.videoBackdrop.r,
+                                       card.theme.videoBackdrop.g,
+                                       card.theme.videoBackdrop.b, 0.9)
+                    }
+                }
+
+                Row {
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    anchors.rightMargin: theme.gapSm + 2
+                    anchors.bottomMargin: theme.gapSm + 2
+                    spacing: theme.gapSm
+
+                    Rectangle {
+                        height: 28
+                        width: primaryRow.implicitWidth + theme.gapMd * 2
+                        radius: card.theme.radiusButton
+                        color: card.theme.videoText
+
+                        Row {
+                            id: primaryRow
+                            anchors.centerIn: parent
+                            spacing: 5
+
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: "▸"
+                                color: card.theme.videoBackdrop
+                                font.pixelSize: theme.fontBody
+                                font.bold: true
+                            }
+
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: card.playActionLabel
+                                color: card.theme.videoBackdrop
+                                font.pixelSize: theme.fontMeta
+                                font.bold: true
+                            }
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: card.playRequested()
+                        }
+                    }
+                }
+            }
         }
 
         Label {
+            id: titleLabel
             width: parent.width
             text: card.item.title || ""
             color: theme.textPrimary
             font.pixelSize: theme.fontBody
             font.bold: true
+            height: card.showMeta
+                ? Math.ceil(titleMetrics.height * 2 + 2)
+                : implicitHeight
             maximumLineCount: 2
             wrapMode: Text.Wrap
             elide: Text.ElideRight
         }
 
-        Label {
+        RowLayout {
             width: parent.width
             visible: card.showMeta
-            text: {
-                if (card.item.ep_status !== undefined) {
-                    var progress = "看到 " + card.item.ep_status
-                    if (card.item.eps > 0)
-                        progress += " / " + card.item.eps
-                    return progress
-                }
-                var parts = []
-                if (card.item.eps > 0)
-                    parts.push(card.item.eps + " 集")
-                if (card.item.date)
-                    parts.push(card.item.date)
-                return parts.join(" · ")
-            }
-            color: theme.textMuted
-            font.pixelSize: theme.fontMeta
-            elide: Text.ElideRight
-        }
-    }
+            spacing: theme.gapSm
 
-    MouseArea {
-        id: mouseArea
-        anchors.fill: parent
-        hoverEnabled: true
-        cursorShape: Qt.PointingHandCursor
-        onClicked: card.clicked()
+            Label {
+                Layout.fillWidth: true
+                text: {
+                    var total = card.item.eps || 0
+                    var watched = card.item.ep_status || 0
+                    if (card.item.ep_status === undefined)
+                        return total > 0 ? total + " 集" : ""
+                    if (watched <= 0)
+                        return total > 0 ? "未观看 · " + total + " 集" : "未观看"
+                    if (total > 0)
+                        return "看到 " + watched + " / " + total + " 集"
+                    return "看到 " + watched + " 集"
+                }
+                color: theme.textMuted
+                font.pixelSize: theme.fontMeta
+                elide: Text.ElideRight
+            }
+
+            Label {
+                visible: (card.item.score || 0) > 0
+                text: (card.item.score || 0).toFixed(1) + " 分"
+                color: theme.textSecondary
+                font.pixelSize: theme.fontMeta
+                font.bold: true
+            }
+        }
+
+        Rectangle {
+            width: parent.width
+            height: 3
+            radius: 1.5
+            color: theme.chipSurface
+            visible: card.showMeta && (card.item.eps || 0) > 0
+
+            Rectangle {
+                width: Math.max(0, parent.width * card.watchProgress)
+                height: parent.height
+                radius: parent.radius
+                color: Qt.rgba(card.theme.accent.r, card.theme.accent.g,
+                               card.theme.accent.b, 0.72)
+            }
+        }
     }
 }

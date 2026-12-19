@@ -7,6 +7,7 @@ Button {
 
     property var theme
     property bool busy: false
+    property bool succeeded: false
 
     implicitWidth: 32
     implicitHeight: 32
@@ -14,11 +15,13 @@ Button {
     focusPolicy: Qt.NoFocus
     hoverEnabled: true
 
-    Accessible.name: "刷新"
+    Accessible.name: control.busy ? "正在刷新收藏"
+        : control.succeeded ? "收藏已更新" : "刷新收藏"
     Accessible.role: Accessible.Button
 
     ToolTip.visible: hovered && enabled
-    ToolTip.text: "刷新收藏"
+    ToolTip.text: control.busy ? "正在刷新收藏…"
+        : control.succeeded ? "收藏已更新" : "刷新收藏"
     ToolTip.delay: 700
 
     contentItem: Item {
@@ -32,8 +35,14 @@ Button {
             property color strokeColor: control.theme
                 ? control.theme.textPrimary
                 : control.palette.buttonText
+            property color checkColor: control.theme
+                ? control.theme.success
+                : control.palette.buttonText
+            property bool showCheck: control.succeeded
 
             onStrokeColorChanged: requestPaint()
+            onCheckColorChanged: requestPaint()
+            onShowCheckChanged: requestPaint()
 
             onPaint: {
                 var ctx = getContext("2d")
@@ -67,6 +76,18 @@ Button {
                 ctx.lineTo(backX - cos * lineWidth * 1.25, backY - sin * lineWidth * 1.25)
                 ctx.closePath()
                 ctx.fill()
+
+                if (glyph.showCheck) {
+                    ctx.strokeStyle = glyph.checkColor
+                    ctx.lineWidth = Math.max(1.6, width * 0.1)
+                    ctx.lineCap = "round"
+                    ctx.lineJoin = "round"
+                    ctx.beginPath()
+                    ctx.moveTo(center - radius * 0.44, center + radius * 0.02)
+                    ctx.lineTo(center - radius * 0.1, center + radius * 0.36)
+                    ctx.lineTo(center + radius * 0.5, center - radius * 0.32)
+                    ctx.stroke()
+                }
             }
 
             RotationAnimator on rotation {
@@ -74,7 +95,7 @@ Button {
                 to: 360
                 duration: 900
                 loops: Animation.Infinite
-                running: control.busy && glyph.visible
+                running: control.busy && !control.succeeded && glyph.visible
                 onRunningChanged: {
                     if (!running)
                         glyph.rotation = 0

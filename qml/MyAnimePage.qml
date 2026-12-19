@@ -10,11 +10,185 @@ Item {
     property bool active: false
     property var items: []
     property int activeType: 3
+    property string sortMode: "updated"
+    property string searchQuery: ""
     property bool lastLoggedIn: false
     property bool lastRestoring: false
+    property bool lastBusy: false
+    property bool collectionsSucceeded: false
     property string lastCollectionsJson: ""
     signal openSubject(int id)
+    signal playRequested(var item)
     signal loginRequested()
+
+    readonly property var categoryOptions: [
+        { type: 3, label: "在看" },
+        { type: 1, label: "想看" },
+        { type: 2, label: "看过" },
+        { type: 4, label: "搁置" },
+        { type: 5, label: "抛弃" },
+        { type: 0, label: "全部" }
+    ]
+
+    readonly property var sortOptions: [
+        { key: "updated", label: "最近更新" },
+        { key: "date", label: "播出日期" },
+        { key: "score", label: "评分" }
+    ]
+
+    readonly property var displayItems: {
+        var query = page.searchQuery.trim().toLowerCase()
+        var source = page.items
+        if (query.length > 0) {
+            source = source.filter(function (item) {
+                var fields = [item.title, item.name, item.name_cn]
+                for (var i = 0; i < fields.length; i++) {
+                    if (String(fields[i] || "").toLowerCase().indexOf(query) >= 0)
+                        return true
+                }
+                return false
+            })
+        }
+        var list = source.slice()
+        if (page.sortMode === "updated") {
+            list.sort(function (left, right) {
+                return String(right.updated_at || "").localeCompare(
+                    String(left.updated_at || ""))
+            })
+        } else if (page.sortMode === "date") {
+            list.sort(function (left, right) {
+                var a = left.date || ""
+                var b = right.date || ""
+                if (a === b)
+                    return 0
+                if (a === "")
+                    return 1
+                if (b === "")
+                    return -1
+                return a < b ? 1 : -1
+            })
+        } else if (page.sortMode === "score") {
+            list.sort(function (left, right) {
+                return (right.score || 0) - (left.score || 0)
+            })
+        }
+        return list
+    }
+
+    component CategoryTab: Button {
+        id: tab
+
+        property var theme
+        property bool selected: false
+
+        focusPolicy: Qt.NoFocus
+        hoverEnabled: true
+        implicitHeight: 32
+        leftPadding: 14
+        rightPadding: 14
+
+        Accessible.role: Accessible.RadioButton
+        Accessible.checkable: true
+        Accessible.checked: selected
+
+        background: Rectangle {
+            radius: tab.theme.radiusButton
+            color: tab.selected
+                ? tab.theme.selected
+                : tab.hovered ? tab.theme.hover : "transparent"
+            border.width: tab.selected ? 1 : 0
+            border.color: Qt.rgba(tab.theme.accent.r, tab.theme.accent.g,
+                                  tab.theme.accent.b, 0.55)
+        }
+
+        contentItem: Text {
+            text: tab.text
+            color: tab.selected ? tab.theme.accentText : tab.theme.textPrimary
+            font.pixelSize: tab.theme.fontBody
+            font.bold: tab.selected
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+    }
+
+    component SortButton: Button {
+        id: control
+
+        property var theme
+        property bool opened: false
+
+        focusPolicy: Qt.NoFocus
+        hoverEnabled: true
+        implicitHeight: 30
+        leftPadding: 12
+        rightPadding: 10
+
+        Accessible.role: Accessible.Button
+        Accessible.name: control.text
+
+        background: Rectangle {
+            radius: control.theme.radiusButton
+            color: control.opened
+                ? control.theme.selected
+                : control.hovered ? control.theme.hover : control.theme.chipSurface
+            border.width: control.opened ? 1 : 0
+            border.color: Qt.rgba(control.theme.accent.r, control.theme.accent.g,
+                                  control.theme.accent.b, 0.55)
+        }
+
+        contentItem: Row {
+            spacing: 6
+
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: control.text
+                color: control.theme.textPrimary
+                font.pixelSize: control.theme.fontMeta
+            }
+
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: "▾"
+                color: control.theme.textMuted
+                font.pixelSize: control.theme.fontCaption
+            }
+        }
+    }
+
+    function clearSearch() {
+        searchField.text = ""
+        page.searchQuery = ""
+    }
+
+    function sortLabel(key) {
+        for (var i = 0; i < sortOptions.length; i++) {
+            if (sortOptions[i].key === key)
+                return sortOptions[i].label
+        }
+        return ""
+    }
+
+    function playItem(item) {
+        if (!item || !item.id)
+            return
+        var total = item.eps || 0
+        var watched = item.ep_status || 0
+        var next = watched + 1
+        if (total > 0 && next > total)
+            next = 1
+        if (next < 1)
+            next = 1
+        playRequested({
+            subject_id: item.id,
+            title: item.title || "",
+            name: item.name || "",
+            name_cn: item.name_cn || "",
+            cover: item.cover || "",
+            episode: next,
+            episode_label: "第 " + next + " 集",
+            episode_id: 0
+        })
+    }
 
     function parseItems(text) {
         try {
@@ -71,6 +245,15 @@ Item {
             } else {
                 items = []
                 lastCollectionsJson = ""
+                collectionsSucceeded = false
+            }
+        }
+        if (bangumi.busy !== lastBusy) {
+            lastBusy = bangumi.busy
+            if (bangumi.busy) {
+                collectionsSucceeded = false
+            } else if (bangumi.loggedIn && bangumi.error.length === 0) {
+                collectionsSucceeded = true
             }
         }
         if (bangumi.restoring !== lastRestoring) {
@@ -97,6 +280,7 @@ Item {
         activeType = bangumi.collectionType
         lastLoggedIn = bangumi.loggedIn
         lastRestoring = bangumi.restoring
+        lastBusy = bangumi.busy
         lastCollectionsJson = bangumi.collectionsJson
         items = parseItems(lastCollectionsJson)
         ensureLoaded()
@@ -117,96 +301,156 @@ Item {
         RowLayout {
             Layout.fillWidth: true
             Layout.rightMargin: theme.gapLg
+            spacing: theme.gapMd
 
-            ColumnLayout {
-                spacing: 2
+            Label {
+                Layout.alignment: Qt.AlignVCenter
+                text: "追番"
+                color: theme.textPrimary
+                font.pixelSize: theme.fontDisplay
+                font.bold: true
+            }
 
-                Label {
-                    text: "追番"
-                    color: theme.textPrimary
-                    font.pixelSize: theme.fontDisplay
-                    font.bold: true
-                }
+            Row {
+                Layout.alignment: Qt.AlignVCenter
+                spacing: theme.gapSm
 
-                Label {
-                    text: "Bangumi 收藏与分类"
-                    color: theme.textMuted
-                    font.pixelSize: theme.fontMeta
+                Repeater {
+                    model: page.categoryOptions
+
+                    delegate: CategoryTab {
+                        required property var modelData
+                        theme: page.theme
+                        text: modelData.label
+                        selected: page.activeType === modelData.type
+                        onClicked: page.selectType(modelData.type)
+                    }
                 }
             }
 
             Item { Layout.fillWidth: true }
 
+            Rectangle {
+                Layout.alignment: Qt.AlignVCenter
+                Layout.preferredWidth: 210
+                Layout.minimumWidth: 120
+                Layout.preferredHeight: 32
+                radius: theme.radiusButton
+                color: theme.chipSurface
+                border.width: searchField.activeFocus ? 1 : 0
+                border.color: Qt.rgba(theme.accent.r, theme.accent.g,
+                                      theme.accent.b, 0.55)
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 8
+                    spacing: 6
+
+                    Canvas {
+                        id: searchGlyph
+                        Layout.alignment: Qt.AlignVCenter
+                        width: 15
+                        height: 15
+
+                        property color strokeColor: page.theme.textMuted
+                        onStrokeColorChanged: requestPaint()
+
+                        onPaint: {
+                            var ctx = getContext("2d")
+                            ctx.clearRect(0, 0, width, height)
+                            ctx.strokeStyle = searchGlyph.strokeColor
+                            ctx.lineWidth = 1.6
+                            ctx.lineCap = "round"
+                            ctx.beginPath()
+                            ctx.arc(6.2, 6.2, 4.3, 0, Math.PI * 2)
+                            ctx.stroke()
+                            ctx.beginPath()
+                            ctx.moveTo(9.4, 9.4)
+                            ctx.lineTo(13, 13)
+                            ctx.stroke()
+                        }
+                    }
+
+                    TextField {
+                        id: searchField
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        padding: 0
+                        background: Rectangle { color: "transparent" }
+                        color: page.theme.textPrimary
+                        placeholderText: "搜索收藏…"
+                        placeholderTextColor: page.theme.textMuted
+                        selectionColor: page.theme.accent
+                        selectedTextColor: page.theme.accentForeground
+                        font.pixelSize: page.theme.fontBody
+                        verticalAlignment: TextInput.AlignVCenter
+                        selectByMouse: true
+                        onTextChanged: page.searchQuery = text
+                        Keys.onEscapePressed: page.clearSearch()
+                    }
+
+                    Item {
+                        visible: searchField.text.length > 0
+                        Layout.preferredWidth: 18
+                        Layout.preferredHeight: 18
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: 9
+                            color: clearHover.hovered ? page.theme.hover : "transparent"
+
+                            HoverHandler {
+                                id: clearHover
+                            }
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: "×"
+                                color: page.theme.textMuted
+                                font.pixelSize: 15
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: page.clearSearch()
+                            }
+                        }
+                    }
+                }
+            }
+
+            SortButton {
+                id: sortButton
+                Layout.alignment: Qt.AlignVCenter
+                theme: page.theme
+                text: "排序：" + page.sortLabel(page.sortMode)
+                opened: sortPopup.opened
+                onClicked: sortPopup.open()
+            }
+
             Label {
-                text: bangumi.status
+                Layout.alignment: Qt.AlignVCenter
+                visible: bangumi.loggedIn && page.items.length > 0
+                text: {
+                    if (page.searchQuery.trim().length > 0)
+                        return "匹配 " + page.displayItems.length + " 部"
+                    return page.items.length >= bangumi.collectionsTotal
+                        ? "共 " + bangumi.collectionsTotal + " 部"
+                        : "已加载 " + page.items.length + " / 共 " + bangumi.collectionsTotal + " 部"
+                }
                 color: theme.textMuted
                 font.pixelSize: theme.fontMeta
             }
 
             RefreshButton {
+                Layout.alignment: Qt.AlignVCenter
                 theme: page.theme
                 busy: bangumi.busy
+                succeeded: page.collectionsSucceeded
                 enabled: bangumi.loggedIn && !bangumi.busy
                 onClicked: page.reload()
-            }
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 40
-            Layout.rightMargin: theme.gapLg
-            spacing: theme.gapXs
-
-            Button {
-                text: "在看"
-                checkable: true
-                checked: page.activeType === 3
-                focusPolicy: Qt.NoFocus
-                onClicked: page.selectType(3)
-            }
-            Button {
-                text: "想看"
-                checkable: true
-                checked: page.activeType === 1
-                focusPolicy: Qt.NoFocus
-                onClicked: page.selectType(1)
-            }
-            Button {
-                text: "看过"
-                checkable: true
-                checked: page.activeType === 2
-                focusPolicy: Qt.NoFocus
-                onClicked: page.selectType(2)
-            }
-            Button {
-                text: "搁置"
-                checkable: true
-                checked: page.activeType === 4
-                focusPolicy: Qt.NoFocus
-                onClicked: page.selectType(4)
-            }
-            Button {
-                text: "抛弃"
-                checkable: true
-                checked: page.activeType === 5
-                focusPolicy: Qt.NoFocus
-                onClicked: page.selectType(5)
-            }
-            Button {
-                text: "全部"
-                checkable: true
-                checked: page.activeType === 0
-                focusPolicy: Qt.NoFocus
-                onClicked: page.selectType(0)
-            }
-
-            Item { Layout.fillWidth: true }
-
-            Label {
-                visible: bangumi.loggedIn && page.items.length > 0
-                text: page.items.length + " / " + bangumi.collectionsTotal + " 部"
-                color: theme.textMuted
-                font.pixelSize: theme.fontMeta
             }
         }
 
@@ -259,23 +503,51 @@ Item {
                 detail: "可以在 Bangumi 网页端添加收藏，或在搜索页浏览番剧。"
             }
 
+            StatusView {
+                anchors.fill: parent
+                theme: page.theme
+                visible: bangumi.loggedIn && page.items.length > 0
+                    && page.searchQuery.trim().length > 0
+                    && page.displayItems.length === 0
+                title: "没有匹配的收藏"
+                detail: "当前分类里没有包含「" + page.searchQuery.trim() + "」的番剧。"
+                actionText: "清除搜索"
+                onAction: page.clearSearch()
+            }
+
             Flickable {
+                id: flick
                 anchors.fill: parent
                 visible: bangumi.loggedIn && page.items.length > 0
+                    && page.displayItems.length > 0
                 clip: true
                 contentWidth: width
-                contentHeight: grid.height
+                contentHeight: grid.height + theme.gapLg
+                    + (loadMoreFooter.visible ? loadMoreFooter.height + theme.gapLg : 0)
                 ScrollBar.vertical: KScrollBar { theme: page.theme }
+
+                function maybeLoadMore() {
+                    if (!bangumi.loggedIn || bangumi.busy || !bangumi.collectionsHasMore)
+                        return
+                    if (page.searchQuery.trim().length > 0)
+                        return
+                    if (contentY + height >= contentHeight - 160)
+                        bangumi.loadCollections(page.activeType, bangumi.collectionsOffset)
+                }
+
+                onContentYChanged: maybeLoadMore()
+                onContentHeightChanged: maybeLoadMore()
+                onHeightChanged: maybeLoadMore()
 
                 FluidFlow {
                     id: grid
-                    x: theme.gapLg
-                    width: parent.width - theme.gapLg * 2
-                    minItemWidth: 210
+                    x: 0
+                    width: parent.width - theme.gapLg
+                    minItemWidth: 190
                     spacing: theme.gapLg
 
                     Repeater {
-                        model: page.items
+                        model: page.displayItems
 
                         delegate: SubjectCard {
                             width: grid.itemWidth
@@ -283,24 +555,105 @@ Item {
                             theme: page.theme
                             showMeta: true
                             onClicked: page.openSubject(modelData.id)
+                            onPlayRequested: page.playItem(modelData)
                         }
+                    }
+                }
+
+                Item {
+                    id: loadMoreFooter
+                    visible: bangumi.collectionsHasMore
+                    y: grid.height + theme.gapLg
+                    width: grid.width
+                    height: visible ? 44 : 0
+
+                    KFlatButton {
+                        anchors.centerIn: parent
+                        text: bangumi.busy ? "加载中…" : "加载更多"
+                        enabled: !bangumi.busy
+                        theme: page.theme
+                        focusPolicy: Qt.NoFocus
+                        implicitHeight: 32
+                        leftPadding: 16
+                        rightPadding: 16
+                        font.pixelSize: theme.fontBody
+                        onClicked: bangumi.loadCollections(page.activeType, bangumi.collectionsOffset)
                     }
                 }
             }
         }
+    }
 
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.rightMargin: theme.gapLg
-            visible: bangumi.loggedIn && page.items.length > 0
+    Popup {
+        id: sortPopup
+        parent: sortButton
+        x: 0
+        y: sortButton.height + 6
+        width: 178
+        height: 124
+        padding: 6
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
-            Item { Layout.fillWidth: true }
+        background: Rectangle {
+            radius: page.theme.radiusCard
+            color: page.theme.surfaceRaised
+            border.width: 1
+            border.color: page.theme.hairline
+        }
 
-            Button {
-                text: "加载更多"
-                visible: bangumi.collectionsHasMore
-                enabled: !bangumi.busy
-                onClicked: bangumi.loadCollections(page.activeType, bangumi.collectionsOffset)
+        contentItem: Column {
+            spacing: 2
+
+            Repeater {
+                model: page.sortOptions
+
+                delegate: Rectangle {
+                    required property var modelData
+                    width: parent.width
+                    height: 36
+                    radius: page.theme.radiusControl
+                    color: page.sortMode === modelData.key
+                        ? page.theme.selected
+                        : optionHover.hovered ? page.theme.hover : "transparent"
+
+                    HoverHandler {
+                        id: optionHover
+                    }
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        spacing: 6
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: modelData.label
+                            color: page.sortMode === modelData.key
+                                ? page.theme.accentText : page.theme.textPrimary
+                            font.pixelSize: page.theme.fontBody
+                            font.bold: page.sortMode === modelData.key
+                            elide: Text.ElideRight
+                        }
+
+                        Text {
+                            visible: page.sortMode === modelData.key
+                            text: "✓"
+                            color: page.theme.accentText
+                            font.pixelSize: page.theme.fontBody
+                            font.bold: true
+                        }
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            page.sortMode = modelData.key
+                            sortPopup.close()
+                        }
+                    }
+                }
             }
         }
     }

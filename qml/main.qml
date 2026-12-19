@@ -318,6 +318,10 @@ ApplicationWindow {
                         theme: theme
                         active: root.route === 5
                         onOpenSubject: function (id) { root.openSubject(id) }
+                        onPlayRequested: function (item) {
+                            subjectPage.playOnDeck(item)
+                            root.enterPlayer()
+                        }
                         onLoginRequested: loginDialog.open()
                     }
 
