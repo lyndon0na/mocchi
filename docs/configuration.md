@@ -141,4 +141,8 @@ SVG。KWin 6.8.4 在 `xdg_toplevel_icon_v1` 上会错误处理半透明像素
 ```sh
 install -Dm644 packaging/io.ani.AniQt.desktop ~/.local/share/applications/io.ani.AniQt.desktop
 install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/io.ani.AniQt.svg
+kbuildsycoca6 --noincremental
+gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor
 ```
+
+新装桌面文件后如果不刷新缓存，Plasma 任务栏可能暂时找不到图标而显示空块。
