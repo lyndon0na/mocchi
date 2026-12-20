@@ -159,11 +159,11 @@ ApplicationWindow {
             var fromOrder = routeOrder(fromRoute)
             var toOrder = routeOrder(toRoute)
             pageSlide = 0
-            // 切到侧栏下方的页面时从下往上滑入，切到上方时从上往下滑入。
+            // 切到侧栏下方的页面时从上往下滑入，切到上方时从下往上滑入。
             pageLift = fromOrder < 0 || toOrder < 0 || fromOrder === toOrder
                 ? 0
                 : (toOrder > fromOrder
-                    ? theme.motionPageLift : -theme.motionPageLift)
+                    ? -theme.motionPageLift : theme.motionPageLift)
             pageFadeFrom = 0
         }
     }
