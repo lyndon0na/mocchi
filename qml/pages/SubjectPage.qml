@@ -35,10 +35,17 @@ Item {
     readonly property bool bangumiBusy: bangumi ? bangumi.busy === true : false
     property bool skeletonArmed: false
     property bool detailSkeletonArmed: false
+    property bool extrasSkeletonArmed: false
     readonly property bool showEpisodeSkeleton: skeletonArmed
         && episodes.length === 0 && episodesLoading
     readonly property bool showDetailSkeleton: subjectId > 0 && subject === null
         && bangumiBusy && detailSkeletonArmed
+    readonly property bool extrasLoading: bangumi
+        ? bangumi.subjectExtrasLoading === true : false
+    readonly property bool showCharactersSkeleton: extrasSkeletonArmed
+        && extrasLoading && characters.length === 0
+    readonly property bool showRelatedSkeleton: extrasSkeletonArmed
+        && extrasLoading && relations.length === 0 && recs.length === 0
     property string lastSubjectJson: ""
     property string lastEpisodesJson: ""
     property string lastEpisodeStatesJson: ""
@@ -290,6 +297,17 @@ Item {
         }
         if (!detailSkeletonArmed && !detailSkeletonDelay.running)
             detailSkeletonDelay.start()
+    }
+
+    // 角色与关联推荐走独立的扩展请求，详情先到时要继续给这两个分区占位。
+    function syncExtrasSkeleton() {
+        if (!extrasLoading) {
+            extrasSkeletonDelay.stop()
+            extrasSkeletonArmed = false
+            return
+        }
+        if (!extrasSkeletonArmed && !extrasSkeletonDelay.running)
+            extrasSkeletonDelay.start()
     }
 
     function typeCount(type) {
@@ -910,6 +928,8 @@ Item {
     }
 
     onSubjectIdChanged: {
+        extrasSkeletonDelay.stop()
+        extrasSkeletonArmed = false
         lastContinueJson = ""
         resumeItem = null
         characters = []
@@ -926,12 +946,14 @@ Item {
         load()
         syncResume()
         syncDetailSkeleton()
+        syncExtrasSkeleton()
     }
     onActiveTypeChanged: refreshShown()
     onEpisodesChanged: syncEpisodeSkeleton()
     onEpisodesLoadingChanged: syncEpisodeSkeleton()
     onSubjectChanged: syncDetailSkeleton()
     onBangumiBusyChanged: syncDetailSkeleton()
+    onExtrasLoadingChanged: syncExtrasSkeleton()
 
     Timer {
         id: skeletonDelay
@@ -945,6 +967,13 @@ Item {
         interval: 120
         repeat: false
         onTriggered: page.detailSkeletonArmed = true
+    }
+
+    Timer {
+        id: extrasSkeletonDelay
+        interval: 120
+        repeat: false
+        onTriggered: page.extrasSkeletonArmed = true
     }
 
     Connections {
@@ -1001,6 +1030,7 @@ Item {
         syncResume()
         syncEpisodeSkeleton()
         syncDetailSkeleton()
+        syncExtrasSkeleton()
     }
     SubjectTheme {
         id: pageTheme

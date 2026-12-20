@@ -41,6 +41,15 @@ Item {
             ? mainRoot.controller.characters : []
         return list.slice(0, mainRoot.visibleCharacterCount)
     }
+    readonly property bool hasCharacters: mainRoot.controller
+        && mainRoot.controller.characters.length > 0
+    readonly property bool hasRelated: mainRoot.controller
+        && (mainRoot.controller.relations.length > 0
+            || mainRoot.controller.recs.length > 0)
+    readonly property bool showCharactersSkeleton: mainRoot.controller
+        && mainRoot.controller.showCharactersSkeleton === true
+    readonly property bool showRelatedSkeleton: mainRoot.controller
+        && mainRoot.controller.showRelatedSkeleton === true
 
     implicitWidth: parent ? parent.width : 800
     implicitHeight: contentColumn.implicitHeight + topPadding + bottomPadding
@@ -62,6 +71,11 @@ Item {
         if (item.score > 0)
             parts.push(item.score.toFixed(1) + " 分")
         return parts.join(" · ")
+    }
+
+    function bar(alpha) {
+        return Qt.rgba(mainRoot.theme.textPrimary.r, mainRoot.theme.textPrimary.g,
+                       mainRoot.theme.textPrimary.b, alpha)
     }
 
     function characterName(item) {
@@ -515,8 +529,7 @@ Item {
         Column {
             width: parent.width
             spacing: 10
-            visible: mainRoot.controller
-                && mainRoot.controller.characters.length > 0
+            visible: mainRoot.hasCharacters || mainRoot.showCharactersSkeleton
 
             Item {
                 width: parent.width
@@ -526,6 +539,7 @@ Item {
                     id: charactersBar
                     anchors.left: parent.left
                     anchors.verticalCenter: parent.verticalCenter
+                    visible: mainRoot.hasCharacters
                     width: 3
                     height: 14
                     radius: 2
@@ -536,6 +550,7 @@ Item {
                     anchors.left: charactersBar.right
                     anchors.leftMargin: 8
                     anchors.verticalCenter: parent.verticalCenter
+                    visible: mainRoot.hasCharacters
                     text: "角色"
                     color: mainRoot.theme.textPrimary
                     font.pixelSize: 14
@@ -546,6 +561,7 @@ Item {
                     anchors.left: charactersBar.right
                     anchors.leftMargin: 52
                     anchors.verticalCenter: parent.verticalCenter
+                    visible: mainRoot.hasCharacters
                     text: "共 " + mainRoot.characterTotal + " 位"
                     color: mainRoot.theme.textMuted
                     font.pixelSize: 10
@@ -555,7 +571,7 @@ Item {
                     id: allCharactersLink
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    visible: mainRoot.controller
+                    visible: mainRoot.hasCharacters
                         && mainRoot.controller.characters.length > mainRoot.visibleCharacters.length
                     text: "更多角色 →"
                     color: mainRoot.theme.accentText
@@ -570,6 +586,16 @@ Item {
                             mainRoot.controller.openAllCharacters()
                     }
                 }
+
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: mainRoot.showCharactersSkeleton
+                    width: 42
+                    height: 14
+                    radius: 5
+                    color: mainRoot.bar(0.18)
+                }
             }
 
             Rectangle {
@@ -583,6 +609,7 @@ Item {
                 width: parent.width
                 height: 94
                 spacing: mainRoot.characterSpacing
+                visible: mainRoot.hasCharacters
 
                 Repeater {
                     model: mainRoot.visibleCharacters
@@ -651,15 +678,73 @@ Item {
                         }
                     }
                 }
+
+            Row {
+                id: characterSkeletonRow
+                width: parent.width
+                height: 94
+                spacing: 20
+                visible: mainRoot.showCharactersSkeleton
+
+                Repeater {
+                    model: 6
+
+                    delegate: Column {
+                        width: 72
+                        spacing: 5
+
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: 58
+                            height: 58
+                            radius: 29
+                            color: mainRoot.bar(0.09)
+                        }
+
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: 48
+                            height: 10
+                            radius: 4
+                            color: mainRoot.bar(0.12)
+                        }
+
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: 38
+                            height: 8
+                            radius: 4
+                            color: mainRoot.bar(0.07)
+                        }
+                    }
+                }
+
+                SequentialAnimation on opacity {
+                    running: characterSkeletonRow.visible
+                    loops: Animation.Infinite
+
+                    NumberAnimation {
+                        from: 1
+                        to: 0.55
+                        duration: 900
+                        easing.type: Easing.InOutSine
+                    }
+
+                    NumberAnimation {
+                        from: 0.55
+                        to: 1
+                        duration: 900
+                        easing.type: Easing.InOutSine
+                    }
+                }
+            }
         }
 
         // —— 关联与推荐（合并为一个横向封面架） ——
         Column {
             width: parent.width
             spacing: 10
-            visible: mainRoot.controller
-                && (mainRoot.controller.relations.length > 0
-                    || mainRoot.controller.recs.length > 0)
+            visible: mainRoot.hasRelated || mainRoot.showRelatedSkeleton
 
             Item {
                 width: parent.width
@@ -669,6 +754,7 @@ Item {
                     id: relatedBar
                     anchors.left: parent.left
                     anchors.verticalCenter: parent.verticalCenter
+                    visible: mainRoot.hasRelated
                     width: 3
                     height: 14
                     radius: 2
@@ -679,6 +765,7 @@ Item {
                     anchors.left: relatedBar.right
                     anchors.leftMargin: 8
                     anchors.verticalCenter: parent.verticalCenter
+                    visible: mainRoot.hasRelated
                     text: "关联与推荐"
                     color: mainRoot.theme.textPrimary
                     font.pixelSize: 14
@@ -689,9 +776,20 @@ Item {
                     anchors.left: relatedBar.right
                     anchors.leftMargin: 94
                     anchors.verticalCenter: parent.verticalCenter
+                    visible: mainRoot.hasRelated
                     text: "关联作品 · 相似推荐"
                     color: mainRoot.theme.textMuted
                     font.pixelSize: 10
+                }
+
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: mainRoot.showRelatedSkeleton
+                    width: 74
+                    height: 14
+                    radius: 5
+                    color: mainRoot.bar(0.18)
                 }
             }
 
@@ -710,6 +808,7 @@ Item {
                 clip: true
                 flickableDirection: Flickable.HorizontalFlick
                 boundsBehavior: Flickable.StopAtBounds
+                visible: mainRoot.hasRelated
                 ScrollBar.horizontal: KScrollBar {
                     theme: mainRoot.theme
                     orientation: Qt.Horizontal
@@ -750,6 +849,65 @@ Item {
                             theme: mainRoot.theme
                             controller: mainRoot.controller
                         }
+                    }
+                }
+            }
+
+            Row {
+                id: relatedSkeletonRow
+                width: parent.width
+                height: 190
+                spacing: 12
+                visible: mainRoot.showRelatedSkeleton
+
+                Repeater {
+                    model: 5
+
+                    delegate: Column {
+                        width: 104
+                        spacing: 5
+
+                        Rectangle {
+                            width: 104
+                            height: 147
+                            radius: 7
+                            color: mainRoot.bar(0.08)
+                            border.width: 1
+                            border.color: mainRoot.bar(0.10)
+                        }
+
+                        Rectangle {
+                            width: 82
+                            height: 11
+                            radius: 4
+                            color: mainRoot.bar(0.12)
+                        }
+
+                        Rectangle {
+                            width: 60
+                            height: 9
+                            radius: 4
+                            color: mainRoot.bar(0.07)
+                        }
+                    }
+                }
+
+                SequentialAnimation on opacity {
+                    running: relatedSkeletonRow.visible
+                    loops: Animation.Infinite
+
+                    NumberAnimation {
+                        from: 1
+                        to: 0.55
+                        duration: 900
+                        easing.type: Easing.InOutSine
+                    }
+
+                    NumberAnimation {
+                        from: 0.55
+                        to: 1
+                        duration: 900
+                        easing.type: Easing.InOutSine
                     }
                 }
             }
