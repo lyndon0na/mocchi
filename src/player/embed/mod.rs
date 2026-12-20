@@ -94,9 +94,9 @@ pub(crate) enum Control {
     SetVolume(i64),
     SetMuted(bool),
     SetSpeed(f64),
-    /// 切换音轨 / 字幕轨；`id < 0` 表示关闭字幕。
+    /// 切换音轨 / 字幕轨 / 视频轨；`id < 0` 表示关闭当前轨。
     SelectTrack {
-        audio: bool,
+        kind: TrackKind,
         id: i64,
     },
     /// 把界面收到的按键原样交给 mpv 的 input 层（mpv 原生键位）。
@@ -112,13 +112,22 @@ pub(crate) enum Control {
     Quit,
 }
 
-/// 一条可切换的轨道（音轨或字幕轨）。
+/// 可切换的轨道类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackKind {
+    Audio,
+    Subtitle,
+    Video,
+}
+
+/// 一条可切换的轨道（音轨、字幕轨或视频轨）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrackInfo {
     pub id: i64,
-    /// true = 音轨；false = 字幕轨
-    pub audio: bool,
+    pub kind: TrackKind,
     pub label: String,
+    /// 视频轨分辨率标签，例如 `1080p`；非视频轨为空。
+    pub resolution: Option<String>,
     /// 轨道语言标记（mpv 的 `track-list/N/lang`，可能为空）
     pub lang: String,
     pub selected: bool,
@@ -759,10 +768,16 @@ pub fn speed() -> f64 {
     current().map_or(1.0, |session| session.speed())
 }
 
-/// 切换音轨 / 字幕轨；`id < 0` 表示关闭字幕。
-pub fn select_track(audio: bool, id: i64) {
+/// 切换音轨 / 字幕轨 / 视频轨；`kind` 为 `audio`、`sub` 或 `video`，
+/// `id < 0` 表示关闭当前轨。
+pub fn select_track(kind: &str, id: i64) {
+    let kind = match kind {
+        "audio" => TrackKind::Audio,
+        "video" => TrackKind::Video,
+        _ => TrackKind::Subtitle,
+    };
     if let Some(session) = current() {
-        session.send(Control::SelectTrack { audio, id });
+        session.send(Control::SelectTrack { kind, id });
     }
 }
 

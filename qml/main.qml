@@ -350,6 +350,7 @@ ApplicationWindow {
         episodePage: subjectPage
         playContext: subjectPage.playContext
         bangumi: bangumi
+        source: source
         episodeSearchBusy: subjectPage.episodeSearchBusy
         episodeSearchFailed: subjectPage.episodeSearchFailed
         episodeSearchMessage: subjectPage.episodeSearchMessage

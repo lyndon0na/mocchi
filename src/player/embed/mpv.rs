@@ -20,7 +20,7 @@ use std::ptr;
 
 use super::{
     anime4k, color, conf, Anime4kMode, ChapterInfo, Control, Session, SessionSettings,
-    SubtitleStyle, TrackInfo, WaylandSocketGuard,
+    SubtitleStyle, TrackInfo, TrackKind, WaylandSocketGuard,
 };
 use crate::player::progress::ProgressTracker;
 use crate::player::screensaver::ScreenInhibitor;
@@ -143,8 +143,12 @@ pub(super) fn run(
                     }
                     session.set_speed(speed);
                 }
-                Control::SelectTrack { audio, id } => {
-                    let name = if audio { "aid" } else { "sid" };
+                Control::SelectTrack { kind, id } => {
+                    let name = match kind {
+                        TrackKind::Audio => "aid",
+                        TrackKind::Subtitle => "sid",
+                        TrackKind::Video => "vid",
+                    };
                     let result = if id < 0 {
                         mpv.set_property(name, String::from("no"))
                     } else {
@@ -804,7 +808,7 @@ fn parse_gpu_backend(
     }
 }
 
-/// 读一遍 mpv 的轨道列表（音轨 + 字幕轨）。
+/// 读一遍 mpv 的轨道列表（音轨 + 字幕轨 + 视频轨）。
 ///
 /// libmpv 没有公开 node 取值接口，只能按 `track-list/N/<field>` 逐项查；
 /// 轨道数很少（个位数），在加载 / 切轨 / 按键之后刷新一次足够。
@@ -815,9 +819,10 @@ fn track_snapshot(mpv: &Mpv) -> Vec<TrackInfo> {
         let Ok(kind) = mpv.get_property::<String>(&format!("track-list/{index}/type")) else {
             continue;
         };
-        let audio = match kind.as_str() {
-            "audio" => true,
-            "sub" => false,
+        let kind = match kind.as_str() {
+            "audio" => TrackKind::Audio,
+            "sub" => TrackKind::Subtitle,
+            "video" => TrackKind::Video,
             _ => continue,
         };
         let Ok(id) = mpv.get_property::<i64>(&format!("track-list/{index}/id")) else {
@@ -832,27 +837,64 @@ fn track_snapshot(mpv: &Mpv) -> Vec<TrackInfo> {
         let codec: String = mpv
             .get_property(&format!("track-list/{index}/codec"))
             .unwrap_or_default();
+        let resolution = (kind == TrackKind::Video)
+            .then(|| {
+                let width: i64 = mpv
+                    .get_property(&format!("track-list/{index}/demux-w"))
+                    .unwrap_or(0);
+                let height: i64 = mpv
+                    .get_property(&format!("track-list/{index}/demux-h"))
+                    .unwrap_or(0);
+                video_resolution(width, height)
+            })
+            .flatten();
         let selected: bool = mpv
             .get_property(&format!("track-list/{index}/selected"))
             .unwrap_or(false);
         let label = if !title.trim().is_empty() {
             title
+        } else if kind == TrackKind::Video {
+            resolution
+                .clone()
+                .or_else(|| (!codec.trim().is_empty()).then(|| codec.trim().to_owned()))
+                .unwrap_or_else(|| format!("视频轨道 {}", index + 1))
         } else if !lang.trim().is_empty() {
             lang.clone()
         } else if !codec.trim().is_empty() {
             codec
         } else {
-            format!("{} {}", if audio { "音轨" } else { "字幕" }, index + 1)
+            let prefix = if kind == TrackKind::Audio {
+                "音轨"
+            } else {
+                "字幕"
+            };
+            format!("{prefix} {}", index + 1)
         };
         tracks.push(TrackInfo {
             id,
-            audio,
+            kind,
             label,
+            resolution,
             lang,
             selected,
         });
     }
     tracks
+}
+
+/// 把视频轨宽高归成清晰的画质标签。
+fn video_resolution(width: i64, height: i64) -> Option<String> {
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    Some(match height {
+        2160.. => "2160p".to_owned(),
+        1440.. => "1440p".to_owned(),
+        1080.. => "1080p".to_owned(),
+        720.. => "720p".to_owned(),
+        480.. => "480p".to_owned(),
+        _ => format!("{width}×{height}"),
+    })
 }
 
 /// 读一遍章节（起点 + 标题）。和轨道一样按 `chapter-list/N/<field>` 逐项查；
@@ -937,7 +979,7 @@ fn selected_subtitle_matches(mpv: &Mpv, preferred: &[String]) -> bool {
         return false;
     }
     track_snapshot(mpv).into_iter().any(|track| {
-        !track.audio
+        track.kind == TrackKind::Subtitle
             && track.selected
             && crate::player::subtitles::matches_language(&track.lang, preferred)
     })
@@ -1077,9 +1119,19 @@ fn read_cache_ranges(mpv: &Mpv) -> Vec<(f64, f64)> {
 mod tests {
     use super::{
         describe_error, failure_message, failure_reason, hint_from_log, is_retryable_load_error,
-        merge_ranges, parse_gpu_backend, sanitize_log_line,
+        merge_ranges, parse_gpu_backend, sanitize_log_line, video_resolution,
     };
     use libmpv2::{mpv_error, Error};
+
+    #[test]
+    fn video_resolution_labels_common_heights() {
+        assert_eq!(video_resolution(1920, 1080).as_deref(), Some("1080p"));
+        assert_eq!(video_resolution(1280, 720).as_deref(), Some("720p"));
+        assert_eq!(video_resolution(3840, 2160).as_deref(), Some("2160p"));
+        assert_eq!(video_resolution(1440, 900).as_deref(), Some("720p"));
+        assert_eq!(video_resolution(640, 360).as_deref(), Some("640×360"));
+        assert_eq!(video_resolution(0, 1080), None);
+    }
 
     #[test]
     fn merge_ranges_sorts_and_coalesces_overlaps() {

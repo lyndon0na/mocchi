@@ -14,11 +14,12 @@ PlaybackPopover {
     signal styleRequested()
     signal loadSubtitleRequested()
 
+    readonly property bool isSub: kind === "sub"
     readonly property int rowHeight: 34
-    readonly property int dividerHeight: kind === "sub" ? 9 : 0
-    readonly property int loadRowHeight: kind === "sub" ? rowHeight : 0
-    readonly property int styleRowHeight: kind === "sub" ? rowHeight : 0
-    readonly property bool hasCloseRow: kind === "sub" && rows.length > 0
+    readonly property int dividerHeight: isSub ? 9 : 0
+    readonly property int loadRowHeight: isSub ? rowHeight : 0
+    readonly property int styleRowHeight: isSub ? rowHeight : 0
+    readonly property bool hasCloseRow: isSub && rows.length > 0
                                       && rows[0].empty !== true
 
     popupWidth: 260
@@ -63,14 +64,16 @@ PlaybackPopover {
         if (list.length === 0) {
             list.push({
                 "id": -2,
-                "label": menu.kind === "sub" ? qsTr("此视频没有字幕轨道")
-                                             : qsTr("此视频没有音轨"),
+                "label": menu.isSub
+                    ? qsTr("此视频没有字幕轨道")
+                    : (menu.kind === "video"
+                        ? qsTr("此视频没有可切换画质") : qsTr("此视频没有音轨")),
                 "selected": false,
                 "empty": true
             })
         }
         menu.rows = list
-        menu.closeSelected = menu.kind === "sub" && list[0].empty !== true && !anySelected
+        menu.closeSelected = menu.isSub && list[0].empty !== true && !anySelected
     }
 
     headerItems: PlaybackPopoverRow {
@@ -106,7 +109,7 @@ PlaybackPopover {
     footerItems: Item {
         width: parent.width
         height: visible ? menu.dividerHeight + menu.loadRowHeight + menu.styleRowHeight : 0
-        visible: menu.kind === "sub"
+        visible: menu.isSub
 
         Rectangle {
             anchors.top: parent.top

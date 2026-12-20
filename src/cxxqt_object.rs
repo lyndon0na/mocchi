@@ -2885,10 +2885,16 @@ impl qobject::Player {
         let tracks: Vec<_> = embed::tracks()
             .into_iter()
             .map(|track| {
+                let kind = match track.kind {
+                    embed::TrackKind::Audio => "audio",
+                    embed::TrackKind::Subtitle => "sub",
+                    embed::TrackKind::Video => "video",
+                };
                 serde_json::json!({
                     "id": track.id,
-                    "kind": if track.audio { "audio" } else { "sub" },
+                    "kind": kind,
                     "label": track.label,
+                    "resolution": track.resolution,
                     "lang": track.lang,
                     "selected": track.selected,
                 })
@@ -2913,7 +2919,8 @@ impl qobject::Player {
     }
 
     pub fn select_track(&self, kind: QString, id: i32) {
-        embed::select_track(kind.to_string() == "audio", i64::from(id));
+        let kind = kind.to_string();
+        embed::select_track(&kind, i64::from(id));
     }
 
     pub fn set_subtitle_font_size(mut self: Pin<&mut Self>, value: i32) {
