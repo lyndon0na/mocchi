@@ -125,12 +125,16 @@ cargo build
 ## 项目结构
 
 ```text
-src/          Rust 业务层与 cxx-qt 桥接
-qml/          QML 页面与组件
-cpp/          Wayland subsurface、mpv 嵌入与平台适配
-ani-bt/       librqbit 按需串流与本地 Range 服务
-ani-pikpak/   磁力解析、秒传与取链
-ani-source/   多站 RSS 聚合与排序
+src/                                Rust 业务层与 cxx-qt 桥接
+qml/                                QML 入口与外壳
+qml/pages/                          路由页面
+qml/dialogs/                        弹窗
+qml/components/                     通用组件
+qml/{home,subject,player,downloads}/  各功能域组件
+cpp/                                Wayland subsurface、mpv 嵌入与平台适配
+ani-bt/                             librqbit 按需串流与本地 Range 服务
+ani-pikpak/                         磁力解析、秒传与取链
+ani-source/                         多站 RSS 聚合与排序
 ```
 
 根 crate 依赖三个独立 crate，三个 crate 不反向依赖界面或 QML。

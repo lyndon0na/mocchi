@@ -1,4 +1,5 @@
 import QtQuick
+import io.ani 1.0
 import QtQuick.Controls
 import QtQuick.Layouts
 

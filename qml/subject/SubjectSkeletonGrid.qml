@@ -1,4 +1,5 @@
 import QtQuick
+import io.ani 1.0
 import QtQuick.Layouts
 
 // 自适应列数的骨架网格，列宽和 FluidFlow 一致，加载完成后卡片落到同一位置。

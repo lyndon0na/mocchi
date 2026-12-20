@@ -1,4 +1,5 @@
 import QtQuick
+import io.ani 1.0
 import QtQuick.Controls
 
 // 一行圆形色板：点选颜色，选中项加圈 + 对勾。

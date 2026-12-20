@@ -116,7 +116,7 @@ QML 侧有两个定时器：
 
 - `qml/main.qml` 每 80 ms 调 `bangumi.tick()`、`source.tick()`、
   `pikpak.tick()`、`downloads.tick()`；
-- `qml/PlayerPage.qml` 每 100 ms 调 `backend.tick()`，并轮询 mpv 的位置、时长、
+- `qml/pages/PlayerPage.qml` 每 100 ms 调 `backend.tick()`，并轮询 mpv 的位置、时长、
   缓冲、音量、倍速等属性。
 
 因此桥接层不依赖 Qt 事件循环的内部信号机制，所有跨线程结果都通过“队列 + tick”
