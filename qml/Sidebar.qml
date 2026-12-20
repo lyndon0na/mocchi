@@ -2,16 +2,22 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-Rectangle {
+// 紧凑图标 Rail 侧栏：固定 64px 宽，只显示图标和选中高亮。
+// 上方分组：继续 / 追番 / 探索；下方固定：下载 / 设置，中间留白 + hairline。
+// 下载数量直接叠在下载图标的右上角，悬停图标时用 ToolTip 提示名称。
+Item {
     id: sidebar
 
     property var theme
     property int currentRoute: 0
     property int activeDownloads: 0
-    readonly property real defaultWidth: 188
-    // 最窄时只保留图标；文字放不下时才进入 compact 模式。
-    readonly property real minimumWidth: 60
-    readonly property real maximumWidth: defaultWidth
+
+    readonly property real railWidth: 64
+    readonly property color railColor: Qt.tint(
+        theme.surface,
+        Qt.rgba(theme.textPrimary.r, theme.textPrimary.g,
+                theme.textPrimary.b, 0.04))
+
     readonly property var navItems: [
         { label: "继续", route: 0, icon: "layout-grid" },
         { label: "追番", route: 5, icon: "heart" },
@@ -19,45 +25,36 @@ Rectangle {
         { label: "下载", route: 6, icon: "download" },
         { label: "设置", route: 4, icon: "settings" }
     ]
-    readonly property string widestNavLabel: {
-        var widest = ""
-        for (var i = 0; i < navItems.length; ++i) {
-            if (navItems[i].label.length > widest.length)
-                widest = navItems[i].label
-        }
-        return widest
-    }
-    readonly property real labelFitWidth: theme.gapSm * 2 + theme.gapMd * 2
-        + 18 + theme.gapSm + navLabelMetrics.advanceWidth
-    readonly property real badgeFitWidth: labelFitWidth + 26
-    readonly property bool compact: width < labelFitWidth
-    signal navigate(int index)
-    signal resizeRequested(real width)
+    readonly property var primaryNavItems: navItems.slice(0, 3)
+    readonly property var footerNavItems: navItems.slice(3)
 
-    TextMetrics {
-        id: navLabelMetrics
-        font.pixelSize: sidebar.theme.fontBody
-        font.bold: true
-        text: sidebar.widestNavLabel
+    signal navigate(int index)
+
+    implicitWidth: railWidth
+
+    function navItemForRoute(route) {
+        var repeaters = [primaryRepeater, footerRepeater]
+        for (var r = 0; r < repeaters.length; ++r) {
+            var repeater = repeaters[r]
+            if (!repeater)
+                continue
+            for (var i = 0; i < repeater.count; ++i) {
+                var item = repeater.itemAt(i)
+                if (item && item.navRoute === route)
+                    return item
+            }
+        }
+        return null
     }
 
     function updateSelection(animate) {
-        if (!selectionHighlight || !navRepeater)
+        if (!selectionHighlight || !navColumn)
             return
 
-        var target = -selectionHighlight.height
-        var found = false
-        for (var i = 0; i < navRepeater.count; ++i) {
-            var item = navRepeater.itemAt(i)
-            if (item && item.navRoute === currentRoute) {
-                var position = item.mapToItem(sidebar, 0, 0)
-                target = position.y
-                found = true
-                break
-            }
-        }
-
-        selectionHighlight.visible = found
+        var item = navItemForRoute(currentRoute)
+        var target = item ? item.mapToItem(sidebar, 0, 0).y
+                          : -selectionHighlight.height
+        selectionHighlight.visible = item !== null
         if (animate && selectionHighlight.y >= 0 && target >= 0) {
             selectionHighlight.y = target
         } else {
@@ -68,177 +65,157 @@ Rectangle {
     }
 
     onCurrentRouteChanged: updateSelection(true)
+    onHeightChanged: updateSelection(false)
     Component.onCompleted: Qt.callLater(function () {
         updateSelection(false)
     })
 
-    color: Qt.tint(theme.surface, Qt.rgba(theme.textPrimary.r,
-                                          theme.textPrimary.g,
-                                          theme.textPrimary.b, 0.04))
-    implicitWidth: defaultWidth
+    Rectangle {
+        anchors.fill: parent
+        color: sidebar.railColor
+    }
 
     Rectangle {
         anchors.right: parent.right
-        width: resizeHandle.pressed || resizeHandle.containsMouse ? 2 : 1
+        width: 1
         height: parent.height
-        color: resizeHandle.pressed || resizeHandle.containsMouse
-            ? theme.accent
-            : theme.hairline
-
-        Behavior on width {
-            NumberAnimation { duration: sidebar.theme.motionFast }
-        }
-
-        Behavior on color {
-            ColorAnimation { duration: sidebar.theme.motionFast }
-        }
+        color: sidebar.theme.hairline
     }
 
     Rectangle {
         id: selectionHighlight
-        x: theme.gapSm
+        x: 12
         y: -height
-        width: sidebar.width - theme.gapSm * 2
-        height: 40
-        radius: theme.radiusControl
-        color: theme.selected
+        width: navColumn.width
+        height: 36
+        radius: sidebar.theme.radiusButton
+        color: sidebar.theme.selected
+        border.width: 1
+        border.color: Qt.rgba(sidebar.theme.accent.r,
+                              sidebar.theme.accent.g,
+                              sidebar.theme.accent.b, 0.55)
         visible: false
 
         Behavior on y {
             id: selectionMotion
             NumberAnimation {
                 duration: sidebar.theme.motionSelection
-                easing.type: Easing.OutBack
-                easing.overshoot: 1.4
+                easing.type: Easing.OutCubic
             }
         }
     }
 
     ColumnLayout {
-        anchors.fill: parent
-        anchors.leftMargin: theme.gapSm
-        anchors.rightMargin: theme.gapSm
-        anchors.topMargin: theme.gapMd
-        anchors.bottomMargin: theme.gapMd
-        spacing: theme.gapXs
+        id: navColumn
+        x: 12
+        y: 12
+        width: sidebar.width - 24
+        height: sidebar.height - 24
+        spacing: sidebar.theme.gapXs
 
         Repeater {
-            id: navRepeater
-            model: sidebar.navItems
-
-            delegate: Button {
-                id: navButton
-                property int navRoute: modelData.route
-                Layout.fillWidth: true
-                Layout.preferredHeight: 40
-                padding: 0
-                focusPolicy: Qt.NoFocus
-                text: modelData.label
-                onClicked: sidebar.navigate(modelData.route)
-
-                contentItem: Item {
-                    Row {
-                        anchors.verticalCenter: parent.verticalCenter
-                        x: sidebar.compact
-                            ? Math.round((parent.width - width) / 2)
-                            : sidebar.theme.gapMd
-                        spacing: sidebar.theme.gapSm
-
-                        NavIcon {
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 18
-                            height: 18
-                            name: modelData.icon
-                            color: sidebar.currentRoute === modelData.route
-                                ? sidebar.theme.accent
-                                : sidebar.theme.textSecondary
-
-                            Behavior on color {
-                                ColorAnimation { duration: sidebar.theme.motionFast }
-                            }
-                        }
-
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            visible: !sidebar.compact
-                            text: navButton.text
-                            color: sidebar.currentRoute === modelData.route
-                                ? sidebar.theme.accent
-                                : sidebar.theme.textSecondary
-                            font.pixelSize: sidebar.theme.fontBody
-                            font.bold: sidebar.currentRoute === modelData.route
-
-                            Behavior on color {
-                                ColorAnimation { duration: sidebar.theme.motionFast }
-                            }
-                        }
-                    }
-
-                    Rectangle {
-                        visible: navButton.navRoute === 6
-                            && sidebar.activeDownloads > 0
-                            && sidebar.width >= sidebar.badgeFitWidth
-                        anchors.right: parent.right
-                        anchors.rightMargin: sidebar.theme.gapMd
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: Math.max(18, downloadCount.implicitWidth + 8)
-                        height: 18
-                        radius: height / 2
-                        color: sidebar.theme.accent
-
-                        Text {
-                            id: downloadCount
-                            anchors.centerIn: parent
-                            text: sidebar.activeDownloads
-                            color: sidebar.theme.accentForeground
-                            font.pixelSize: sidebar.theme.fontCaption
-                            font.bold: true
-                        }
-                    }
-                }
-
-                ToolTip.visible: navButton.hovered && sidebar.compact
-                ToolTip.text: navButton.text
-                ToolTip.delay: 500
-
-                background: Rectangle {
-                    radius: sidebar.theme.radiusControl
-                    color: navButton.hovered
-                           && sidebar.currentRoute !== modelData.route
-                        ? sidebar.theme.hover
-                        : "transparent"
-                }
-            }
+            id: primaryRepeater
+            model: sidebar.primaryNavItems
+            delegate: navButtonComponent
         }
 
         Item { Layout.fillHeight: true }
+
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.leftMargin: 8
+            Layout.rightMargin: 8
+            Layout.topMargin: 4
+            Layout.bottomMargin: 4
+            Layout.preferredHeight: 1
+            color: sidebar.theme.hairline
+        }
+
+        Repeater {
+            id: footerRepeater
+            model: sidebar.footerNavItems
+            delegate: navButtonComponent
+        }
     }
 
-    MouseArea {
-        id: resizeHandle
-        anchors.right: parent.right
-        width: 7
-        height: parent.height
-        hoverEnabled: true
-        preventStealing: true
-        cursorShape: Qt.SplitHCursor
-        property real pressSceneX: 0
-        property real pressWidth: 0
+    Component {
+        id: navButtonComponent
 
-        onPressed: function (mouse) {
-            pressSceneX = mapToItem(null, mouse.x, mouse.y).x
-            pressWidth = sidebar.width
+        Button {
+            id: navButton
+            property int navRoute: modelData.route
+            readonly property bool active: sidebar.currentRoute === navRoute
+            Layout.fillWidth: true
+            Layout.preferredHeight: 36
+            padding: 0
+            focusPolicy: Qt.NoFocus
+            hoverEnabled: true
+            text: modelData.label
+
+            Accessible.role: Accessible.Button
+            Accessible.name: navButton.text
+            Accessible.checkable: true
+            Accessible.checked: active
+
+            onClicked: sidebar.navigate(navButton.navRoute)
+
+            contentItem: Item {
+                NavIcon {
+                    id: navIcon
+                    width: 18
+                    height: 18
+                    anchors.centerIn: parent
+                    name: modelData.icon
+                    color: navButton.active
+                        ? sidebar.theme.accentText
+                        : navButton.hovered
+                            ? sidebar.theme.textPrimary
+                            : sidebar.theme.textSecondary
+
+                    Behavior on color {
+                        ColorAnimation { duration: sidebar.theme.motionFast }
+                    }
+                }
+
+                Rectangle {
+                    id: downloadBadge
+                    visible: navButton.navRoute === 6
+                        && sidebar.activeDownloads > 0
+                    anchors.horizontalCenter: navIcon.right
+                    anchors.verticalCenter: navIcon.top
+                    width: Math.max(15, downloadCount.implicitWidth + 6)
+                    height: 15
+                    radius: height / 2
+                    color: sidebar.theme.accent
+                    border.width: 1
+                    border.color: sidebar.railColor
+
+                    Text {
+                        id: downloadCount
+                        anchors.centerIn: parent
+                        text: sidebar.activeDownloads > 99
+                            ? "99+" : sidebar.activeDownloads
+                        color: sidebar.theme.accentForeground
+                        font.pixelSize: 9
+                        font.bold: true
+                    }
+                }
+            }
+
+            ToolTip.visible: navButton.hovered
+            ToolTip.text: navButton.text
+            ToolTip.delay: 500
+
+            background: Rectangle {
+                radius: sidebar.theme.radiusButton
+                color: navButton.hovered && !navButton.active
+                    ? sidebar.theme.hover
+                    : "transparent"
+
+                Behavior on color {
+                    ColorAnimation { duration: sidebar.theme.motionFast }
+                }
+            }
         }
-
-        onPositionChanged: function (mouse) {
-            if (!pressed)
-                return
-            var sceneX = mapToItem(null, mouse.x, mouse.y).x
-            var target = pressWidth + sceneX - pressSceneX
-            sidebar.resizeRequested(Math.max(sidebar.minimumWidth,
-                Math.min(sidebar.maximumWidth, target)))
-        }
-
-        onDoubleClicked: sidebar.resizeRequested(sidebar.defaultWidth)
     }
 }
