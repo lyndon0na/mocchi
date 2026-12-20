@@ -1100,7 +1100,7 @@ Item {
                         id: sideLoader
                         width: leftFlick.width
                         height: item ? item.implicitHeight : 0
-                        active: page.wideLayout && page.subject !== null
+                        active: page.width > 0 && page.wideLayout && page.subject !== null
                         sourceComponent: sideComponent
                         onItemChanged: if (item) {
                             item.width = Qt.binding(function () { return leftFlick.width })
@@ -1130,7 +1130,7 @@ Item {
                     id: mainLoader
                     width: rightFlick.width
                     height: item ? item.implicitHeight : 0
-                    active: page.wideLayout && page.subject !== null
+                    active: page.width > 0 && page.wideLayout && page.subject !== null
                     sourceComponent: mainComponent
                     onItemChanged: if (item) {
                         item.width = Qt.binding(function () { return rightFlick.width })
@@ -1160,7 +1160,7 @@ Item {
                     id: narrowSideLoader
                     width: narrowColumn.width
                     height: item ? item.implicitHeight : 0
-                    active: !page.wideLayout && page.subject !== null
+                    active: page.width > 0 && !page.wideLayout && page.subject !== null
                     sourceComponent: sideComponent
                     onItemChanged: if (item) {
                         item.width = Qt.binding(function () { return narrowSideLoader.width })
@@ -1178,7 +1178,7 @@ Item {
                     id: narrowMainLoader
                     width: narrowColumn.width
                     height: item ? item.implicitHeight : 0
-                    active: !page.wideLayout && page.subject !== null
+                    active: page.width > 0 && !page.wideLayout && page.subject !== null
                     sourceComponent: mainComponent
                     onItemChanged: if (item) {
                         item.width = Qt.binding(function () { return narrowMainLoader.width })
