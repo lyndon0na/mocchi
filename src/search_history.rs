@@ -32,6 +32,7 @@ impl SearchHistory {
         Self { path, items }
     }
 
+    #[cfg(test)]
     pub fn items(&self) -> &[String] {
         &self.items
     }

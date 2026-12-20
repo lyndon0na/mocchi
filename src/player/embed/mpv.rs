@@ -159,13 +159,6 @@ pub(super) fn run(
                     }
                     session.set_tracks(track_snapshot(&mpv));
                 }
-                Control::Keypress(key) => {
-                    if let Err(err) = mpv.command("keypress", &[&key]) {
-                        eprintln!("[ani-qt] 内嵌播放器按键「{key}」失败：{err}");
-                    }
-                    // mpv 的键位可能切轨 / 改倍速：刷新快照，界面下次打开菜单就是新状态。
-                    session.set_tracks(track_snapshot(&mpv));
-                }
                 Control::SubtitleStyle(style) => apply_subtitle_style(&mpv, &style),
                 Control::SetAnime4k(mode) => apply_anime4k(&mpv, mode),
                 Control::SetColorTarget(target) => {
@@ -573,10 +566,10 @@ fn create_mpv(
             ("msg-level", if cfg!(test) { "all=v" } else { "all=error" }),
             // 剪贴板只走 VO：默认的 wayland 后端会抢在 VO 之前用掉 WAYLAND_SOCKET。
             ("clipboard-backends", "vo"),
-            // 默认键位始终加载：播放窗口把没被 ani-qt 接住的按键经 `keypress` 转给 mpv。
-            // ani-qt 自己的 embed-input.conf 叠加在上面；不读用户 input.conf / 脚本。
+            // 保留 mpv 默认键位；ani-qt 自己的 embed-input.conf 叠加在上面。
+            // 不读用户 input.conf / 脚本。
             ("input-default-bindings", "yes"),
-            // 键盘事件由 ani-qt 的 Qt 窗口转发；mpv 自己的 VO 不直接抢焦点。
+            // 键盘事件不由 mpv 自己的 VO 接收。
             ("input-vo-keyboard", "no"),
             ("osc", "no"),
             ("osd-level", "0"),

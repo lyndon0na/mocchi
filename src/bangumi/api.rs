@@ -1507,7 +1507,7 @@ mod tests {
         let client = client_with_gate(&server, RequestGate::disabled());
         assert_eq!(client.calendar().expect_err("limited").status, 429);
         assert_eq!(client.calendar().expect_err("cooldown").status, 429);
-        assert_eq!(mock.hits(), 1);
+        assert_eq!(mock.calls(), 1);
     }
 
     fn client(server: &MockServer) -> BangumiClient {
@@ -1964,7 +1964,7 @@ mod tests {
         assert_eq!(collection.ep_status, 4);
         assert_eq!(collection.rate, 8);
         assert_eq!(collection.comment.as_deref(), Some("comment"));
-        assert_eq!(mock.hits(), 2);
+        assert_eq!(mock.calls(), 2);
     }
 
     #[test]

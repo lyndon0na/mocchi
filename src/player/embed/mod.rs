@@ -99,8 +99,6 @@ pub(crate) enum Control {
         kind: TrackKind,
         id: i64,
     },
-    /// 把界面收到的按键原样交给 mpv 的 input 层（mpv 原生键位）。
-    Keypress(String),
     /// 立即套用新的字幕样式（设置页 / 播放窗口调整时实时预览）。
     SubtitleStyle(SubtitleStyle),
     /// 内置 Anime4K 档位；播放中切换，无需重新加载文件。
@@ -603,27 +601,6 @@ pub fn stop() {
     }
 }
 
-/// 停掉当前会话并等它收尾；返回是否在超时前结束。
-///
-/// 改走外部播放器时必须等：mpv 线程还握着 `WAYLAND_SOCKET` 的窗口期里
-/// spawn 出去的外部播放器会继承这个环境变量，连到内嵌代理而不是合成器。
-pub fn stop_and_wait(timeout: std::time::Duration) -> bool {
-    let Some(session) = current() else {
-        return true;
-    };
-    session.cancel().cancel();
-    session.proxy_stop.store(true, Ordering::Release);
-    let deadline = std::time::Instant::now() + timeout;
-    while current().is_some() {
-        if std::time::Instant::now() >= deadline {
-            eprintln!("[ani-qt] 内嵌播放器没有在 {timeout:?} 内退出");
-            return false;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    true
-}
-
 /// ani-qt 真退出：等内嵌 mpv 收完再走，避免留下半死的线程。
 pub fn shutdown_all() {
     let Some(session) = current() else {
@@ -778,17 +755,6 @@ pub fn select_track(kind: &str, id: i64) {
     };
     if let Some(session) = current() {
         session.send(Control::SelectTrack { kind, id });
-    }
-}
-
-/// 把界面按键交给 mpv 的 input 层。只接受短字符串，控制字符一律丢弃。
-pub fn keypress(key: &str) {
-    let key = key.trim();
-    if key.is_empty() || key.len() > 64 || key.chars().any(char::is_control) {
-        return;
-    }
-    if let Some(session) = current() {
-        session.send(Control::Keypress(key.to_owned()));
     }
 }
 

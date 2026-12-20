@@ -51,6 +51,7 @@ impl ProgressTracker {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn observe(&mut self, value: &serde_json::Value) {
         let event = value
             .get("event")

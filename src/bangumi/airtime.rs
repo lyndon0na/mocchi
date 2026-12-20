@@ -158,16 +158,10 @@ pub struct StreamingEpisode {
     pub title: String,
     #[serde(default)]
     pub thumbnail: String,
-    #[serde(default)]
-    pub url: String,
-    #[serde(default)]
-    pub site: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct StreamingListing {
-    #[serde(default)]
-    pub media_id: i64,
     /// AniList 记录的本季总集数；未知时为空。
     #[serde(default)]
     pub episodes: Option<i32>,
@@ -282,8 +276,6 @@ impl AniListClient {
         #[derive(Deserialize)]
         struct Media {
             #[serde(default)]
-            id: i64,
-            #[serde(default)]
             episodes: Option<i32>,
             #[serde(default, rename = "streamingEpisodes")]
             streaming_episodes: Vec<StreamingEpisode>,
@@ -293,7 +285,6 @@ impl AniListClient {
         Ok(data
             .media
             .map(|media| StreamingListing {
-                media_id: media.id,
                 episodes: media.episodes,
                 items: media.streaming_episodes,
             })

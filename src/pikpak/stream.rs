@@ -207,6 +207,7 @@ impl RangeProxy {
     ///
     /// `upstreams` 是同一对象、仅 Host 不同的候选地址；`prime` 为 false 时
     /// 等播放器先发 Range 再预取，续播不会白拉文件开头。
+    #[cfg(test)]
     pub fn start(
         upstreams: &[String],
         size: u64,

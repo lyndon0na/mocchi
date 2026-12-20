@@ -39,6 +39,7 @@ impl HomeHiddenStore {
         Self { path, entries }
     }
 
+    #[cfg(test)]
     pub fn hidden_at(&self, subject_id: i32) -> Option<u64> {
         self.entries
             .iter()

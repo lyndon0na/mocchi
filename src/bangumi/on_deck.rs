@@ -144,6 +144,7 @@ fn is_recent(updated_at: &str, cutoff: &str) -> bool {
 }
 
 /// `calendar` 为 `None` 表示日历接口不可用，此时退回「还有未来集」判断。
+#[cfg(test)]
 pub fn build_on_deck(
     collections: &[CollectionCard],
     episodes: &HashMap<i32, Vec<Episode>>,

@@ -254,11 +254,7 @@ mod tests {
     }
 
     fn listing(episodes: Option<i32>, items: Vec<StreamingEpisode>) -> StreamingListing {
-        StreamingListing {
-            media_id: 1,
-            episodes,
-            items,
-        }
+        StreamingListing { episodes, items }
     }
 
     #[test]

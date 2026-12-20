@@ -50,6 +50,7 @@ const RESERVED: &[&str] = &[
 const MAX_INCLUDE_DEPTH: usize = 8;
 
 /// 首次打开「编辑」时生成的模板；全部是注释，不会改变播放行为。
+#[cfg(test)]
 pub(crate) const TEMPLATE: &str = r#"# ani-qt 内嵌播放器的 mpv 配置（mpv.conf 语法）
 # 设置 → 播放 → 内嵌播放器 →「embed-mpv.conf」打开后生效，改动在下次开播时读取。
 #
@@ -74,6 +75,7 @@ pub(crate) const TEMPLATE: &str = r#"# ani-qt 内嵌播放器的 mpv 配置（mp
 "#;
 
 /// 首次打开「编辑」时生成的键位模板；全部是注释，不会改变默认键位。
+#[cfg(test)]
 pub(crate) const INPUT_TEMPLATE: &str = r#"# ani-qt 内嵌播放器的按键（mpv input.conf 语法）
 # 设置 → 播放 → 内嵌播放器 →「embed-input.conf」打开后生效，改动在下次开播时读取。
 #
@@ -211,15 +213,18 @@ fn include_path(value: &str, base: &Path) -> Option<PathBuf> {
 }
 
 /// 文件不存在时写一份全注释模板；已存在则原样保留。
+#[cfg(test)]
 pub(crate) fn ensure_file(path: &Path) -> Result<(), String> {
     write_template(path, TEMPLATE, "embed-mpv.conf")
 }
 
 /// 键位文件不存在时写一份全注释模板；已存在则原样保留。
+#[cfg(test)]
 pub(crate) fn ensure_input_file(path: &Path) -> Result<(), String> {
     write_template(path, INPUT_TEMPLATE, "embed-input.conf")
 }
 
+#[cfg(test)]
 fn write_template(path: &Path, template: &str, label: &str) -> Result<(), String> {
     if path.exists() {
         return Ok(());
