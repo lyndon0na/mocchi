@@ -1735,7 +1735,7 @@ impl PlayerRust {
 
         let mut probe_expired = false;
         let mut stage_expired = false;
-        if effects.fallback.is_none() {
+        if effects.fallback.is_none() && effects.auto_advance.is_none() {
             if let Some(plan) = self.auto_plan.as_ref() {
                 match plan.phase {
                     AutoPhase::Probing
@@ -1768,7 +1768,7 @@ impl PlayerRust {
             effects.auto_start = Some(0);
             changed = true;
         } else if stage_expired {
-            eprintln!("[ani-qt] 自动选源：当前资源启动超时，保留候选等待手动换源");
+            eprintln!("[ani-qt] 自动选源：当前资源启动超时，尝试下一个候选");
             worker::service().cancel_playback();
             if let Some(session) = self.bt.take() {
                 session.stop();
@@ -1783,15 +1783,14 @@ impl PlayerRust {
             self.bt_picker_json = QString::default();
             self.bt_picker_hint = 0.0;
             self.bt_picker_visible = false;
+            self.current = None;
+            self.pikpak_proxy.take();
             self.has_video = false;
             self.buffering = false;
             if let Some(plan) = self.auto_plan.as_mut() {
-                plan.phase = AutoPhase::Stopped;
                 plan.stage_deadline = None;
             }
-            self.refresh_auto_props();
-            self.error = QString::from("当前资源没有数据，可以换下一个源");
-            self.status = QString::from("当前资源没有数据");
+            effects.auto_advance = Some(String::from("当前资源没有数据，可以手动换源"));
             changed = true;
         }
 
