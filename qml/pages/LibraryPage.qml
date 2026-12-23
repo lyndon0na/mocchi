@@ -35,10 +35,8 @@ Item {
     signal browseLibraryRequested()
 
     // 首页铺满主区域；宽屏优先增加列数和可见条数，不放大字号 / 封面。
-    readonly property int homeMargin: page.width >= 1500 ? 32
-        : (page.width >= 900 ? 24 : 16)
     readonly property real homeContentWidth: Math.max(0,
-        page.width - page.homeMargin * 2)
+        page.width - theme.gapLg * 2)
 
     // 待看只留活跃的：未看不超过 2 集，或最近 10 天有动静。
     readonly property var pendingAll: {
@@ -979,11 +977,34 @@ Item {
         }
     }
 
+    RowLayout {
+        id: pageTitleRow
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.topMargin: theme.gapLg
+        anchors.leftMargin: theme.gapLg
+        anchors.rightMargin: theme.gapLg
+        spacing: theme.gapMd
+
+        Label {
+            Layout.alignment: Qt.AlignVCenter
+            text: "继续"
+            color: theme.textPrimary
+            font.pixelSize: theme.fontDisplay
+            font.bold: true
+        }
+
+        Item { Layout.fillWidth: true }
+    }
+
     ColumnLayout {
-        anchors.fill: parent
-        anchors.leftMargin: page.homeMargin
-        anchors.topMargin: page.homeMargin
-        anchors.bottomMargin: page.homeMargin
+        anchors.top: pageTitleRow.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.topMargin: theme.gapMd
+        anchors.bottomMargin: theme.gapLg
         spacing: theme.gapMd
 
         Item {
@@ -992,6 +1013,8 @@ Item {
 
             StatusView {
                 anchors.fill: parent
+                anchors.leftMargin: theme.gapLg
+                anchors.rightMargin: theme.gapLg
                 theme: page.theme
                 visible: page.items.length === 0 && page.continueItems.length === 0
                          && page.completedItems.length === 0
@@ -1015,7 +1038,8 @@ Item {
 
                 Column {
                     id: homeColumn
-                    width: parent.width - page.homeMargin
+                    x: theme.gapLg
+                    width: parent.width - theme.gapLg * 2
                     spacing: theme.gapSection
 
                     HomeHero {
