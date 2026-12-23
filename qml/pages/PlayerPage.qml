@@ -273,21 +273,21 @@ Item {
             ? [{ index: 0, label: name, title: "", active: true }] : []
     }
     readonly property string loadingResolveDetail: {
-        if (loadingResolveActive && backend !== null && backend.resolveStatus.length > 0)
-            return backend.resolveStatus
+        if (loadingResolveActive)
+            return qsTr("PikPak 播放")
         if (loadingCacheActive)
-            return qsTr("已取得播放地址")
+            return qsTr("BT 播放")
         if (episodeSearchBusy)
-            return qsTr("命中候选后通过 PikPak 秒传或磁力取链")
+            return qsTr("命中后自动选择 PikPak 播放或 BT 播放")
         return qsTr("等待候选资源")
     }
     readonly property string loadingCacheDetail: {
         if (loadingCacheActive && backend !== null && backend.btStatus.length > 0)
             return backend.btStatus
         if (loadingResolveActive)
-            return qsTr("取链完成后检查本地缓存并起播")
+            return qsTr("取链完成后开始播放")
         if (episodeSearchBusy)
-            return qsTr("优先复用本地缓存，命中可减少等待")
+            return qsTr("命中后自动取链或缓冲播放")
         return qsTr("优先复用本地缓存")
     }
 
@@ -1582,9 +1582,9 @@ Item {
 
                         LoadingStageTile {
                             Layout.fillWidth: true
-                            title: "来源"
+                            title: "搜索资源"
                             statusText: page.loadingSourceActive
-                                ? "查询中"
+                                ? "搜索中"
                                 : (page.loadingStreamActive ? "已完成" : "等待")
                             detail: page.loadingSourceDetail
                             active: page.loadingSourceActive
@@ -1593,7 +1593,7 @@ Item {
 
                         LoadingStageTile {
                             Layout.fillWidth: true
-                            title: "磁力"
+                            title: "解析资源"
                             statusText: page.loadingResolveActive
                                 ? "解析中"
                                 : (page.loadingCacheActive ? "已完成" : "等待")
@@ -1604,7 +1604,7 @@ Item {
 
                         LoadingStageTile {
                             Layout.fillWidth: true
-                            title: "缓存"
+                            title: "准备播放"
                             statusText: page.loadingCacheActive ? "准备中" : "等待"
                             detail: page.loadingCacheDetail
                             active: page.loadingCacheActive

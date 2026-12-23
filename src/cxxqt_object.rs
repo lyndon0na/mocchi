@@ -1360,7 +1360,9 @@ impl PlayerRust {
                         .as_ref()
                         .and_then(|plan| plan.candidates.get(plan.index))
                     {
-                        Some(candidate) => format!("{} · {text}", candidate.label),
+                        Some(candidate) => {
+                            format!("{} · {text}", planned_source_title(candidate))
+                        }
                         None => {
                             let name = self
                                 .current
@@ -2481,7 +2483,7 @@ impl qobject::Player {
     }
 
     fn start_auto_candidate(mut self: Pin<&mut Self>, index: usize, note: Option<String>) {
-        let (source, context, route, label, cached) = {
+        let (source, context, route, resource_name, cached) = {
             let mut rust = self.as_mut().rust_mut();
             let (candidate, context) = {
                 let Some(plan) = rust.auto_plan.as_mut() else {
@@ -2509,13 +2511,14 @@ impl qobject::Player {
             // 完整缓存命中的候选直接走 BT，PikPak 只服务没缓存的资源。
             let cached = candidate.prefer_pikpak
                 && has_complete_cache(&candidate.source, playback_episode(&context.meta));
+            let resource_name = context.meta.resource_display_name();
             rust.auto_probe_generation = 0;
             rust.refresh_auto_props();
             (
                 candidate.source,
                 context,
                 if cached { PlaybackRoute::Bt } else { route },
-                candidate.label,
+                resource_name,
                 cached,
             )
         };
@@ -2532,15 +2535,17 @@ impl qobject::Player {
             if still_current {
                 if rust.resolving {
                     rust.resolve_status =
-                        QString::from(format!("{label} · 正在通过 PikPak 秒传取链…").as_str());
+                        QString::from(
+                            format!("{resource_name} · 正在通过 PikPak 秒传取链…").as_str(),
+                        );
                     rust.status = rust.resolve_status.clone();
                 }
                 if rust.bt_active {
                     let reason = note.unwrap_or_default();
                     rust.bt_note = match (cached, reason.is_empty()) {
-                        (_, false) => format!("{label} · {reason}"),
-                        (true, true) => format!("{label} · 本地缓存"),
-                        (false, true) => label,
+                        (_, false) => format!("{resource_name} · {reason}"),
+                        (true, true) => format!("{resource_name} · 本地缓存"),
+                        (false, true) => resource_name,
                     };
                     rust.bt_status =
                         QString::from(format!("正在准备 BT… · {}", rust.bt_note).as_str());
