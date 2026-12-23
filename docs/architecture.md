@@ -154,8 +154,8 @@ QML 搜索 / 探索 / 详情 / 追番
 SubjectPage 选定集数
   → Source.search(subjectId, episode, titlesJson)
   → ani-source 并行查询 AniBT / AnimeGarden / Mikan by-id / 动漫花园 / Mikan / Nyaa
-  → 每站尝试全部标题别名并合并，先找单集，空则找合集；按信息哈希去重
-  → 按集数、字幕、分辨率、大小、发布时间排序
+  → 每站尝试全部标题别名并合并单集与合集；按信息哈希去重
+  → 按集数、字幕、分辨率、大小、片源、发布时间排序
   → releasesJson 回投 QML
 ```
 

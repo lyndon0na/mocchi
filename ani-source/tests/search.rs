@@ -179,7 +179,7 @@ fn parses_anibt_json_fields() {
 }
 
 #[test]
-fn prefers_exact_episode() {
+fn keeps_both_exact_and_batch_with_exact_first_when_quality_is_equal() {
     let server = MockServer::start();
     let exact_hash = "aabbccddeeff00112233445566778899aabbccdd";
     let batch_hash = "bbbbccddeeff00112233445566778899aabbccdd";
@@ -211,8 +211,9 @@ fn prefers_exact_episode() {
         .expect("搜索应成功");
     groups.assert_calls(1);
     title_search.assert_calls(0);
-    assert_eq!(outcome.releases.len(), 1);
+    assert_eq!(outcome.releases.len(), 2);
     assert_eq!(outcome.releases[0].infohash, exact_hash);
+    assert_eq!(outcome.releases[1].infohash, batch_hash);
     assert!(outcome.note.is_none());
 }
 
@@ -665,5 +666,62 @@ fn ranks_preferred_release_first() {
     assert_eq!(
         releases[0].infohash,
         "2222222222222222222222222222222222222222"
+    );
+}
+
+#[test]
+fn higher_quality_batch_can_outrank_single_episode() {
+    let batch = item(
+        "2222222222222222222222222222222222222222",
+        "1",
+        "1-12",
+        "INTERNAL",
+        "1080p",
+    )
+    .replace(
+        "<anibt:fileSize>600000000</anibt:fileSize>",
+        "<anibt:fileSize>12000000000</anibt:fileSize>",
+    );
+    let xml = feed(&[
+        item(
+            "1111111111111111111111111111111111111111",
+            "3",
+            "3",
+            "NONE",
+            "720p",
+        ),
+        batch,
+    ]);
+    let mut releases = parse_feed(&xml).expect("应能解析");
+    rank(&mut releases, Some(3));
+    assert_eq!(
+        releases[0].infohash,
+        "2222222222222222222222222222222222222222"
+    );
+}
+
+#[test]
+fn partial_batch_does_not_outrank_single_episode() {
+    let xml = feed(&[
+        item(
+            "1111111111111111111111111111111111111111",
+            "3",
+            "3",
+            "INTERNAL",
+            "1080p",
+        ),
+        item(
+            "2222222222222222222222222222222222222222",
+            "1",
+            "1-5",
+            "INTERNAL",
+            "1080p",
+        ),
+    ]);
+    let mut releases = parse_feed(&xml).expect("应能解析");
+    rank(&mut releases, Some(3));
+    assert_eq!(
+        releases[0].infohash,
+        "1111111111111111111111111111111111111111"
     );
 }

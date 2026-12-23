@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::feed;
 use crate::http;
-use crate::rank::{episode_covers_any, rank_for_episodes};
+use crate::rank::{rank_for_episodes, release_covers_any};
 use crate::rss::Release;
 use crate::site;
 use crate::title;
@@ -105,34 +105,21 @@ impl AnimeGarden {
             return Ok(finish(releases, &[], query, None));
         }
 
-        let exact: Vec<Release> = releases
-            .iter()
-            .filter(|release| {
-                !release.is_batch()
-                    && release
-                        .episode
-                        .is_some_and(|episode| episodes.contains(&episode))
-            })
-            .cloned()
-            .collect();
-        if !exact.is_empty() {
-            return Ok(finish(exact, &episodes, query, None));
-        }
-
-        let covering: Vec<Release> = releases
+        let matches: Vec<Release> = releases
             .into_iter()
-            .filter(|release| episode_covers_any(&release.episode_key, &episodes))
+            .filter(|release| release_covers_any(release, &episodes))
             .collect();
-        if !covering.is_empty() {
-            return Ok(finish(
-                covering,
-                &episodes,
-                query,
-                Some("没有单集发布，显示包含本集的合集".to_owned()),
-            ));
+        if matches.is_empty() {
+            return Ok(empty("没有找到本集资源"));
         }
-
-        Ok(empty("没有找到本集资源"))
+        let has_exact = matches.iter().any(|release| {
+            !release.is_batch()
+                && release
+                    .episode
+                    .is_some_and(|episode| episodes.contains(&episode))
+        });
+        let note = (!has_exact).then(|| "没有单集发布，显示包含本集的合集".to_owned());
+        Ok(finish(matches, &episodes, query, note))
     }
 }
 
@@ -171,6 +158,7 @@ fn release_from_item(item: feed::RawItem, bgm_id: i32) -> Option<Release> {
     }
 
     let (episode, episode_key) = title::parse_episode(title);
+    let full_collection = episode_key.is_empty() && title::is_full_collection(title);
     let file_size = if item.enclosure_length > 0 {
         item.enclosure_length
     } else {
@@ -190,6 +178,7 @@ fn release_from_item(item: feed::RawItem, bgm_id: i32) -> Option<Release> {
         anime_title: String::new(),
         episode,
         episode_key,
+        full_collection,
         source_episode: None,
         group: title::group(title),
         group_slug: String::new(),

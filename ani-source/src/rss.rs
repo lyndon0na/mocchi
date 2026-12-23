@@ -23,6 +23,9 @@ pub struct Release {
     pub episode: Option<u32>,
     /// 如 `3`、`3-4`、`1-28+SPx11`。
     pub episode_key: String,
+    /// 标题明确标注合集、但没写出集数区间。
+    #[serde(default)]
+    pub full_collection: bool,
     /// 播放时用来在种子 / 磁力里选文件的集号。
     ///
     /// 续作可能同时接受 Bangumi 连续集号和本季集号，这里记录候选实际命中的
@@ -46,7 +49,7 @@ pub struct Release {
 
 impl Release {
     pub fn is_batch(&self) -> bool {
-        self.episode_key.contains('-') || self.episode_key.contains('+')
+        self.full_collection || self.episode_key.contains('-') || self.episode_key.contains('+')
     }
 
     /// `1-28` → `(1, 28)`；单集或无法解析时返回 `None`。
@@ -108,6 +111,8 @@ pub fn parse_feed(xml: &str) -> Result<Vec<Release>, SourceError> {
             continue;
         }
 
+        let episode_key = child_text(&item, "episodeKey").unwrap_or_default();
+        let full_collection = episode_key.is_empty() && crate::title::is_full_collection(&title);
         releases.push(Release {
             release_id,
             title,
@@ -119,7 +124,8 @@ pub fn parse_feed(xml: &str) -> Result<Vec<Release>, SourceError> {
             bgm_id: child_text(&item, "bgmId").and_then(|value| value.parse().ok()),
             anime_title: child_text(&item, "animeTitle").unwrap_or_default(),
             episode: child_text(&item, "episode").and_then(|value| value.parse().ok()),
-            episode_key: child_text(&item, "episodeKey").unwrap_or_default(),
+            episode_key,
+            full_collection,
             source_episode: None,
             group: child_text(&item, "groupName").unwrap_or_default(),
             group_slug: child_text(&item, "groupSlug").unwrap_or_default(),

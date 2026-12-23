@@ -7,7 +7,7 @@ use serde::Deserialize;
 use crate::bencode;
 use crate::error::SourceError;
 use crate::http;
-use crate::rank::{episode_covers_any, rank_for_episodes};
+use crate::rank::{rank_for_episodes, release_covers_any};
 use crate::rss::{parse_feed, Release};
 use crate::title;
 use crate::SourceQuery;
@@ -197,27 +197,17 @@ impl AniBt {
             };
             if let Some(all) = all {
                 if !episodes.is_empty() {
-                    let exact: Vec<Release> = all
-                        .iter()
-                        .filter(|release| {
+                    let matches = filter_episodes(&all, &episodes);
+                    if !matches.is_empty() {
+                        let has_exact = matches.iter().any(|release| {
                             !release.is_batch()
                                 && release
                                     .episode
                                     .is_some_and(|episode| episodes.contains(&episode))
-                        })
-                        .cloned()
-                        .collect();
-                    if !exact.is_empty() {
-                        return Ok(finish(exact, &episodes, query, None));
-                    }
-                    let covering = filter_episodes(&all, &episodes);
-                    if !covering.is_empty() {
-                        return Ok(finish(
-                            covering,
-                            &episodes,
-                            query,
-                            Some("没有单集发布，显示包含本集的合集".to_owned()),
-                        ));
+                        });
+                        let note =
+                            (!has_exact).then(|| "没有单集发布，显示包含本集的合集".to_owned());
+                        return Ok(finish(matches, &episodes, query, note));
                     }
                 } else if !all.is_empty() {
                     return Ok(finish(all, &[], query, None));
@@ -312,34 +302,24 @@ impl AniBt {
                 ));
             }
         } else {
-            let exact: Vec<Release> = releases
-                .iter()
-                .filter(|release| {
+            let matches = filter_episodes(&releases, &episodes);
+            if !matches.is_empty() {
+                let has_exact = matches.iter().any(|release| {
                     !release.is_batch()
                         && release
                             .episode
                             .is_some_and(|episode| episodes.contains(&episode))
-                })
-                .cloned()
-                .collect();
-            if !exact.is_empty() {
+                });
+                let parts: &[&str] = if has_exact {
+                    &["按番剧标题搜索"]
+                } else {
+                    &["按番剧标题搜索", "没有单集发布，显示包含本集的合集"]
+                };
                 return Ok(finish(
-                    exact,
+                    matches,
                     &episodes,
                     query,
-                    search_note(&["按番剧标题搜索"], timed_out),
-                ));
-            }
-            let covering = filter_episodes(&releases, &episodes);
-            if !covering.is_empty() {
-                return Ok(finish(
-                    covering,
-                    &episodes,
-                    query,
-                    search_note(
-                        &["按番剧标题搜索", "没有单集发布，显示包含本集的合集"],
-                        timed_out,
-                    ),
+                    search_note(parts, timed_out),
                 ));
             }
         }
@@ -479,6 +459,7 @@ fn release_from_group(
         .map(str::to_owned)
         .unwrap_or(fallback_key);
     let episode = episode_from_key(&key).or(fallback_episode);
+    let full_collection = key.is_empty() && title::is_full_collection(&title);
     let infohash = crate::site::infohash_from_magnet(&magnet).unwrap_or_default();
     let (torrent_url, page_url) = if release_id.is_empty() {
         (String::new(), String::new())
@@ -501,6 +482,7 @@ fn release_from_group(
         anime_title: anime_title.to_owned(),
         episode,
         episode_key: key,
+        full_collection,
         source_episode: None,
         group: group.to_owned(),
         group_slug: group_slug.to_owned(),
@@ -550,7 +532,7 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 fn filter_episodes(releases: &[Release], episodes: &[u32]) -> Vec<Release> {
     releases
         .iter()
-        .filter(|release| episode_covers_any(&release.episode_key, episodes))
+        .filter(|release| release_covers_any(release, episodes))
         .cloned()
         .collect()
 }

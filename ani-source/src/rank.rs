@@ -1,4 +1,4 @@
-//! 候选排序：先把「能播、对口」的排前面，不追求绝对最优。
+//! 候选排序：先把「能播、对口」的排前面，质量差异可以改变单集 / 合集次序。
 
 use crate::rss::Release;
 
@@ -20,6 +20,10 @@ pub fn episode_covers(key: &str, episode: u32) -> bool {
 /// `key` 是否覆盖任意一个目标集号。
 pub fn episode_covers_any(key: &str, episodes: &[u32]) -> bool {
     episodes.iter().any(|episode| episode_covers(key, *episode))
+}
+
+pub fn release_covers_any(release: &Release, episodes: &[u32]) -> bool {
+    release.full_collection || episode_covers_any(&release.episode_key, episodes)
 }
 
 pub fn rank(releases: &mut [Release], target: Option<u32>) {
@@ -49,12 +53,8 @@ fn score(release: &Release, episodes: &[u32]) -> i32 {
             .is_some_and(|episode| episodes.contains(&episode))
             && !release.is_batch()
         {
-            score += 60;
-        } else if release.episode_range().is_some_and(|(start, end)| {
-            episodes
-                .iter()
-                .any(|episode| start <= *episode && *episode <= end)
-        }) {
+            score += 35;
+        } else if release_covers_any(release, episodes) {
             score += 25;
         }
     }
@@ -84,17 +84,20 @@ fn score(release: &Release, episodes: &[u32]) -> i32 {
     }
 
     let per_episode = match release.episode_range() {
-        Some((start, end)) if end >= start => release.file_size / u64::from(end - start + 1),
-        _ => release.file_size,
+        Some((start, end)) if end >= start => Some(release.file_size / u64::from(end - start + 1)),
+        None if release.full_collection => None,
+        _ => Some(release.file_size),
     };
-    if release.file_size == 0 {
-        // 公开 RSS 不一定给大小，未知不应比「明显太小」更差。
-    } else if (200 * MIB..=2 * GIB).contains(&per_episode) {
-        score += 25;
-    } else if per_episode > 6 * GIB {
-        score -= 25;
-    } else if per_episode < 80 * MIB {
-        score -= 15;
+    if let Some(per_episode) = per_episode {
+        if release.file_size == 0 {
+            // 公开 RSS 不一定给大小，未知不应比「明显太小」更差。
+        } else if (200 * MIB..=2 * GIB).contains(&per_episode) {
+            score += 25;
+        } else if per_episode > 6 * GIB {
+            score -= 25;
+        } else if per_episode < 80 * MIB {
+            score -= 15;
+        }
     }
 
     if release

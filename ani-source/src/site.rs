@@ -1,13 +1,13 @@
 //! 动漫花园、Mikan、Nyaa 的公开 RSS provider。
 //!
-//! 这三站都只能按标题搜索，集数由本地解析标题得到。每站先找单集，
-//! 没有单集时再找包含目标集的合集。
+//! 这三站都只能按标题搜索，集数由本地解析标题得到。单集与包含目标集的合集
+//! 一起参与排序。
 
 use std::time::{Duration, Instant};
 
 use crate::feed::{self, RawItem};
 use crate::http;
-use crate::rank::{episode_covers_any, rank_for_episodes};
+use crate::rank::{rank_for_episodes, release_covers_any};
 use crate::rss::Release;
 use crate::title;
 use crate::{Provider, SearchOutcome, SourceError, SourceQuery};
@@ -184,8 +184,7 @@ impl RssSite {
         let mut season_filtered = false;
         let mut timed_out = false;
         let mut releases = Vec::new();
-        let mut exact = Vec::new();
-        let mut covering = Vec::new();
+        let mut matching = Vec::new();
         for title in ordered_titles(self.site, &titles) {
             if deadline.saturating_duration_since(Instant::now()).is_zero() {
                 timed_out = true;
@@ -230,41 +229,31 @@ impl RssSite {
                 continue;
             }
 
-            exact.extend(
+            matching.extend(
                 found
                     .iter()
-                    .filter(|release| episodes.iter().any(|episode| is_exact(release, *episode)))
-                    .cloned(),
-            );
-            covering.extend(
-                found
-                    .iter()
-                    .filter(|release| episode_covers_any(&release.episode_key, &episodes))
+                    .filter(|release| release_covers_any(release, &episodes))
                     .cloned(),
             );
         }
 
         dedupe_releases(&mut releases);
-        dedupe_releases(&mut exact);
-        dedupe_releases(&mut covering);
+        dedupe_releases(&mut matching);
 
         if episodes.is_empty() {
             if !releases.is_empty() {
                 return Ok(finish(releases, &[], query, timeout_note(None, timed_out)));
             }
-        } else if !exact.is_empty() {
+        } else if !matching.is_empty() {
+            let has_exact = matching
+                .iter()
+                .any(|release| episodes.iter().any(|episode| is_exact(release, *episode)));
+            let fallback = (!has_exact).then_some("没有单集发布，显示包含本集的合集");
             return Ok(finish(
-                exact,
+                matching,
                 &episodes,
                 query,
-                timeout_note(None, timed_out),
-            ));
-        } else if !covering.is_empty() {
-            return Ok(finish(
-                covering,
-                &episodes,
-                query,
-                timeout_note(Some("没有单集发布，显示包含本集的合集"), timed_out),
+                timeout_note(fallback, timed_out),
             ));
         }
 
@@ -318,7 +307,7 @@ fn filter_season(releases: Vec<Release>, season: u32, episodes: &[u32]) -> (Vec<
             // 只有本来可能被选中的候选才值得提示，避免把无关集数也算进来。
             if episodes.is_empty()
                 || episodes.iter().any(|episode| is_exact(release, *episode))
-                || episode_covers_any(&release.episode_key, episodes)
+                || release_covers_any(release, episodes)
             {
                 skipped = true;
             }
@@ -388,6 +377,7 @@ pub(crate) fn release_from_item(site: Site, item: RawItem) -> Option<Release> {
     }
 
     let (episode, episode_key) = title::parse_episode(&item.title);
+    let full_collection = episode_key.is_empty() && title::is_full_collection(&item.title);
     let mut file_size = item.enclosure_length;
     if file_size < 1024 * 1024 {
         file_size = item.content_length;
@@ -420,6 +410,7 @@ pub(crate) fn release_from_item(site: Site, item: RawItem) -> Option<Release> {
         anime_title: String::new(),
         episode,
         episode_key,
+        full_collection,
         source_episode: None,
         group: title::group(&item.title),
         group_slug: String::new(),

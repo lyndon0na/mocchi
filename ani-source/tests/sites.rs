@@ -440,7 +440,7 @@ fn accepts_both_continuous_and_local_episode_numbers() {
         ))
         .expect("搜索应成功");
 
-    assert_eq!(outcome.releases.len(), 2);
+    assert_eq!(outcome.releases.len(), 4);
     let local = outcome
         .releases
         .iter()
@@ -453,6 +453,14 @@ fn accepts_both_continuous_and_local_episode_numbers() {
         .find(|release| release.episode == Some(55))
         .expect("连续集号");
     assert_eq!(continuous.source_episode, Some(55));
+    assert!(outcome
+        .releases
+        .iter()
+        .any(|release| release.episode_key == "1-12"));
+    assert!(outcome
+        .releases
+        .iter()
+        .any(|release| release.episode_key == "49-60"));
 }
 
 #[test]
@@ -559,6 +567,28 @@ fn searches_every_title_alias_and_merges_the_results() {
         .releases
         .iter()
         .any(|release| release.infohash == "2222222222222222222222222222222222222222"));
+}
+
+#[test]
+fn keeps_full_collection_without_an_episode_range() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(GET)
+            .path("/RSS/Search")
+            .query_param("searchstr", "日常");
+        then.status(200).body(feed_with_items(&[(
+            "1111111111111111111111111111111111111111",
+            "[Group] 日常 [全集][1080p]",
+        )]));
+    });
+
+    let outcome = site(&server, Site::Mikan)
+        .search(&query("日常", 3))
+        .expect("搜索应成功");
+
+    assert_eq!(outcome.releases.len(), 1);
+    assert!(outcome.releases[0].full_collection);
+    assert_eq!(outcome.releases[0].source_episode, Some(3));
 }
 
 #[test]

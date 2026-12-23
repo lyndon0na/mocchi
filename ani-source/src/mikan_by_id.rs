@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use crate::bangumi_data;
 use crate::http;
-use crate::rank::{episode_covers_any, rank_for_episodes};
+use crate::rank::{rank_for_episodes, release_covers_any};
 use crate::rss::Release;
 use crate::site::{self, Site, SiteConfig};
 use crate::title;
@@ -81,34 +81,21 @@ impl MikanById {
             return Ok(finish(releases, &[], query, None));
         }
 
-        let exact: Vec<Release> = releases
-            .iter()
-            .filter(|release| {
-                !release.is_batch()
-                    && release
-                        .episode
-                        .is_some_and(|episode| episodes.contains(&episode))
-            })
-            .cloned()
-            .collect();
-        if !exact.is_empty() {
-            return Ok(finish(exact, &episodes, query, None));
-        }
-
-        let covering: Vec<Release> = releases
+        let matches: Vec<Release> = releases
             .into_iter()
-            .filter(|release| episode_covers_any(&release.episode_key, &episodes))
+            .filter(|release| release_covers_any(release, &episodes))
             .collect();
-        if !covering.is_empty() {
-            return Ok(finish(
-                covering,
-                &episodes,
-                query,
-                Some("没有单集发布，显示包含本集的合集".to_owned()),
-            ));
+        if matches.is_empty() {
+            return Ok(empty());
         }
-
-        Ok(empty())
+        let has_exact = matches.iter().any(|release| {
+            !release.is_batch()
+                && release
+                    .episode
+                    .is_some_and(|episode| episodes.contains(&episode))
+        });
+        let note = (!has_exact).then(|| "没有单集发布，显示包含本集的合集".to_owned());
+        Ok(finish(matches, &episodes, query, note))
     }
 }
 

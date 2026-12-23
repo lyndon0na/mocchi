@@ -71,6 +71,9 @@ impl SourceQuery {
                 return Some(alternate);
             }
         }
+        if release.full_collection && release.episode_range().is_none() {
+            return self.alternate_episode.or(Some(episode));
+        }
 
         let (start, end) = release.episode_range()?;
         if start <= episode && episode <= end {

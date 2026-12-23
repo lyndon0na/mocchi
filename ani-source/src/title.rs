@@ -376,6 +376,19 @@ pub(crate) fn parse_episode(title: &str) -> (Option<u32>, String) {
     (None, String::new())
 }
 
+pub(crate) fn is_full_collection(title: &str) -> bool {
+    if title.contains("全集") || title.contains("合集") {
+        return true;
+    }
+    if title_tokens(title)
+        .iter()
+        .any(|token| token == "complete" || token == "batch")
+    {
+        return true;
+    }
+    regex_full_episode().is_match(title)
+}
+
 fn parse_bracket_episode(content: &str) -> Option<(u32, String)> {
     let content = content.trim();
     if content.is_empty() {
@@ -722,6 +735,13 @@ fn regex_chinese_range() -> &'static Regex {
     })
 }
 
+fn regex_full_episode() -> &'static Regex {
+    static VALUE: OnceLock<Regex> = OnceLock::new();
+    VALUE.get_or_init(|| {
+        Regex::new(r"全\s*(?:[0-9]+|[一二三四五六七八九十百零〇两]+)\s*[话話集]").expect("全N话")
+    })
+}
+
 fn regex_brackets() -> &'static Regex {
     static VALUE: OnceLock<Regex> = OnceLock::new();
     VALUE.get_or_init(|| Regex::new(r"\[([^\]]{1,60})\]").expect("brackets"))
@@ -783,6 +803,25 @@ mod tests {
             let (found_episode, found_key) = parse_episode(title);
             assert_eq!(found_episode, Some(episode), "{title}");
             assert_eq!(found_key, key, "{title}");
+        }
+    }
+
+    #[test]
+    fn recognizes_explicit_full_collection_markers() {
+        for title in [
+            "[Group] Anime [全集][1080p]",
+            "[Group] Anime [合集][BDRip]",
+            "[Group] Anime 全12话",
+            "[Group] Anime Complete Batch [1080p]",
+        ] {
+            assert!(is_full_collection(title), "{title}");
+        }
+        for title in [
+            "[Group] Anime - 03 [1080p]",
+            "[Group] Anime [01-12][1080p]",
+            "[Group] Incomplete Collection - 03 [1080p]",
+        ] {
+            assert!(!is_full_collection(title), "{title}");
         }
     }
 
