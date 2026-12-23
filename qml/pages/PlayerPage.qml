@@ -126,7 +126,6 @@ Item {
     property real hoverSeekTime: 0
     property real hoverSeekFraction: 0
     property real seekTipY: 0
-    property string qualityLabel: "画质"
 
     readonly property bool menuOpen: trackMenu.opened
     readonly property bool overlayOpen: volumeOpen || speedOpen || subStyleOpen
@@ -543,28 +542,7 @@ Item {
             page.speedPercent = Math.round(backend.speed * 100)
         if (page.active) {
             refreshChapters()
-            refreshQualityLabel()
         }
-    }
-
-    function refreshQualityLabel() {
-        if (backend === null || !backend.hasVideo) {
-            qualityLabel = "画质"
-            return
-        }
-        var label = ""
-        try {
-            var tracks = JSON.parse(backend.tracksJson() || "[]")
-            for (var i = 0; i < tracks.length; ++i) {
-                if (tracks[i].kind === "video" && tracks[i].selected === true) {
-                    label = tracks[i].resolution || tracks[i].label || ""
-                    break
-                }
-            }
-        } catch (error) {
-            label = ""
-        }
-        qualityLabel = label.length > 0 ? label : "画质"
     }
 
     // 从“继续观看”进入播放器时，详情页可能还停在上一条目；
@@ -850,7 +828,6 @@ Item {
             return speedOpen
         case "audio":
         case "sub":
-        case "video":
             return trackMenu.opened && trackMenu.kind === id
         case "source":
             return sourceMenu.opened
@@ -934,8 +911,6 @@ Item {
             page.showTrackMenu("audio", audioButton)
         else if (id === "sub")
             page.showTrackMenu("sub", subtitleButton)
-        else if (id === "video")
-            page.showTrackMenu("video", qualityButton)
         else if (id === "source")
             page.showSourceMenu()
         else if (id === "more")
@@ -960,7 +935,7 @@ Item {
             volumeOpen = false
         else if (id === "speed" && speedOpen)
             speedOpen = false
-        else if ((id === "audio" || id === "sub" || id === "video") && trackMenu.opened)
+        else if ((id === "audio" || id === "sub") && trackMenu.opened)
             trackMenu.close()
         else if (id === "source" && sourceMenu.opened)
             sourceMenu.close()
@@ -977,7 +952,6 @@ Item {
 
     function closeHoverMenuOnMainEnter() {
         if (hoverMenuOpened === "audio" || hoverMenuOpened === "sub"
-                || hoverMenuOpened === "video"
                 || hoverMenuOpened === "source" || hoverMenuOpened === "more")
             page.closeHoverOpenedMenu()
     }
@@ -2030,12 +2004,6 @@ Item {
     }
 
     Timer {
-        id: trackRefreshTimer
-        interval: 180
-        onTriggered: page.refreshQualityLabel()
-    }
-
-    Timer {
         id: nextTimer
         interval: 1000
         repeat: true
@@ -2065,7 +2033,6 @@ Item {
         refreshCacheRanges()
         speedPercent = Math.round(backend.speed * 100)
         syncEpisodeContext()
-        refreshQualityLabel()
         syncLoadingCandidates()
     }
 
@@ -2073,7 +2040,6 @@ Item {
         if (active) {
             page.showChrome()
             page.refreshChapters()
-            page.refreshQualityLabel()
             page.speedPercent = Math.round(page.backend.speed * 100)
             page.syncEpisodeContext()
         } else {
@@ -2498,61 +2464,6 @@ Item {
                 font.features: ({ "tnum": 1 })
             }
 
-            Rectangle {
-                id: qualityButton
-                Layout.alignment: Qt.AlignVCenter
-                implicitWidth: qualityContent.implicitWidth + 18
-                implicitHeight: 30
-                radius: page.theme.radiusSmall
-                color: qualityHover.containsMouse
-                    ? page.theme.mediaHover : "transparent"
-                opacity: page.backend.hasVideo ? 1 : 0.45
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("画质 %1").arg(page.qualityLabel)
-
-                MouseArea {
-                    id: qualityHover
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    acceptedButtons: Qt.LeftButton
-                    enabled: page.backend.hasVideo
-                    cursorShape: Qt.PointingHandCursor
-                    onContainsMouseChanged:
-                        page.updateMenuHover("video", containsMouse)
-                    onClicked: page.openTrackMenu("video", qualityButton)
-                }
-
-                RowLayout {
-                    id: qualityContent
-                    anchors.centerIn: parent
-                    width: implicitWidth
-                    height: implicitHeight
-                    spacing: 4
-
-                    NavIcon {
-                        Layout.alignment: Qt.AlignVCenter
-                        implicitWidth: 15
-                        implicitHeight: 15
-                        width: 15
-                        height: 15
-                        name: "device-tv"
-                        color: page.theme.mediaText
-                        opacity: page.backend.hasVideo ? 0.85 : 0.45
-                    }
-
-                    Label {
-                        Layout.alignment: Qt.AlignVCenter
-                        Layout.maximumWidth: 50
-                        text: page.qualityLabel
-                        color: page.theme.mediaText
-                        font.pixelSize: page.theme.fontMeta
-                        font.weight: page.qualityLabel === "画质"
-                            ? Font.Normal : Font.Medium
-                        elide: Text.ElideRight
-                    }
-                }
-            }
-
             PlayerIconButton {
                 id: audioButton
                 Layout.alignment: Qt.AlignVCenter
@@ -2582,7 +2493,7 @@ Item {
                 Layout.alignment: Qt.AlignVCenter
                 implicitWidth: 48
                 implicitHeight: 30
-                radius: height / 2
+                radius: page.theme.radiusSmall
                 color: page.speedPercent !== 100
                     ? page.theme.mediaSelected
                     : (speedHover.containsMouse
@@ -2771,13 +2682,10 @@ Item {
                 page.backend.selectTrack(kind, id)
             if (kind === "audio")
                 page.flashOsd(qsTr("音轨：%1").arg(label))
-            else if (kind === "video")
-                page.flashOsd(qsTr("画质：%1").arg(label))
             else if (id < 0)
                 page.flashOsd(qsTr("字幕已关闭"))
             else
                 page.flashOsd(qsTr("字幕：%1").arg(label))
-            trackRefreshTimer.restart()
             page.showChrome()
         }
 

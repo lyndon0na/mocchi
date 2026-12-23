@@ -64,10 +64,7 @@ PlaybackPopover {
         if (list.length === 0) {
             list.push({
                 "id": -2,
-                "label": menu.isSub
-                    ? qsTr("此视频没有字幕轨道")
-                    : (menu.kind === "video"
-                        ? qsTr("此视频没有可切换画质") : qsTr("此视频没有音轨")),
+                "label": menu.isSub ? qsTr("此视频没有字幕轨道") : qsTr("此视频没有音轨"),
                 "selected": false,
                 "empty": true
             })
