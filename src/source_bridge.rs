@@ -7,17 +7,19 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ani_source::{Provider, Release, SourceProviders, SourceQuery, Sources};
+use ani_source::{Release, SourceProviders, SourceQuery, Sources};
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::QString;
 use serde::Serialize;
 
 use crate::bangumi::airtime;
+use crate::source_plan;
 
 const CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 const CACHE_LIMIT: usize = 64;
 const RESULT_LIMIT: usize = 60;
 const TITLE_LIMIT: usize = 6;
+const CANDIDATE_PREVIEW_LIMIT: usize = 6;
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -30,6 +32,7 @@ pub mod qobject {
         #[qobject]
         #[qml_element]
         #[qproperty(QString, releases_json, cxx_name = "releasesJson", READ, NOTIFY = changed)]
+        #[qproperty(QString, candidates_json, cxx_name = "candidatesJson", READ, NOTIFY = changed)]
         #[qproperty(QString, error, READ, NOTIFY = changed)]
         #[qproperty(QString, note, READ, NOTIFY = changed)]
         #[qproperty(QString, status, READ, NOTIFY = changed)]
@@ -94,6 +97,7 @@ pub mod qobject {
 
 pub struct SourceRust {
     releases_json: QString,
+    candidates_json: QString,
     error: QString,
     note: QString,
     status: QString,
@@ -133,6 +137,12 @@ enum Event {
         note: Option<String>,
         error: Option<String>,
     },
+    Partial {
+        generation: u64,
+        releases: Vec<Release>,
+        completed: usize,
+        total: usize,
+    },
 }
 
 enum SourceSwitch {
@@ -152,6 +162,7 @@ impl Default for SourceRust {
         let enabled = prefs.prefs().providers();
         Self {
             releases_json: QString::from("[]"),
+            candidates_json: QString::from("[]"),
             error: QString::default(),
             note: QString::default(),
             status: QString::from("选择集数后搜索资源"),
@@ -203,6 +214,7 @@ impl qobject::Source {
             rust.error = QString::default();
             rust.note = QString::default();
             rust.releases_json = QString::from("[]");
+            rust.candidates_json = QString::from("[]");
             rust.status = QString::from("正在搜索资源…");
             let command = Command::Search {
                 subject_id,
@@ -227,6 +239,7 @@ impl qobject::Source {
             rust.generation = rust.generation.wrapping_add(1);
             rust.busy = false;
             rust.releases_json = QString::from("[]");
+            rust.candidates_json = QString::from("[]");
             rust.error = QString::default();
             rust.note = QString::default();
             rust.status = QString::from("选择集数后搜索资源");
@@ -334,13 +347,34 @@ impl qobject::Source {
                             Some(releases) => {
                                 rust.status =
                                     QString::from(format!("{} 个候选", releases.len()).as_str());
+                                rust.candidates_json = candidate_preview_json(&releases);
                                 rust.releases_json = json_qstring(&releases);
                             }
                             None => {
                                 rust.status = QString::from("资源搜索失败");
                                 rust.releases_json = QString::from("[]");
+                                rust.candidates_json = QString::from("[]");
                             }
                         }
+                    }
+                    Event::Partial {
+                        generation,
+                        releases,
+                        completed,
+                        total,
+                    } => {
+                        if generation != rust.generation {
+                            continue;
+                        }
+                        rust.status = QString::from(
+                            format!(
+                                "已找到 {} 个候选 · 已查询 {completed}/{total} 个资源站",
+                                releases.len()
+                            )
+                            .as_str(),
+                        );
+                        rust.candidates_json = candidate_preview_json(&releases);
+                        rust.releases_json = json_qstring(&releases);
                     }
                 }
             }
@@ -356,6 +390,28 @@ impl qobject::Source {
 fn json_qstring<T: Serialize>(value: &T) -> QString {
     let text = serde_json::to_string(value).unwrap_or_else(|_| "[]".to_owned());
     QString::from(text.as_str())
+}
+
+fn candidate_preview_json(releases: &[Release]) -> QString {
+    let candidates = source_plan::from_releases(releases, CANDIDATE_PREVIEW_LIMIT);
+    let items = candidates
+        .iter()
+        .enumerate()
+        .map(|(index, candidate)| {
+            serde_json::json!({
+                "index": index,
+                "key": candidate.key,
+                "label": candidate.label,
+                "title": candidate.title,
+                "active": false,
+            })
+        })
+        .collect::<Vec<_>>();
+    QString::from(
+        serde_json::to_string(&items)
+            .unwrap_or_else(|_| "[]".to_owned())
+            .as_str(),
+    )
 }
 
 fn spawn(events: Arc<Mutex<Vec<Event>>>) -> Sender<Command> {
@@ -396,11 +452,25 @@ fn spawn(events: Arc<Mutex<Vec<Event>>>) -> Sender<Command> {
                                     titles: normalize_titles(titles),
                                 };
                                 let selected = Sources::with_providers(enabled);
-                                let outcome = selected.search(&query).map(|outcome| {
-                                    let mut releases = outcome.releases;
-                                    releases.truncate(RESULT_LIMIT);
-                                    (releases, outcome.note)
-                                });
+                                let outcome = selected
+                                    .search_with_progress(&query, &|releases, completed, total| {
+                                        let mut releases = releases;
+                                        releases.truncate(RESULT_LIMIT);
+                                        push(
+                                            &events,
+                                            Event::Partial {
+                                                generation,
+                                                releases,
+                                                completed,
+                                                total,
+                                            },
+                                        );
+                                    })
+                                    .map(|outcome| {
+                                        let mut releases = outcome.releases;
+                                        releases.truncate(RESULT_LIMIT);
+                                        (releases, outcome.note)
+                                    });
                                 if let Ok(value) = &outcome {
                                     if cache.len() >= CACHE_LIMIT {
                                         if let Some(oldest) = cache

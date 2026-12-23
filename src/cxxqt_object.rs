@@ -15,8 +15,8 @@ use crate::cache_scan::{CacheRangeScanner, CacheScanJob};
 use crate::downloads::{self, BandwidthShares, DownloadDraft, ForegroundTransfers};
 use crate::history::{is_finished, HistoryItem, HistoryStore};
 use crate::media::{
-    episode_key, episode_number, is_magnet, playback_episode, source_episode_hint, PlaybackMeta,
-    PlaybackRoute, SourceKind,
+    episode_key, episode_number, is_magnet, playback_episode, resource_display_name,
+    source_episode_hint, PlaybackMeta, PlaybackRoute, SourceKind,
 };
 use crate::pikpak::stream::RangeProxy;
 use crate::pikpak::worker::{self, Command as PikPakCommand, PlaybackEvent};
@@ -103,6 +103,7 @@ pub mod qobject {
         #[qproperty(QString, home_hidden_json, cxx_name = "homeHiddenJson", READ, NOTIFY = changed)]
         #[qproperty(bool, can_try_next_source, cxx_name = "canTryNextSource", READ, NOTIFY = changed)]
         #[qproperty(QString, sources_json, cxx_name = "sourcesJson", READ, NOTIFY = changed)]
+        #[qproperty(QString, resource_name, cxx_name = "resourceName", READ, NOTIFY = changed)]
         type Player = super::PlayerRust;
 
         #[qsignal]
@@ -204,6 +205,7 @@ pub mod qobject {
             episode_label: QString,
             cover: QString,
             episode_id: i32,
+            resource_title: QString,
         );
 
         #[qinvokable]
@@ -498,6 +500,7 @@ pub struct PlayerRust {
     context_episode_type: i32,
     context_episode_id: i32,
     context_episode_label: QString,
+    resource_name: QString,
     continue_json: QString,
     home_hidden_json: QString,
     home_hidden: crate::home_hidden::HomeHiddenStore,
@@ -595,6 +598,7 @@ impl Default for PlayerRust {
             context_episode_type: 0,
             context_episode_id: 0,
             context_episode_label: QString::default(),
+            resource_name: QString::default(),
             continue_json,
             home_hidden_json: QString::from(home_hidden.json().as_str()),
             home_hidden,
@@ -659,6 +663,7 @@ impl PlaybackContext {
             episode_label,
             cover,
             source,
+            resource_title: String::new(),
             source_kind: None,
             subtitle,
         };
@@ -720,6 +725,15 @@ fn normal_title(title: QString) -> String {
         "磁力播放".to_owned()
     } else {
         title
+    }
+}
+
+fn planned_source_title(candidate: &PlannedSource) -> String {
+    let title = candidate.title.trim();
+    if title.is_empty() {
+        candidate.label.clone()
+    } else {
+        title.to_owned()
     }
 }
 
@@ -831,7 +845,11 @@ fn subtitle_style(rust: &PlayerRust) -> embed::SubtitleStyle {
 
 impl PlayerRust {
     /// 初始化一次新会话的可见状态，并推进 mpv 事件代次。
-    fn begin_session(&mut self, context: PlaybackContext, start: SessionStart) -> u64 {
+    fn begin_session(&mut self, mut context: PlaybackContext, start: SessionStart) -> u64 {
+        if context.meta.resource_title.trim().is_empty() {
+            context.meta.resource_title = resource_display_name(&context.meta.source);
+        }
+        let resource_name = context.meta.resource_title.trim().to_owned();
         let meta = context.meta.clone();
         self.cache_scan.reset(Instant::now());
         self.local_cache_ranges_json = QString::from("[]");
@@ -845,6 +863,7 @@ impl PlayerRust {
         self.context_episode_type = meta.episode_type;
         self.context_episode_id = meta.episode_id;
         self.context_episode_label = QString::from(meta.episode_label.as_str());
+        self.resource_name = QString::from(resource_name.as_str());
         self.playback_source = start.playback_source.to_owned();
         self.local_cache_complete = start.local_cache_complete;
         self.playing = false;
@@ -989,7 +1008,9 @@ impl PlayerRust {
             .map(|(index, candidate)| {
                 serde_json::json!({
                     "index": index,
+                    "key": candidate.key,
                     "label": candidate.label,
+                    "title": candidate.title,
                     "active": if plan.preview {
                         playing_source.as_deref() == Some(candidate.source.as_str())
                     } else {
@@ -1334,12 +1355,25 @@ impl PlayerRust {
                 PlaybackEvent::Stage { generation, text }
                     if generation == self.pikpak_generation =>
                 {
-                    let text = self
+                    let text = match self
                         .auto_plan
                         .as_ref()
                         .and_then(|plan| plan.candidates.get(plan.index))
-                        .map(|candidate| format!("{} · {text}", candidate.label))
-                        .unwrap_or(text);
+                    {
+                        Some(candidate) => format!("{} · {text}", candidate.label),
+                        None => {
+                            let name = self
+                                .current
+                                .as_ref()
+                                .map(|context| context.meta.resource_display_name())
+                                .unwrap_or_default();
+                            if name.is_empty() {
+                                text
+                            } else {
+                                format!("{name} · {text}")
+                            }
+                        }
+                    };
                     self.resolving = true;
                     self.resolve_status = QString::from(text.as_str());
                     let auto = self.auto_plan.is_some();
@@ -2220,6 +2254,7 @@ impl qobject::Player {
         episode_label: QString,
         cover: QString,
         episode_id: i32,
+        resource_title: QString,
     ) {
         self.as_mut().rust_mut().clear_auto();
         let torrent = torrent_url.to_string();
@@ -2240,6 +2275,7 @@ impl qobject::Player {
             String::new(),
         );
         context.meta.source_episode = source_episode_hint(source_episode);
+        context.meta.resource_title = resource_title.to_string().trim().to_owned();
         if route == PlaybackRoute::PikPak
             && has_complete_cache(&source, playback_episode(&context.meta))
         {
@@ -2292,6 +2328,7 @@ impl qobject::Player {
             cover.to_string(),
             String::new(),
         );
+        base.meta.resource_title = planned_source_title(&candidates[0]);
         base.meta.source_episode = candidates[0]
             .episode
             .or_else(|| source_episode_hint(source_episode));
@@ -2413,7 +2450,7 @@ impl qobject::Player {
             self.as_mut().notify();
             return;
         }
-        let base = PlaybackContext::new(
+        let mut base = PlaybackContext::new(
             candidates[0].source.clone(),
             normal_title(title),
             subject_id,
@@ -2425,6 +2462,7 @@ impl qobject::Player {
             cover.to_string(),
             String::new(),
         );
+        base.meta.resource_title = planned_source_title(&candidates[0]);
         {
             let mut rust = self.as_mut().rust_mut();
             rust.auto_plan = Some(AutoPlan {
@@ -2461,6 +2499,7 @@ impl qobject::Player {
                 plan.stage_deadline = Some(Instant::now() + AUTO_PIKPAK_TIMEOUT);
                 let mut context = plan.base.clone();
                 context.meta.source = candidate.source.clone();
+                context.meta.resource_title = planned_source_title(&candidate);
                 context.meta.source_episode = candidate
                     .episode
                     .or_else(|| episode_number(context.meta.episode));
@@ -2675,6 +2714,12 @@ impl qobject::Player {
         self.as_mut().reset_session();
 
         let source_episode = playback_episode(&context.meta);
+        let resource_name = context.meta.resource_display_name();
+        let resolve_text = if resource_name.is_empty() {
+            "正在通过 PikPak 秒传取链…".to_owned()
+        } else {
+            format!("{resource_name} · 正在通过 PikPak 秒传取链…")
+        };
         let generation = worker::service().begin_playback();
         {
             let mut rust = self.as_mut().rust_mut();
@@ -2690,7 +2735,8 @@ impl qobject::Player {
             );
             rust.pikpak_generation = generation;
             rust.resolving = true;
-            rust.resolve_status = QString::from("正在通过 PikPak 秒传取链…");
+            rust.resolve_status = QString::from(resolve_text.as_str());
+            rust.status = rust.resolve_status.clone();
             let auto = rust.auto_plan.is_some();
             rust.resolve_deadline = Some(
                 Instant::now()
@@ -2782,6 +2828,7 @@ impl qobject::Player {
         let session = BtSession::start(&source, config, episode_hint, move |event| {
             push_bt_event(&events, event);
         });
+        let resource_name = context.meta.resource_display_name();
 
         let mut auto_advance = None;
         {
@@ -2796,7 +2843,12 @@ impl qobject::Player {
                     file_name: String::new(),
                 },
             );
-            rust.bt_note = note.unwrap_or_default();
+            let note = note.unwrap_or_default();
+            rust.bt_note = match (resource_name.is_empty(), note.is_empty()) {
+                (false, false) => format!("{resource_name} · {note}"),
+                (false, true) => resource_name,
+                (true, _) => note,
+            };
             rust.bt_status = QString::from(
                 if rust.bt_note.is_empty() {
                     "正在准备 BT…".to_owned()

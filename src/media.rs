@@ -141,6 +141,9 @@ pub struct MediaRef {
     pub episode_label: String,
     pub cover: String,
     pub source: String,
+    /// 资源候选的种子 / 发布标题，用于加载与历史续播时展示当前资源。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub resource_title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_kind: Option<SourceKind>,
     pub subtitle: String,
@@ -173,11 +176,100 @@ impl MediaRef {
     pub fn source_number(&self) -> Option<u32> {
         self.episode_ref().source_number()
     }
+
+    pub fn resource_display_name(&self) -> String {
+        let title = self.resource_title.trim();
+        if title.is_empty() {
+            resource_display_name(&self.source)
+        } else {
+            title.to_owned()
+        }
+    }
 }
 
 /// 播放时用来在种子 / 磁力里选文件的集号。
 pub fn playback_episode(meta: &PlaybackMeta) -> Option<u32> {
     meta.source_number()
+}
+
+/// 从资源地址提取可展示的名称：磁力优先取 `dn`，否则显示信息哈希或 URL 文件名。
+pub fn resource_display_name(source: &str) -> String {
+    let source = source.trim();
+    if source.is_empty() {
+        return String::new();
+    }
+    let lower = source.to_ascii_lowercase();
+    if lower.starts_with("magnet:") {
+        if let Some((_, query)) = source.split_once('?') {
+            let mut infohash = None;
+            for pair in query.split('&') {
+                let Some((key, value)) = pair.split_once('=') else {
+                    continue;
+                };
+                if key.eq_ignore_ascii_case("dn") {
+                    let name = percent_decode(value);
+                    let name = name.trim();
+                    if !name.is_empty() {
+                        return name.to_owned();
+                    }
+                } else if infohash.is_none() && key.eq_ignore_ascii_case("xt") {
+                    if let Some(hash) = value.to_ascii_lowercase().strip_prefix("urn:btih:") {
+                        infohash = Some(hash.to_owned());
+                    }
+                }
+            }
+            if let Some(hash) = infohash {
+                return format!("磁力 {hash}");
+            }
+        }
+        return source.to_owned();
+    }
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        let path = source
+            .split(|ch| ch == '?' || ch == '#')
+            .next()
+            .unwrap_or(source);
+        if let Some(name) = path.rsplit('/').find(|segment| !segment.is_empty()) {
+            return percent_decode(name);
+        }
+        return source.to_owned();
+    }
+    std::path::Path::new(source)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| source.to_owned())
+}
+
+fn percent_decode(value: &str) -> String {
+    fn hex(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    }
+
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let (Some(high), Some(low)) = (hex(bytes[index + 1]), hex(bytes[index + 2])) {
+                decoded.push(high * 16 + low);
+                index += 3;
+                continue;
+            }
+        }
+        if bytes[index] == b'+' {
+            decoded.push(b' ');
+        } else {
+            decoded.push(bytes[index]);
+        }
+        index += 1;
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
 }
 
 pub fn episode_key(subject_id: i32, episode_type: i32, episode: f64) -> String {
@@ -222,6 +314,19 @@ fn normalize_episode(episode: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resource_display_name_reads_magnet_name_or_infohash() {
+        assert_eq!(
+            resource_display_name("magnet:?xt=urn:btih:abc&dn=%5BANi%5D+Show+-+02+%5B1080P%5D"),
+            "[ANi] Show - 02 [1080P]"
+        );
+        assert_eq!(resource_display_name("magnet:?xt=urn:btih:abc"), "磁力 abc");
+        assert_eq!(
+            resource_display_name("https://example.com/files/show.torrent?token=1"),
+            "show.torrent"
+        );
+    }
 
     #[test]
     fn source_episode_wins_over_continuous_numbering() {

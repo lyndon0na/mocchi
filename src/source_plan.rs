@@ -12,7 +12,10 @@ use crate::media::EpisodeRef;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedSource {
     pub source: String,
+    /// 稳定标识：优先 infohash，其次规范化标题，用于界面增量更新去重。
+    pub key: String,
     pub label: String,
+    pub title: String,
     pub prefer_pikpak: bool,
     /// 这条候选在种子 / 磁力里对应的集号。
     pub episode: Option<u32>,
@@ -24,7 +27,8 @@ pub fn plan(releases_json: &str, limit: usize) -> Vec<PlannedSource> {
 }
 
 pub fn from_releases(releases: &[Release], limit: usize) -> Vec<PlannedSource> {
-    let mut seen = HashSet::new();
+    let mut seen_sources = HashSet::new();
+    let mut seen_keys = HashSet::new();
     releases
         .iter()
         .filter_map(|release| {
@@ -37,14 +41,17 @@ pub fn from_releases(releases: &[Release], limit: usize) -> Vec<PlannedSource> {
                     (!url.is_empty()).then(|| url.to_owned())
                 })
             }?;
-            if !seen.insert(source.clone()) {
+            let key = candidate_key(release, &source);
+            if !seen_sources.insert(source.clone()) || !seen_keys.insert(key.clone()) {
                 return None;
             }
             let external = release.subtitle.eq_ignore_ascii_case("EXTERNAL");
             Some(PlannedSource {
                 prefer_pikpak: source.starts_with("magnet:") && !external,
                 source,
+                key,
                 label: label(release),
+                title: release.title.trim().to_owned(),
                 episode: EpisodeRef::from_optional(release.episode, release.source_episode)
                     .source_number(),
             })
@@ -82,6 +89,22 @@ fn label(release: &Release) -> String {
         parts.push(format!("合集 {}", release.episode_key.trim()));
     }
     parts.join(" · ")
+}
+
+fn candidate_key(release: &Release, source: &str) -> String {
+    let hash = release.infohash.trim();
+    if hash.len() == 40 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return format!("hash:{}", hash.to_ascii_lowercase());
+    }
+    let title: String = release
+        .title
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect();
+    if !title.is_empty() {
+        return format!("title:{}", title.to_lowercase());
+    }
+    format!("source:{source}")
 }
 
 fn subtitle_label(kind: &str) -> Option<&'static str> {
@@ -124,6 +147,7 @@ mod tests {
         assert!(sources[0].prefer_pikpak);
         assert!(!sources[1].prefer_pikpak);
         assert_eq!(sources[0].label, "Group · 1080p · 内封");
+        assert_eq!(sources[0].title, "Show");
     }
 
     #[test]
@@ -177,6 +201,19 @@ mod tests {
             10,
         );
         assert_eq!(sources.len(), 1);
+    }
+
+    #[test]
+    fn same_title_without_a_hash_is_only_listed_once() {
+        let mut first = release("", "INTERNAL", "https://example.com/a.torrent");
+        first.title = "Show".to_owned();
+        let mut second = release("", "INTERNAL", "https://example.com/b.torrent");
+        second.title = " Show ".to_owned();
+
+        let sources = from_releases(&[first, second], 10);
+
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].key, "title:show");
     }
 
     #[test]

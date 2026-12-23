@@ -110,8 +110,21 @@ impl SourceProviders {
     }
 }
 
-impl Provider for Sources {
-    fn search(&self, query: &SourceQuery) -> Result<SearchOutcome, SourceError> {
+impl Sources {
+    /// 与 `search` 相同，但每完成一个资源站就回调一次已合并排序的候选快照。
+    pub fn search_with_progress(
+        &self,
+        query: &SourceQuery,
+        progress: &(dyn Fn(Vec<Release>, usize, usize) + Sync),
+    ) -> Result<SearchOutcome, SourceError> {
+        self.search_inner(query, Some(progress))
+    }
+
+    fn search_inner(
+        &self,
+        query: &SourceQuery,
+        progress: Option<&(dyn Fn(Vec<Release>, usize, usize) + Sync)>,
+    ) -> Result<SearchOutcome, SourceError> {
         if self.providers.is_empty() {
             return Ok(SearchOutcome {
                 releases: Vec::new(),
@@ -119,18 +132,54 @@ impl Provider for Sources {
             });
         }
         let deadline = Instant::now() + self.budget;
+        let total = self.providers.len();
+        let episodes = query.episodes();
         let results = std::thread::scope(|scope| {
-            let mut handles = Vec::new();
-            for (name, provider) in &self.providers {
-                handles.push((
-                    *name,
-                    scope.spawn(move || provider.search_with_deadline(query, deadline)),
-                ));
+            let (sender, receiver) = std::sync::mpsc::channel();
+            for (index, (name, provider)) in self.providers.iter().enumerate() {
+                let sender = sender.clone();
+                let name = *name;
+                scope.spawn(move || {
+                    let joined = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        provider.search_with_deadline(query, deadline)
+                    }));
+                    let _ = sender.send((index, name, joined));
+                });
             }
-            handles
-                .into_iter()
-                .map(|(name, handle)| (name, handle.join()))
-                .collect::<Vec<_>>()
+            drop(sender);
+
+            let mut results: Vec<
+                Option<(
+                    &'static str,
+                    std::thread::Result<Result<SearchOutcome, SourceError>>,
+                )>,
+            > = (0..total).map(|_| None).collect();
+            let mut live = Vec::new();
+            let mut completed = 0;
+            while completed < total {
+                let Ok((index, name, joined)) = receiver.recv() else {
+                    break;
+                };
+                completed += 1;
+                if progress.is_some() {
+                    if let Ok(Ok(outcome)) = &joined {
+                        live.extend(outcome.releases.iter().cloned());
+                    }
+                    if completed < total {
+                        let mut snapshot = merge_releases(live.clone());
+                        for release in &mut snapshot {
+                            release.source_episode = query.source_episode(release);
+                        }
+                        rank_for_episodes(&mut snapshot, &episodes);
+                        snapshot.truncate(MERGED_LIMIT);
+                        if let Some(progress) = progress {
+                            progress(snapshot, completed, total);
+                        }
+                    }
+                }
+                results[index] = Some((name, joined));
+            }
+            results
         });
 
         let mut releases = Vec::new();
@@ -140,7 +189,7 @@ impl Provider for Sources {
         let mut first_error = None;
         let mut success_count = 0;
 
-        for (name, joined) in results {
+        for (name, joined) in results.into_iter().flatten() {
             match joined {
                 Ok(Ok(outcome)) => {
                     success_count += 1;
@@ -177,7 +226,6 @@ impl Provider for Sources {
                 .unwrap_or_else(|| SourceError::Network("所有资源站点都不可用".to_owned())));
         }
 
-        let episodes = query.episodes();
         let mut releases = merge_releases(releases);
         for release in &mut releases {
             release.source_episode = query.source_episode(release);
@@ -221,6 +269,12 @@ impl Provider for Sources {
             note: (!notes.is_empty()).then(|| notes.join("；")),
         })
     }
+}
+
+impl Provider for Sources {
+    fn search(&self, query: &SourceQuery) -> Result<SearchOutcome, SourceError> {
+        self.search_inner(query, None)
+    }
 
     fn magnet(&self, release: &Release) -> Result<String, SourceError> {
         crate::magnet::for_release(release)
@@ -229,53 +283,61 @@ impl Provider for Sources {
 
 fn merge_releases(releases: Vec<Release>) -> Vec<Release> {
     let mut merged: Vec<Release> = Vec::new();
-    let mut index: HashMap<String, usize> = HashMap::new();
+    let mut by_hash: HashMap<String, usize> = HashMap::new();
+    let mut by_title: HashMap<String, usize> = HashMap::new();
     for release in releases {
-        let key = dedupe_key(&release);
-        if key.is_empty() {
-            merged.push(release);
-            continue;
-        }
-        match index.get(&key).copied() {
-            Some(position) => merge_missing(&mut merged[position], release),
-            None => {
-                index.insert(key, merged.len());
-                merged.push(release);
+        let hash = normalized_hash(&release.infohash);
+        let title = normalized_title(&release.title);
+        if let Some(hash) = hash.as_deref() {
+            if let Some(&position) = by_hash.get(hash) {
+                merge_missing(&mut merged[position], release);
+                continue;
+            }
+            if let Some(title) = title.as_deref() {
+                if let Some(&position) = by_title.get(title) {
+                    if normalized_hash(&merged[position].infohash).is_none() {
+                        merge_missing(&mut merged[position], release);
+                        by_hash.insert(hash.to_owned(), position);
+                        continue;
+                    }
+                }
+            }
+        } else if let Some(title) = title.as_deref() {
+            if let Some(&position) = by_title.get(title) {
+                merge_missing(&mut merged[position], release);
+                continue;
             }
         }
+        let position = merged.len();
+        if let Some(hash) = hash {
+            by_hash.insert(hash, position);
+        }
+        if let Some(title) = title {
+            by_title.entry(title).or_insert(position);
+        }
+        merged.push(release);
     }
     merged
 }
 
-fn dedupe_key(release: &Release) -> String {
-    let hash = release.infohash.trim();
-    if hash.len() == 40 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return format!("hash:{}", hash.to_ascii_lowercase());
-    }
+fn normalized_hash(infohash: &str) -> Option<String> {
+    let hash = infohash.trim();
+    (hash.len() == 40 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| hash.to_ascii_lowercase())
+}
 
-    let title: String = release
-        .title
+fn normalized_title(title: &str) -> Option<String> {
+    let title: String = title
         .chars()
         .filter(|character| !character.is_whitespace())
         .collect();
-    if !title.is_empty() {
-        return format!("title:{}", title.to_lowercase());
-    }
-
-    for value in [
-        &release.release_id,
-        &release.page_url,
-        &release.torrent_url,
-        &release.magnet_url,
-    ] {
-        if !value.trim().is_empty() {
-            return format!("id:{}", value.trim());
-        }
-    }
-    String::new()
+    (!title.is_empty()).then(|| title.to_lowercase())
 }
 
 fn merge_missing(into: &mut Release, from: Release) {
+    if into.title.is_empty() {
+        into.title = from.title;
+    }
     if into.release_id.is_empty() {
         into.release_id = from.release_id;
     }
@@ -455,6 +517,22 @@ mod tests {
         assert_eq!(outcome.releases[0].source, "AniBT");
         assert_eq!(outcome.releases[0].file_size, 600 * 1024 * 1024);
         assert!(outcome.releases[0].magnet_url.contains("tracker"));
+    }
+
+    #[test]
+    fn merges_title_match_when_one_site_lacks_the_infohash() {
+        let mut without_hash = release("", "Show");
+        without_hash.source = "AniBT".to_owned();
+        let mut with_hash = release("0123456789abcdef0123456789abcdef01234567", " Show ");
+        with_hash.source = "Mikan".to_owned();
+
+        let merged = merge_releases(vec![without_hash, with_hash]);
+
+        assert_eq!(merged.len(), 1);
+        assert_eq!(
+            merged[0].infohash,
+            "0123456789abcdef0123456789abcdef01234567"
+        );
     }
 
     #[test]

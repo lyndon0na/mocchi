@@ -49,6 +49,7 @@ Item {
     property bool episodeSearchBusy: false
     property bool episodeSearchFailed: false
     property string episodeSearchMessage: ""
+    property bool manualSourceSelected: false
     property bool episodePanelOpen: true
     // 进入全屏前的展开状态，退出全屏时恢复；全屏内默认收起。
     property bool preFullscreenPanelOpen: true
@@ -212,12 +213,64 @@ Item {
             return backend.btStatus
         return displayTitle
     }
+    readonly property var searchCandidates: {
+        if (source === null)
+            return []
+        try {
+            var value = JSON.parse(source.candidatesJson || "[]")
+            return Array.isArray(value) ? value : []
+        } catch (error) {
+            return []
+        }
+    }
     readonly property string loadingSourceDetail: {
-        if (episodeSearchBusy)
+        if (episodeSearchBusy) {
+            if (searchCandidates.length > 0)
+                return qsTr("已找到 %1 条候选，仍在查询其他资源站")
+                    .arg(searchCandidates.length)
             return enabledSourceSummary
-        if (loadingStreamActive)
-            return qsTr("已命中候选：%1").arg(enabledSourceSummary)
-        return enabledSourceSummary
+        }
+        if (manualSourceSelected && backend !== null
+                && backend.resourceName.length > 0)
+            return qsTr("正在加载：%1").arg(backend.resourceName)
+        if (sources.length > 0)
+            return qsTr("已找到 %1 条候选").arg(sources.length)
+        if (backend !== null && backend.resourceName.length > 0)
+            return qsTr("正在加载：%1").arg(backend.resourceName)
+        return qsTr("正在直接加载所选资源")
+    }
+    readonly property string loadingCandidateStatus: {
+        if (episodeSearchBusy)
+            return searchCandidates.length > 0
+                ? qsTr("已找到 %1 条 · 检索中").arg(searchCandidates.length)
+                : qsTr("检索中")
+        if (sources.length > 0)
+            return manualSourceSelected
+                ? qsTr("当前资源") : qsTr("%1 条候选").arg(sources.length)
+        if (backend !== null && backend.resourceName.length > 0)
+            return qsTr("当前资源")
+        return qsTr("准备中")
+    }
+    readonly property var loadingCandidates: {
+        if (episodeSearchBusy)
+            return searchCandidates
+        if (sources.length > 0) {
+            if (manualSourceSelected) {
+                var active = []
+                for (var i = 0; i < sources.length; ++i) {
+                    if (sources[i].active)
+                        active.push(sources[i])
+                }
+                if (active.length > 0)
+                    return active
+            }
+            return sources
+        }
+        if (backend === null || (!backend.resolving && !backend.btActive))
+            return []
+        var name = backend.resourceName || ""
+        return name.length > 0
+            ? [{ index: 0, label: name, title: "", active: true }] : []
     }
     readonly property string loadingResolveDetail: {
         if (loadingResolveActive && backend !== null && backend.resolveStatus.length > 0)
@@ -252,6 +305,172 @@ Item {
             sources = Array.isArray(value) ? value : []
         } catch (error) {
             sources = []
+        }
+    }
+
+    function chooseSource(index) {
+        if (page.backend === null)
+            return
+        page.manualSourceSelected = true
+        page.backend.playSource(index)
+    }
+
+    function candidateKey(item) {
+        var key = (item.key || "").trim()
+        if (key.length > 0)
+            return key
+        return "fallback:" + (item.label || "") + "\u0001" + (item.title || "")
+    }
+
+    function normalizedCandidateTitle(item) {
+        return (item.title || "").toLowerCase().replace(/\s+/g, "")
+    }
+
+    function sameCandidateIdentity(row, item) {
+        var rowKey = row.rowKey || candidateKey(row)
+        var itemKey = candidateKey(item)
+        if (rowKey === itemKey)
+            return true
+        var rowTitle = normalizedCandidateTitle(row)
+        if (rowTitle.length === 0 || rowTitle !== normalizedCandidateTitle(item))
+            return false
+        var rowIsTitle = rowKey.indexOf("title:") === 0
+        var itemIsTitle = itemKey.indexOf("title:") === 0
+        var rowIsHash = rowKey.indexOf("hash:") === 0
+        var itemIsHash = itemKey.indexOf("hash:") === 0
+        return (rowIsTitle && itemIsHash) || (rowIsHash && itemIsTitle)
+    }
+
+    function uniqueLoadingCandidates(items) {
+        var unique = []
+        for (var i = 0; i < items.length; ++i) {
+            var item = items[i]
+            if (!item)
+                continue
+            var key = candidateKey(item)
+            var title = normalizedCandidateTitle(item)
+            var skip = false
+            for (var j = 0; j < unique.length; ++j) {
+                var existing = unique[j]
+                var existingKey = candidateKey(existing)
+                if (existingKey === key) {
+                    skip = true
+                    break
+                }
+                if (title.length === 0
+                        || title !== normalizedCandidateTitle(existing))
+                    continue
+                if (key.indexOf("hash:") === 0
+                        && existingKey.indexOf("title:") === 0) {
+                    unique[j] = item
+                    skip = true
+                    break
+                }
+                if (existingKey.indexOf("hash:") === 0
+                        && key.indexOf("title:") === 0) {
+                    skip = true
+                    break
+                }
+            }
+            if (!skip)
+                unique.push(item)
+        }
+        return unique
+    }
+
+    function syncLoadingCandidates() {
+        var next = uniqueLoadingCandidates(page.loadingCandidates || [])
+        var seenRows = {}
+        for (var i = candidateModel.count - 1; i >= 0; --i) {
+            var row = candidateModel.get(i)
+            var key = row.rowKey || candidateKey(row)
+            if (seenRows["row:" + key]) {
+                candidateModel.remove(i)
+                continue
+            }
+            seenRows["row:" + key] = true
+        }
+
+        var rows = []
+        for (var r = 0; r < candidateModel.count; ++r)
+            rows.push(candidateModel.get(r))
+
+        var desiredRows = []
+        var usedRows = {}
+        for (var pos = 0; pos < next.length; ++pos) {
+            var item = next[pos]
+            var itemKey = candidateKey(item)
+            var matchedKey = ""
+            for (var exact = 0; exact < rows.length; ++exact) {
+                var exactKey = rows[exact].rowKey || candidateKey(rows[exact])
+                if (!usedRows["row:" + exactKey] && exactKey === itemKey) {
+                    matchedKey = exactKey
+                    break
+                }
+            }
+            if (matchedKey.length === 0) {
+                for (var alias = 0; alias < rows.length; ++alias) {
+                    var aliasKey = rows[alias].rowKey || candidateKey(rows[alias])
+                    if (!usedRows["row:" + aliasKey]
+                            && sameCandidateIdentity(rows[alias], item)) {
+                        matchedKey = aliasKey
+                        break
+                    }
+                }
+            }
+            desiredRows.push(matchedKey)
+            if (matchedKey.length > 0)
+                usedRows["row:" + matchedKey] = true
+        }
+
+        for (var remove = candidateModel.count - 1; remove >= 0; --remove) {
+            var removeKey = candidateModel.get(remove).rowKey
+                || candidateKey(candidateModel.get(remove))
+            if (!usedRows["row:" + removeKey])
+                candidateModel.remove(remove)
+        }
+
+        for (var pos = 0; pos < next.length; ++pos) {
+            var item = next[pos]
+            var itemKey = candidateKey(item)
+            var indexValue = item.index !== undefined ? item.index : pos
+            if (desiredRows[pos].length === 0) {
+                candidateModel.insert(pos, {
+                    rowKey: itemKey,
+                    candidateIndex: indexValue,
+                    label: item.label || "",
+                    title: item.title || "",
+                    active: !!item.active
+                })
+                continue
+            }
+            var found = pos
+            while (found < candidateModel.count) {
+                var current = candidateModel.get(found)
+                var currentKey = current.rowKey || candidateKey(current)
+                if (currentKey === desiredRows[pos])
+                    break
+                ++found
+            }
+            if (found >= candidateModel.count)
+                continue
+            if (found !== pos)
+                candidateModel.move(found, pos, 1)
+            var current = candidateModel.get(pos)
+            if (currentKey !== itemKey) {
+                candidateModel.setProperty(pos, "rowKey", itemKey)
+                currentKey = itemKey
+            }
+            if (current.candidateIndex !== indexValue)
+                candidateModel.setProperty(pos, "candidateIndex", indexValue)
+            var label = item.label || ""
+            if (current.label !== label)
+                candidateModel.setProperty(pos, "label", label)
+            var title = item.title || ""
+            if (current.title !== title)
+                candidateModel.setProperty(pos, "title", title)
+            if (current.active !== !!item.active)
+                candidateModel.setProperty(pos, "active", !!item.active)
         }
     }
 
@@ -1310,6 +1529,10 @@ Item {
                 border.width: 1
                 border.color: page.theme.mediaBorder
 
+                ListModel {
+                    id: candidateModel
+                }
+
                 ColumnLayout {
                     id: loadingColumn
                     anchors.left: parent.left
@@ -1431,14 +1654,178 @@ Item {
                             Item { Layout.fillWidth: true }
 
                             Label {
-                                text: page.episodeSearchBusy ? "检索中" : "准备中"
+                                text: page.loadingCandidateStatus
                                 color: page.theme.mediaTextMuted
                                 font.pixelSize: page.theme.fontCaption
                             }
                         }
 
+                        Item {
+                            id: candidateListBox
+                            Layout.fillWidth: true
+                            visible: candidateModel.count > 0
+                            implicitHeight: visible ? candidateListView.contentHeight : 0
+
+                            Behavior on implicitHeight {
+                                NumberAnimation {
+                                    duration: page.theme.motionFast
+                                    easing.type: Easing.OutCubic
+                                }
+                            }
+
+                            ListView {
+                                id: candidateListView
+                                anchors.top: parent.top
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                height: contentHeight
+                                interactive: false
+                                spacing: 8
+                                model: candidateModel
+
+                                add: Transition {
+                                    NumberAnimation {
+                                        property: "opacity"
+                                        from: 0
+                                        to: 1
+                                        duration: page.theme.motionFast
+                                        easing.type: Easing.OutCubic
+                                    }
+                                    NumberAnimation {
+                                        property: "x"
+                                        from: 6
+                                        to: 0
+                                        duration: page.theme.motionFast
+                                        easing.type: Easing.OutCubic
+                                    }
+                                }
+
+                                displaced: Transition {
+                                    NumberAnimation {
+                                        property: "y"
+                                        duration: page.theme.motionFast
+                                        easing.type: Easing.OutCubic
+                                    }
+                                }
+
+                                remove: Transition {
+                                    NumberAnimation {
+                                        property: "opacity"
+                                        to: 0
+                                        duration: page.theme.motionFast
+                                        easing.type: Easing.OutCubic
+                                    }
+                                }
+
+                                delegate: Rectangle {
+                                    id: candidateRow
+
+                                    required property int candidateIndex
+                                    required property string label
+                                    required property string title
+                                    required property bool active
+
+                                    readonly property bool selectable: !page.episodeSearchBusy
+                                        && page.backend !== null
+                                        && page.sources.length > 1
+
+                                    width: ListView.view.width
+                                    height: 42
+                                    radius: page.theme.radiusControl
+                                    color: candidateRow.active
+                                        ? page.theme.mediaSelected
+                                        : (candidateHover.hovered && candidateRow.selectable
+                                            ? page.theme.mediaHover : "transparent")
+                                    border.width: 1
+                                    border.color: candidateRow.active
+                                        ? Qt.rgba(page.theme.accent.r, page.theme.accent.g,
+                                                  page.theme.accent.b, 0.78)
+                                        : page.theme.mediaBorder
+
+                                    HoverHandler {
+                                        id: candidateHover
+                                        cursorShape: candidateRow.selectable
+                                            && !candidateRow.active
+                                            ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                    }
+
+                                    TapHandler {
+                                        enabled: candidateRow.selectable
+                                            && !candidateRow.active
+                                        onTapped: page.chooseSource(
+                                            candidateRow.candidateIndex)
+                                    }
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 10
+                                        anchors.rightMargin: 10
+                                        spacing: 8
+
+                                        Rectangle {
+                                            Layout.preferredWidth: 16
+                                            Layout.preferredHeight: 16
+                                            Layout.alignment: Qt.AlignVCenter
+                                            radius: 8
+                                            color: candidateRow.active
+                                                ? page.theme.accent : "transparent"
+                                            border.width: 1.2
+                                            border.color: candidateRow.active
+                                                ? page.theme.accent
+                                                : page.theme.mediaTextMuted
+
+                                            NavIcon {
+                                                anchors.centerIn: parent
+                                                width: 10
+                                                height: 10
+                                                visible: candidateRow.active
+                                                name: "check"
+                                                color: page.theme.accentForeground
+                                            }
+                                        }
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            Layout.alignment: Qt.AlignVCenter
+                                            spacing: 2
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: candidateRow.label
+                                                color: candidateRow.active
+                                                    ? page.theme.mediaText
+                                                    : page.theme.mediaTextMuted
+                                                font.pixelSize: page.theme.fontMeta
+                                                font.weight: candidateRow.active
+                                                    ? Font.Medium : Font.Normal
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                visible: text.length > 0
+                                                text: candidateRow.title
+                                                color: page.theme.mediaTextMuted
+                                                font.pixelSize: page.theme.fontCaption
+                                                elide: Text.ElideRight
+                                            }
+                                        }
+
+                                        Label {
+                                            Layout.alignment: Qt.AlignVCenter
+                                            visible: candidateRow.active
+                                            text: "当前"
+                                            color: page.theme.mediaTextMuted
+                                            font.pixelSize: page.theme.fontCaption
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         Repeater {
-                            model: 3
+                            model: page.episodeSearchBusy
+                                && page.loadingCandidates.length === 0 ? 3 : 0
 
                             delegate: RowLayout {
                                 required property int index
@@ -1485,6 +1872,16 @@ Item {
                                     opacity: loadingState.skeletonPulse * 0.7
                                 }
                             }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            visible: !page.episodeSearchBusy
+                                && page.loadingCandidates.length === 0
+                            text: "正在直接加载所选资源"
+                            color: page.theme.mediaTextMuted
+                            font.pixelSize: page.theme.fontCaption
+                            elide: Text.ElideRight
                         }
                     }
                 }
@@ -1592,8 +1989,7 @@ Item {
         }
         onSourceRequested: function (index) {
             episodePanel.sourceMode = false
-            if (page.backend !== null)
-                page.backend.playSource(index)
+            page.chooseSource(index)
             page.showChrome()
         }
         // 面板只有当前资源的 0-1 条候选时，点按钮补拉候选。
@@ -1656,6 +2052,8 @@ Item {
         target: page.backend
         function onChanged() {
             page.syncFromBackend()
+            if (page.backend.hasVideo)
+                page.manualSourceSelected = false
             if (!page.backend.ended)
                 page.cancelNext()
         }
@@ -1668,6 +2066,7 @@ Item {
         speedPercent = Math.round(backend.speed * 100)
         syncEpisodeContext()
         refreshQualityLabel()
+        syncLoadingCandidates()
     }
 
     onActiveChanged: {
@@ -1699,8 +2098,13 @@ Item {
             page.syncEpisodeContext()
     }
 
+    onLoadingCandidatesChanged: page.syncLoadingCandidates()
+
     onEpisodeSearchBusyChanged: {
-        if (!page.episodeSearchBusy || page.backend === null)
+        if (!page.episodeSearchBusy)
+            return
+        page.manualSourceSelected = false
+        if (page.backend === null)
             return
         // 切集后先清掉上一集的候选，避免面板在搜源期间还显示旧资源。
         page.sources = []
@@ -2586,7 +2990,10 @@ Item {
         PlayerMenuItem {
             text: "换下一个源"
             enabled: page.backend.canTryNextSource
-            onTriggered: page.backend.playNextSource()
+            onTriggered: {
+                page.manualSourceSelected = true
+                page.backend.playNextSource()
+            }
         }
 
         Repeater {
@@ -2599,7 +3006,7 @@ Item {
                 elideText: true
                 checkable: true
                 checked: modelData.active
-                onTriggered: page.backend.playSource(modelData.index)
+                onTriggered: page.chooseSource(modelData.index)
             }
         }
     }

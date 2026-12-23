@@ -370,7 +370,7 @@ Dialog {
         backend.openRelease(release.infohash || "", release.torrent_url || "",
                             preferPikPak, playTitle, subjectId, episodeNumber, playEpisode,
                             episodeType, subjectTitle, episodeLabel, subjectCover,
-                            episodeId)
+                            episodeId, release.title || "")
         close()
         playRequested()
     }
