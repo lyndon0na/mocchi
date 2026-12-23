@@ -24,6 +24,7 @@ use crate::bangumi::worker::{self, Command, Event, PendingWatchOutcome, PendingW
 const SESSION_RETRY_LIMIT: u8 = 3;
 const PENDING_SYNC_BACKOFF_START: u64 = 5;
 const PENDING_SYNC_BACKOFF_MAX: u64 = 60;
+const EPISODE_THUMBNAILS_ENABLED: bool = false;
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -1915,6 +1916,15 @@ impl qobject::Bangumi {
     }
 
     pub fn load_episode_thumbnails(mut self: Pin<&mut Self>, id: i32) {
+        if !EPISODE_THUMBNAILS_ENABLED {
+            let mut rust = self.as_mut().rust_mut();
+            rust.episode_thumbs.clear();
+            rust.episode_thumbs_subject_id = 0;
+            rust.episode_thumbs_active = false;
+            drop(rust);
+            self.as_mut().notify();
+            return;
+        }
         if id <= 0 {
             return;
         }
