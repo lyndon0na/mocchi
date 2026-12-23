@@ -442,11 +442,21 @@ Item {
     }
 
     function openHistory() {
-        if (field.text.length === 0 && history.length > 0)
-            historyPopup.open()
+        if (!page.active || !field.activeFocus
+                || field.text.trim().length > 0 || history.length === 0) {
+            historyPopup.close()
+            return
+        }
+        historyPopup.open()
     }
 
-    onActiveChanged: ensureFeed()
+    onActiveChanged: {
+        ensureFeed()
+        if (!active) {
+            historyPopup.close()
+            field.focus = false
+        }
+    }
 
     Connections {
         target: bangumi
