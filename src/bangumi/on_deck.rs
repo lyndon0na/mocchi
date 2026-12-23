@@ -24,6 +24,8 @@ pub struct OnDeckItem {
     pub name: String,
     pub name_cn: String,
     pub cover: String,
+    #[serde(default)]
+    pub nsfw: bool,
     pub next_episode: f64,
     pub next_episode_number: String,
     pub next_episode_id: i32,
@@ -63,6 +65,8 @@ pub struct BacklogItem {
     pub name: String,
     pub name_cn: String,
     pub cover: String,
+    #[serde(default)]
+    pub nsfw: bool,
     pub ep_status: i32,
     pub eps: i32,
     pub updated_at: String,
@@ -278,6 +282,7 @@ pub fn build_on_deck_at(
             name: subject.name.clone(),
             name_cn: subject.name_cn.clone(),
             cover: subject.cover.clone(),
+            nsfw: subject.nsfw,
             next_episode,
             next_episode_number,
             next_episode_id,
@@ -329,6 +334,7 @@ pub fn build_backlog(collections: &[CollectionCard], on_deck: &[OnDeckItem]) -> 
             name: collection.subject.name.clone(),
             name_cn: collection.subject.name_cn.clone(),
             cover: collection.subject.cover.clone(),
+            nsfw: collection.subject.nsfw,
             ep_status: collection.ep_status.max(0),
             eps: collection.subject.eps,
             updated_at: collection.updated_at.clone(),

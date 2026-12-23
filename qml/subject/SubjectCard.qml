@@ -103,6 +103,7 @@ Item {
                 backgroundColor: card.theme.surfaceRaised
                 asynchronous: true
                 cache: true
+                blur: theme.nsfwBlur && card.item.nsfw === true
                 fillMode: Image.PreserveAspectCrop
                 opacity: cardHover.hovered ? 0.92 : 1
             }

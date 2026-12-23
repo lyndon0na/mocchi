@@ -43,6 +43,7 @@ ApplicationWindow {
 
     KTheme {
         id: theme
+        nsfwBlur: backend.nsfwBlur
     }
 
     Player {
@@ -281,6 +282,7 @@ ApplicationWindow {
                     SearchPage {
                         id: searchPage
                         bangumi: bangumi
+                        backend: backend
                         theme: theme
                         active: root.route === 1
                         onOpenSubject: function (id) { root.openSubject(id) }

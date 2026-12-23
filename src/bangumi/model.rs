@@ -90,6 +90,8 @@ pub struct SubjectSummary {
     /// 搜索和浏览接口把评分放在 `rating` 里，旧接口则是平铺的 score / rank。
     #[serde(default)]
     pub rating: Option<Rating>,
+    #[serde(default)]
+    pub nsfw: bool,
 }
 
 impl SubjectSummary {
@@ -222,6 +224,8 @@ pub struct SubjectDetail {
     pub meta_tags: Vec<String>,
     #[serde(default)]
     pub infobox: Vec<InfoboxItem>,
+    #[serde(default)]
+    pub nsfw: bool,
 }
 
 impl SubjectDetail {
@@ -471,6 +475,8 @@ pub struct CalendarSubject {
     pub images: Images,
     #[serde(default)]
     pub rating: Rating,
+    #[serde(default)]
+    pub nsfw: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -501,6 +507,8 @@ pub struct SubjectCard {
     pub collection_total: i32,
     #[serde(default)]
     pub summary: String,
+    #[serde(default)]
+    pub nsfw: bool,
 }
 
 impl From<&SubjectSummary> for SubjectCard {
@@ -523,6 +531,7 @@ impl From<&SubjectSummary> for SubjectCard {
             eps: subject.eps,
             collection_total: subject.collection_total,
             summary: subject.short_summary.clone(),
+            nsfw: subject.nsfw,
         }
     }
 }
@@ -548,6 +557,7 @@ impl From<&CalendarSubject> for SubjectCard {
             eps: 0,
             collection_total: subject.rating.total,
             summary: String::new(),
+            nsfw: subject.nsfw,
         }
     }
 }
@@ -763,6 +773,7 @@ pub struct SubjectView {
     pub collection: CollectionCounts,
     pub rating_counts: Vec<i32>,
     pub infobox: BTreeMap<String, String>,
+    pub nsfw: bool,
 }
 
 impl From<&SubjectDetail> for SubjectView {
@@ -787,6 +798,7 @@ impl From<&SubjectDetail> for SubjectView {
             collection: subject.collection.clone(),
             rating_counts: subject.rating.distribution(),
             infobox: subject.infobox_map(),
+            nsfw: subject.nsfw,
         }
     }
 }
@@ -854,6 +866,24 @@ mod tests {
             page.data[0].images.cover(),
             "https://example.invalid/cover.jpg"
         );
+        assert!(!page.data[0].nsfw);
+    }
+
+    #[test]
+    fn propagates_nsfw_flag_to_subject_cards_and_detail_views() {
+        let summary = SubjectSummary {
+            id: 42,
+            nsfw: true,
+            ..SubjectSummary::default()
+        };
+        assert!(SubjectCard::from(&summary).nsfw);
+
+        let detail = SubjectDetail {
+            id: 42,
+            nsfw: true,
+            ..SubjectDetail::default()
+        };
+        assert!(SubjectView::from(&detail).nsfw);
     }
 
     #[test]

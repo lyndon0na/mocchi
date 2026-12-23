@@ -250,26 +250,28 @@ Rectangle {
             Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
             spacing: panel.theme ? panel.theme.gapSm : 8
 
-            Rectangle {
+            Item {
                 Layout.preferredWidth: 48
                 Layout.preferredHeight: 68
-                radius: panel.theme ? panel.theme.radiusControl : 5
-                color: panel.theme ? panel.theme.base : "transparent"
-                clip: true
 
-                Image {
+                RoundedImage {
                     id: cover
                     anchors.fill: parent
+                    radius: panel.theme ? panel.theme.radiusControl : 5
+                    backgroundColor: panel.theme ? panel.theme.base : "transparent"
                     source: panel.subjectCover
                     asynchronous: true
                     cache: true
                     fillMode: Image.PreserveAspectCrop
-                    visible: status === Image.Ready
+                    blur: panel.theme
+                        ? panel.theme.nsfwBlur
+                            && (panel.subject ? panel.subject.nsfw === true : false)
+                        : false
                 }
 
                 Label {
                     anchors.centerIn: parent
-                    visible: !cover.visible
+                    visible: cover.status !== Image.Ready
                     text: panel.subjectTitle.charAt(0) || "?"
                     color: panel.theme ? panel.theme.textMuted : "transparent"
                     font.pixelSize: panel.theme ? panel.theme.fontHeading : 20

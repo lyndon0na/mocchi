@@ -233,6 +233,71 @@ Item {
                     }
                 }
 
+                // —— 内容 ——
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: theme.gapSm
+
+                    Label {
+                        text: "内容"
+                        color: theme.textPrimary
+                        font.pixelSize: theme.fontSectionLarge
+                        font.bold: true
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: contentBody.implicitHeight + theme.gapMd * 2
+                        radius: theme.radiusCard
+                        color: theme.surfaceRaised
+                        border.width: 1
+                        border.color: theme.hairline
+
+                        ColumnLayout {
+                            id: contentBody
+                            anchors.fill: parent
+                            anchors.leftMargin: theme.gapLg
+                            anchors.rightMargin: theme.gapLg
+                            anchors.topMargin: theme.gapMd
+                            anchors.bottomMargin: theme.gapMd
+                            spacing: theme.gapSm
+
+                            KSwitch {
+                                Layout.fillWidth: true
+                                theme: page.theme
+                                text: "显示 NSFW 内容"
+                                checked: page.backend ? page.backend.showNsfw : true
+                                onToggled: if (page.backend)
+                                    page.backend.setShowNsfw(checked)
+                            }
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 1
+                                color: theme.hairline
+                            }
+
+                            KSwitch {
+                                Layout.fillWidth: true
+                                theme: page.theme
+                                text: "模糊 NSFW 封面"
+                                checked: page.backend ? page.backend.nsfwBlur : true
+                                onToggled: if (page.backend)
+                                    page.backend.setNsfwBlur(checked)
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: "开启后，搜索、探索与筛选浏览会包含 NSFW 条目；NSFW 封面默认模糊，可关闭。"
+                                      + "Bangumi 接口需要登录后才能返回 NSFW 内容。"
+                                color: theme.textMuted
+                                font.pixelSize: theme.fontMeta
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                    }
+                }
+
                 // —— BT ——
                 ColumnLayout {
                     Layout.fillWidth: true

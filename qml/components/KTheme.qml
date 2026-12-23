@@ -19,6 +19,7 @@ Item {
     }
 
     readonly property bool darkMode: system.window.hsvValue < 0.5
+    property bool nsfwBlur: true
 
     // —— 颜色 ——
     readonly property color textPrimary: system.text

@@ -7,6 +7,7 @@ Item {
     id: page
 
     property var bangumi
+    property var backend
     property var theme
     property bool active: false
     property var items: []
@@ -29,6 +30,7 @@ Item {
     property int filterSeason: 0
     property string browseSort: "heat"
     property bool browsePending: false
+    property bool lastShowNsfw: true
 
     signal openSubject(int id)
 
@@ -451,6 +453,15 @@ Item {
     }
 
     onActiveChanged: {
+        if (active && bangumi && bangumi.loggedIn)
+            bangumi.ensureSession()
+        if (active && backend && backend.showNsfw !== lastShowNsfw) {
+            lastShowNsfw = backend.showNsfw
+            if (page.searchMode && field.text.trim().length > 0)
+                doSearch(false)
+            else if (page.browseMode)
+                reloadBrowse()
+        }
         ensureFeed()
         if (!active) {
             historyPopup.close()
@@ -473,6 +484,7 @@ Item {
     }
 
     Component.onCompleted: {
+        lastShowNsfw = backend ? backend.showNsfw : true
         lastSearchJson = bangumi.searchJson
         items = parseItems(lastSearchJson)
         lastHistoryJson = bangumi.searchHistoryJson

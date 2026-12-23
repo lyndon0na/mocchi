@@ -140,6 +140,8 @@ Item {
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: true
                         cache: true
+                        blur: theme.nsfwBlur
+                            && (subject ? subject.nsfw === true : false)
                         sourceSize: Qt.size(520, 740)
                     }
 

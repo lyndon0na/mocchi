@@ -19,6 +19,8 @@ Item {
     property real borderWidth: 1
     property color borderColor: "transparent"
     property color backgroundColor: "transparent"
+    /// NSFW 封面默认模糊，避免在列表或弹窗中直接露出敏感图片。
+    property bool blur: false
 
     implicitWidth: image.implicitWidth
     implicitHeight: image.implicitHeight
@@ -66,5 +68,8 @@ Item {
         maskSource: mask
         maskThresholdMin: 0.5
         maskSpreadAtMin: 1.0
+        blurEnabled: root.blur
+        blur: 1.0
+        blurMax: 32
     }
 }

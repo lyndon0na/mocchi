@@ -46,6 +46,7 @@ Rectangle {
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
             cache: true
+            blur: row.theme.nsfwBlur && row.item.nsfw === true
             source: row.item.cover || ""
         }
 

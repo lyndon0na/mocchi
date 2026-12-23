@@ -98,6 +98,7 @@ Rectangle {
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
             cache: true
+            blur: hero.theme.nsfwBlur && hero.item.nsfw === true
             source: hero.item.cover || ""
         }
 

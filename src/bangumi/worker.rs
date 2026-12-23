@@ -490,9 +490,21 @@ impl Worker {
             });
             return;
         }
+        let show_nsfw = crate::settings::show_nsfw();
+        let token = if show_nsfw {
+            self.sessions.access_token(&self.api).ok().flatten()
+        } else {
+            None
+        };
         let result = retry_api(|| {
-            self.api
-                .search_subjects(&keyword, &sort, SEARCH_LIMIT, offset, None)
+            self.api.search_subjects(
+                &keyword,
+                &sort,
+                SEARCH_LIMIT,
+                offset,
+                token.as_deref(),
+                show_nsfw,
+            )
         });
         self.emit_search(generation, offset, result);
     }
@@ -533,7 +545,21 @@ impl Worker {
     }
 
     fn browse(&mut self, query: BrowseQuery, offset: i32, generation: u64) {
-        let result = retry_api(|| self.api.browse_subjects(&query, BROWSE_LIMIT, offset));
+        let show_nsfw = crate::settings::show_nsfw();
+        let token = if show_nsfw {
+            self.sessions.access_token(&self.api).ok().flatten()
+        } else {
+            None
+        };
+        let result = retry_api(|| {
+            self.api.browse_subjects(
+                &query,
+                BROWSE_LIMIT,
+                offset,
+                token.as_deref(),
+                show_nsfw,
+            )
+        });
         match result {
             Ok(page) => {
                 let data = page.data.iter().map(SubjectCard::from).collect();
@@ -563,7 +589,14 @@ impl Worker {
     /// 过期时先展示旧内容再到后台刷新。部分请求失败就保留对应那一块旧数据，
     /// 避免首屏因为一个接口抖动整块消失。
     fn explore(&mut self, generation: u64) {
-        let cached = self.cache.load::<ExploreFeed>("explore-v3", EXPLORE_TTL);
+        let show_nsfw = crate::settings::show_nsfw();
+        // 缓存按 NSFW 开关分桶，避免切换后继续展示上一次的筛选结果。
+        let cache_key = if show_nsfw {
+            "explore-v4-nsfw"
+        } else {
+            "explore-v4-sfw"
+        };
+        let cached = self.cache.load::<ExploreFeed>(cache_key, EXPLORE_TTL);
         if let Some(cached) = &cached {
             if cached.fresh {
                 self.emit_explore(generation, cached.data.clone(), None, true);
@@ -576,13 +609,26 @@ impl Worker {
         if let Some(feed) = &stale {
             self.emit_explore(generation, feed.clone(), None, false);
         }
+        let token = if show_nsfw {
+            self.sessions.access_token(&self.api).ok().flatten()
+        } else {
+            None
+        };
 
         let mut errors = Vec::new();
         let mut recent = None;
         match local_date_days_ago(EXPLORE_RECENT_DAYS) {
             None => errors.push("近期注目：无法读取本机日期".to_owned()),
             Some(since) => {
-                match retry_api(|| self.api.recent_subjects(&since, EXPLORE_RECENT_LIMIT, 0)) {
+                match retry_api(|| {
+                    self.api.recent_subjects(
+                        &since,
+                        EXPLORE_RECENT_LIMIT,
+                        0,
+                        token.as_deref(),
+                        show_nsfw,
+                    )
+                }) {
                     Ok(page) => {
                         recent = Some(page.data.iter().map(SubjectCard::from).collect());
                     }
@@ -612,8 +658,13 @@ impl Worker {
                     sort: "score".to_owned(),
                 };
                 match retry_api(|| {
-                    self.api
-                        .browse_subjects(&query, EXPLORE_SECTION_LIMIT as i32, 0)
+                    self.api.browse_subjects(
+                        &query,
+                        EXPLORE_SECTION_LIMIT as i32,
+                        0,
+                        token.as_deref(),
+                        show_nsfw,
+                    )
                 }) {
                     Ok(page) => {
                         season_top = Some(page.data.iter().map(SubjectCard::from).collect());
@@ -632,8 +683,13 @@ impl Worker {
                     sort: "heat".to_owned(),
                 };
                 match retry_api(|| {
-                    self.api
-                        .browse_subjects(&query, EXPLORE_FINISHED_FETCH_LIMIT, 0)
+                    self.api.browse_subjects(
+                        &query,
+                        EXPLORE_FINISHED_FETCH_LIMIT,
+                        0,
+                        token.as_deref(),
+                        show_nsfw,
+                    )
                 }) {
                     Ok(page) => {
                         let airing = self.calendar_ids();
@@ -679,7 +735,7 @@ impl Worker {
             );
             return;
         }
-        let _ = self.cache.store("explore-v3", &feed);
+        let _ = self.cache.store(cache_key, &feed);
         self.emit_explore(generation, feed, None, true);
     }
 
@@ -830,11 +886,11 @@ impl Worker {
                 return Some(cached.data.data.clone());
             }
         }
-        match retry_api(|| {
+        match self.with_optional_auth(|api, token| {
             let mut data = Vec::new();
             let mut offset = 0;
             let total = loop {
-                let page = self.api.episodes(id, EPISODE_LIMIT, offset, None)?;
+                let page = api.episodes(id, EPISODE_LIMIT, offset, token)?;
                 let count = page.data.len();
                 data.extend(page.data);
                 offset += count as i32;
@@ -1030,7 +1086,7 @@ impl Worker {
             }
         }
 
-        match retry_api(|| self.api.subject(id, None)) {
+        match self.with_optional_auth(|api, token| api.subject(id, token)) {
             Ok(detail) => {
                 let _ = self.cache.store(&key, &detail);
                 self.emit(Event::Subject {
@@ -1180,7 +1236,9 @@ impl Worker {
             }
         }
 
-        match retry_api(|| self.api.episodes(id, EPISODE_LIMIT, offset, None)) {
+        match self
+            .with_optional_auth(|api, token| api.episodes(id, EPISODE_LIMIT, offset, token))
+        {
             Ok(page) => {
                 let _ = self.cache.store(&key, &page);
                 self.emit(Event::Episodes {
@@ -1275,7 +1333,7 @@ impl Worker {
             }
         }
 
-        match retry_api(|| self.api.episode_comments(episode_id)) {
+        match self.with_optional_auth(|api, token| api.episode_comments(episode_id, token)) {
             Ok(list) => {
                 let items = list.iter().map(CommentItem::from).collect::<Vec<_>>();
                 let _ = self.cache.store(&key, &items);
@@ -1857,6 +1915,31 @@ impl Worker {
     ) -> Result<T, AuthError> {
         with_auth_on(&mut self.sessions, &self.api, true, call)
     }
+
+    /// 详情和剧集接口在登录后才能返回 NSFW 条目；未登录或令牌失效时退回匿名请求，
+    /// 保证普通条目仍能打开，不让可选登录态影响 SFW 浏览。
+    fn with_optional_auth<T>(
+        &mut self,
+        call: impl Fn(&BangumiClient, Option<&str>) -> Result<T, ApiError>,
+    ) -> Result<T, ApiError> {
+        let token = self.sessions.access_token(&self.api).ok().flatten();
+        let Some(token) = token else {
+            return retry_api(|| call(&self.api, None));
+        };
+        match retry_api(|| call(&self.api, Some(&token))) {
+            Err(error) if error.is_unauthorized() => {
+                if self.sessions.refresh_now(&self.api).is_ok() {
+                    if let Ok(Some(token)) = self.sessions.access_token(&self.api) {
+                        if let Ok(value) = retry_api(|| call(&self.api, Some(&token))) {
+                            return Ok(value);
+                        }
+                    }
+                }
+                retry_api(|| call(&self.api, None))
+            }
+            result => result,
+        }
+    }
 }
 
 fn restore_stored_session_on(
@@ -2282,8 +2365,7 @@ mod tests {
                         "type": [2],
                         "meta_tags": ["日本", "TV"],
                         "tag": ["科幻"],
-                        "air_date": [">=2026-10-01", "<2027-01-01"],
-                        "nsfw": false
+                        "air_date": [">=2026-10-01", "<2027-01-01"]
                     }
                 }));
             then.status(200).json_body(serde_json::json!({

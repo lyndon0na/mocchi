@@ -302,6 +302,7 @@ pub struct BangumiRust {
     explore_busy: bool,
     explore_loaded: bool,
     explore_error: QString,
+    show_nsfw: bool,
     collections_json: QString,
     collections_total: i32,
     collections_offset: i32,
@@ -495,6 +496,7 @@ impl Default for BangumiRust {
             explore_busy: false,
             explore_loaded: false,
             explore_error: QString::default(),
+            show_nsfw: crate::settings::show_nsfw(),
             collections_json: QString::from(collections_json.as_str()),
             collections_total,
             collections_offset: 0,
@@ -2468,8 +2470,20 @@ impl qobject::Bangumi {
     }
 
     pub fn tick(mut self: Pin<&mut Self>) {
+        let mut show_nsfw_changed = false;
         {
             let mut rust = self.as_mut().rust_mut();
+            let show_nsfw = crate::settings::show_nsfw();
+            if rust.show_nsfw != show_nsfw {
+                rust.show_nsfw = show_nsfw;
+                rust.explore_loaded = false;
+                rust.explore_busy = false;
+                rust.explore_error = QString::default();
+                rust.explore_json =
+                    QString::from(r#"{"recent":[],"seasonTop":[],"recentFinished":[]}"#);
+                rust.explore_generation = rust.explore_generation.wrapping_add(1);
+                show_nsfw_changed = true;
+            }
             if !rust.restoring
                 && rust
                     .session_retry_at
@@ -2498,6 +2512,9 @@ impl qobject::Bangumi {
             std::mem::take(&mut *queue)
         };
         if events.is_empty() {
+            if show_nsfw_changed {
+                self.as_mut().notify();
+            }
             return;
         }
 

@@ -45,7 +45,10 @@ M1 已支持剧集已看、收藏分类、评分与短评回写。写入需要 B
 放送日历中的条目。私有搜索接口会忽略 `air_date` / `tag` / `meta_tags` 等过滤
 条件，因此探索页的筛选浏览与这两个分区单独走公开 `POST /v0/search/subjects`：
 空关键词配合 `meta_tags`（地区与形式）、`tag`（题材）、`air_date`（年份与季度）
-以及 `heat` / `score` / `rank` 排序，仍排除 NSFW。
+以及 `heat` / `score` / `rank` 排序。搜索、探索与筛选浏览默认包含 NSFW 条目，
+可在设置页「内容」中关闭「显示 NSFW 内容」；Bangumi 搜索接口需要登录后才会
+返回 R18 条目，未登录时仍只返回普通条目。设置页还可单独关闭「模糊 NSFW 封面」，
+开启时列表、详情与首页中的 NSFW 封面统一模糊显示。
 
 条目收藏状态从 `/p1/subjects/{id}` 的 `interest` 读取，剧集已看状态从
 `/p1/subjects/{id}/episodes` 的 `collection.status` 读取。Private API 的已看写入

@@ -963,6 +963,7 @@ Item {
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: true
                     cache: true
+                    blur: shelfCard.theme.nsfwBlur && shelfCard.item.nsfw === true
                     sourceSize: Qt.size(208, 294)
                 }
 

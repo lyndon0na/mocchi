@@ -79,6 +79,8 @@ pub mod qobject {
         #[qproperty(bool, local_watch_uncollected, cxx_name = "localWatchUncollected", READ, NOTIFY = changed)]
         #[qproperty(bool, auto_play_next, cxx_name = "autoPlayNext", READ, NOTIFY = changed)]
         #[qproperty(bool, pikpak_enabled, cxx_name = "pikpakEnabled", READ, NOTIFY = changed)]
+        #[qproperty(bool, show_nsfw, cxx_name = "showNsfw", READ, NOTIFY = changed)]
+        #[qproperty(bool, nsfw_blur, cxx_name = "nsfwBlur", READ, NOTIFY = changed)]
         #[qproperty(i32, download_limit_kbps, cxx_name = "downloadLimitKbps", READ, NOTIFY = changed)]
         #[qproperty(i32, upload_limit_kbps, cxx_name = "uploadLimitKbps", READ, NOTIFY = changed)]
         #[qproperty(QString, bt_peer_blacklist, cxx_name = "btPeerBlacklist", READ, NOTIFY = changed)]
@@ -360,6 +362,14 @@ pub mod qobject {
         fn set_pikpak_enabled(self: Pin<&mut Self>, enabled: bool);
 
         #[qinvokable]
+        #[cxx_name = "setShowNsfw"]
+        fn set_show_nsfw(self: Pin<&mut Self>, enabled: bool);
+
+        #[qinvokable]
+        #[cxx_name = "setNsfwBlur"]
+        fn set_nsfw_blur(self: Pin<&mut Self>, enabled: bool);
+
+        #[qinvokable]
         #[cxx_name = "setDownloadLimitKbps"]
         fn set_download_limit_kbps(self: Pin<&mut Self>, kbps: i32);
 
@@ -455,6 +465,8 @@ pub struct PlayerRust {
     local_watch_uncollected: bool,
     auto_play_next: bool,
     pikpak_enabled: bool,
+    show_nsfw: bool,
+    nsfw_blur: bool,
     download_limit_kbps: i32,
     upload_limit_kbps: i32,
     bt_peer_blacklist: QString,
@@ -518,6 +530,7 @@ impl Default for PlayerRust {
             manager.set_upload_limit_bps(kbps_to_bps(saved.upload_limit_kbps));
         }
         ani_bt::set_peer_blacklist(&saved.bt_peer_blacklist);
+        crate::settings::set_show_nsfw(saved.show_nsfw);
         let continue_json = history_json(&history);
         let home_hidden = crate::home_hidden::HomeHiddenStore::new();
         Self {
@@ -550,6 +563,8 @@ impl Default for PlayerRust {
             local_watch_uncollected: saved.local_watch_uncollected,
             auto_play_next: saved.auto_play_next,
             pikpak_enabled: saved.pikpak_enabled,
+            show_nsfw: saved.show_nsfw,
+            nsfw_blur: saved.nsfw_blur,
             download_limit_kbps: saved.download_limit_kbps,
             upload_limit_kbps: saved.upload_limit_kbps,
             bt_peer_blacklist: QString::from(saved.bt_peer_blacklist.as_str()),
@@ -861,6 +876,8 @@ impl PlayerRust {
             local_watch_uncollected: self.local_watch_uncollected,
             auto_play_next: self.auto_play_next,
             pikpak_enabled: self.pikpak_enabled,
+            show_nsfw: self.show_nsfw,
+            nsfw_blur: self.nsfw_blur,
             download_limit_kbps: self.download_limit_kbps,
             upload_limit_kbps: self.upload_limit_kbps,
             bt_peer_blacklist: self.bt_peer_blacklist.to_string(),
@@ -3081,6 +3098,31 @@ impl qobject::Player {
                 return;
             }
             rust.pikpak_enabled = enabled;
+            rust.save_prefs();
+        }
+        self.as_mut().notify();
+    }
+
+    pub fn set_show_nsfw(mut self: Pin<&mut Self>, enabled: bool) {
+        {
+            let mut rust = self.as_mut().rust_mut();
+            if rust.show_nsfw == enabled {
+                return;
+            }
+            rust.show_nsfw = enabled;
+            crate::settings::set_show_nsfw(enabled);
+            rust.save_prefs();
+        }
+        self.as_mut().notify();
+    }
+
+    pub fn set_nsfw_blur(mut self: Pin<&mut Self>, enabled: bool) {
+        {
+            let mut rust = self.as_mut().rust_mut();
+            if rust.nsfw_blur == enabled {
+                return;
+            }
+            rust.nsfw_blur = enabled;
             rust.save_prefs();
         }
         self.as_mut().notify();

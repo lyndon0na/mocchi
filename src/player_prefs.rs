@@ -66,6 +66,12 @@ pub struct PlayerPrefs {
     /// 是否优先使用 PikPak 秒传取链；关闭后磁力一律走 BT。
     #[serde(default = "default_true")]
     pub pikpak_enabled: bool,
+    /// 是否在 Bangumi 搜索、探索与筛选浏览中显示 NSFW 条目。
+    #[serde(default = "default_true")]
+    pub show_nsfw: bool,
+    /// 是否对 NSFW 条目的封面做模糊处理。
+    #[serde(default = "default_true")]
+    pub nsfw_blur: bool,
     /// 全局下载限速；0 表示不限速。
     #[serde(default)]
     pub download_limit_kbps: i32,
@@ -104,6 +110,8 @@ impl Default for PlayerPrefs {
             local_watch_uncollected: true,
             auto_play_next: true,
             pikpak_enabled: true,
+            show_nsfw: true,
+            nsfw_blur: true,
             download_limit_kbps: 0,
             upload_limit_kbps: 0,
             bt_peer_blacklist: default_bt_peer_blacklist(),
@@ -225,6 +233,8 @@ mod tests {
                 local_watch_uncollected: false,
                 auto_play_next: false,
                 pikpak_enabled: false,
+                show_nsfw: false,
+                nsfw_blur: false,
                 download_limit_kbps: MAX_BANDWIDTH_LIMIT_KBPS + 1,
                 upload_limit_kbps: MAX_BANDWIDTH_LIMIT_KBPS + 1,
                 bt_peer_blacklist: format!(
@@ -249,6 +259,8 @@ mod tests {
         assert!(!reloaded.prefs().local_watch_uncollected);
         assert!(!reloaded.prefs().auto_play_next);
         assert!(!reloaded.prefs().pikpak_enabled);
+        assert!(!reloaded.prefs().show_nsfw);
+        assert!(!reloaded.prefs().nsfw_blur);
         assert_eq!(
             reloaded.prefs().download_limit_kbps,
             MAX_BANDWIDTH_LIMIT_KBPS
@@ -328,6 +340,8 @@ mod tests {
         assert!(prefs.local_watch_uncollected);
         assert!(prefs.auto_play_next);
         assert!(prefs.pikpak_enabled);
+        assert!(prefs.show_nsfw);
+        assert!(prefs.nsfw_blur);
         assert_eq!(prefs.download_limit_kbps, 0);
         assert_eq!(prefs.upload_limit_kbps, 0);
         assert_eq!(prefs.bt_peer_blacklist, ani_bt::DEFAULT_PEER_BLACKLIST);

@@ -12,6 +12,7 @@ QtObject {
     property color coverSecondary: "transparent"
 
     readonly property bool darkMode: baseTheme ? baseTheme.darkMode : false
+    readonly property bool nsfwBlur: baseTheme ? baseTheme.nsfwBlur === true : true
 
     function clamp01(value) {
         return Math.max(0, Math.min(1, value))

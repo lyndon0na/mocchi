@@ -57,6 +57,7 @@ Rectangle {
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
             cache: true
+            blur: card.theme.nsfwBlur && card.item.nsfw === true
             source: card.item.cover || ""
         }
 

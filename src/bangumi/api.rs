@@ -160,7 +160,8 @@ struct SearchBody<'a> {
 struct SearchFilter {
     #[serde(rename = "type")]
     subject_types: Vec<i32>,
-    nsfw: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nsfw: Option<bool>,
 }
 
 /// 探索页筛选条件：公开 v0 搜索按 meta_tags / tag / air_date 过滤，
@@ -193,7 +194,8 @@ struct BrowseFilter {
     tag: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     air_date: Vec<String>,
-    nsfw: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nsfw: Option<bool>,
 }
 
 impl BrowseQuery {
@@ -205,7 +207,7 @@ impl BrowseQuery {
         }
     }
 
-    fn filter(&self) -> BrowseFilter {
+    fn filter(&self, show_nsfw: bool) -> BrowseFilter {
         let meta_tags = [self.region.trim(), self.kind.trim()]
             .into_iter()
             .filter(|value| !value.is_empty())
@@ -219,7 +221,9 @@ impl BrowseQuery {
                 .then(|| vec![tag.to_owned()])
                 .unwrap_or_default(),
             air_date: air_date_filter(self.year_from, self.year_to, self.season),
-            nsfw: false,
+            // Bangumi 搜索的 nsfw=true 表示“只看 R18”，不是“包含 R18”；
+            // 需要同时显示普通与 R18 条目时应省略该字段。
+            nsfw: (!show_nsfw).then_some(false),
         }
     }
 }
@@ -289,6 +293,8 @@ struct PublicSubject {
     collection: CollectionCounts,
     #[serde(default, deserialize_with = "null_as_default")]
     tags: Vec<Tag>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    nsfw: bool,
 }
 
 impl PublicSubject {
@@ -314,6 +320,7 @@ impl PublicSubject {
             rank: self.rating.rank,
             tags: self.tags,
             rating: Some(self.rating),
+            nsfw: self.nsfw,
         }
     }
 }
@@ -415,6 +422,7 @@ impl PrivateSlimSubject {
                 })
                 .collect(),
             rating: Some(self.rating),
+            nsfw: self.nsfw,
         }
     }
 }
@@ -615,6 +623,8 @@ struct PrivateSubject {
     infobox: Vec<PrivateInfoboxItem>,
     #[serde(default)]
     interest: Option<PrivateInterest>,
+    #[serde(default)]
+    nsfw: bool,
 }
 
 impl From<&PrivateSubject> for PrivateSlimSubject {
@@ -631,7 +641,7 @@ impl From<&PrivateSubject> for PrivateSlimSubject {
             }),
             meta_tags: subject.meta_tags.clone(),
             rating: subject.rating.clone(),
-            nsfw: false,
+            nsfw: subject.nsfw,
         }
     }
 }
@@ -692,6 +702,7 @@ impl PrivateSubject {
                     value: InfoboxValue::Entries(item.values),
                 })
                 .collect(),
+            nsfw: self.nsfw,
         }
     }
 }
@@ -892,13 +903,14 @@ impl BangumiClient {
         limit: i32,
         offset: i32,
         token: Option<&str>,
+        show_nsfw: bool,
     ) -> Result<Page<SubjectSummary>, ApiError> {
         let body = SearchBody {
             keyword,
             sort,
             filter: SearchFilter {
                 subject_types: vec![2],
-                nsfw: false,
+                nsfw: (!show_nsfw).then_some(false),
             },
         };
         let url = format!(
@@ -920,18 +932,20 @@ impl BangumiClient {
         query: &BrowseQuery,
         limit: i32,
         offset: i32,
+        token: Option<&str>,
+        show_nsfw: bool,
     ) -> Result<Page<SubjectSummary>, ApiError> {
         let body = BrowseBody {
             keyword: "",
             sort: query.sort_key(),
-            filter: query.filter(),
+            filter: query.filter(show_nsfw),
         };
         let url = format!(
             "{}/v0/search/subjects?limit={limit}&offset={offset}",
             self.public_base
         );
         let page: Page<PublicSubject> =
-            decode_api(self.send_json(&url, self.agent.post(&url), None, &body))?;
+            decode_api(self.send_json(&url, self.agent.post(&url), token, &body))?;
         Ok(Page {
             total: page.total,
             limit,
@@ -969,6 +983,7 @@ impl BangumiClient {
                                 air_date: subject.date.unwrap_or_default(),
                                 images: subject.images,
                                 rating: subject.rating.unwrap_or_default(),
+                                nsfw: subject.nsfw,
                             }
                         })
                         .collect(),
@@ -978,20 +993,22 @@ impl BangumiClient {
     }
 
     /// 近期热门：Private API 的搜索日期过滤当前恒为空，改用热门条目并在本地
-    /// 保留 `since` 之后首播的非 R18 动画。
+    /// 保留 `since` 之后首播的动画；关闭 NSFW 时再排除 R18 条目。
     pub fn recent_subjects(
         &self,
         since: &str,
         limit: i32,
         offset: i32,
+        token: Option<&str>,
+        show_nsfw: bool,
     ) -> Result<Page<SubjectSummary>, ApiError> {
         let url = format!(
             "{}/p1/trending/subjects?type=2&limit={limit}&offset={offset}",
             self.private_base,
         );
-        let mut page: PrivatePage<PrivateTrendingSubject> = self.get(&url, None)?;
+        let mut page: PrivatePage<PrivateTrendingSubject> = self.get(&url, token)?;
         page.data.retain(|item| {
-            !item.subject.nsfw
+            (show_nsfw || !item.subject.nsfw)
                 && date_from_info(&item.subject.info)
                     .as_deref()
                     .is_some_and(|date| date >= since)
@@ -1091,9 +1108,13 @@ impl BangumiClient {
     }
 
     /// 章节吐槽箱。走新站私有接口，免登录，一次返回全部吐槽和回复。
-    pub fn episode_comments(&self, episode_id: i32) -> Result<Vec<EpisodeComment>, ApiError> {
+    pub fn episode_comments(
+        &self,
+        episode_id: i32,
+        token: Option<&str>,
+    ) -> Result<Vec<EpisodeComment>, ApiError> {
         let url = format!("{}/p1/episodes/{episode_id}/comments", self.private_base);
-        self.get(&url, None)
+        self.get(&url, token)
     }
 
     pub fn collections(
@@ -1566,7 +1587,9 @@ mod tests {
             }]));
         });
 
-        let comments = client(&server).episode_comments(1128641).expect("comments");
+        let comments = client(&server)
+            .episode_comments(1128641, None)
+            .expect("comments");
         mock.assert();
         assert_eq!(comments.len(), 1);
         assert_eq!(comments[0].user.nickname, "Earendil_C");
@@ -1604,7 +1627,7 @@ mod tests {
         });
 
         let page = client(&server)
-            .search_subjects("孤独摇滚", "match", 24, 0, None)
+            .search_subjects("孤独摇滚", "match", 24, 0, None, false)
             .expect("search");
         mock.assert();
         assert_eq!(page.total, 1);
@@ -1614,6 +1637,39 @@ mod tests {
         assert_eq!(page.data[0].eps, 12);
         assert_eq!(page.data[0].date.as_deref(), Some("2022-10-08"));
         assert_eq!(page.data[0].collection_total, 41795);
+    }
+
+    #[test]
+    fn search_omits_nsfw_filter_and_sends_token_when_enabled() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(POST)
+                .path("/p1/search/subjects")
+                .header("authorization", "Bearer token")
+                .json_body(serde_json::json!({
+                    "keyword": "nsfw",
+                    "sort": "match",
+                    "filter": {"type": [2]}
+                }));
+            then.status(200).json_body(serde_json::json!({
+                "total": 1,
+                "data": [{
+                    "id": 500001,
+                    "type": 2,
+                    "name": "R18",
+                    "nameCN": "测试条目",
+                    "info": "1话 / 2026年10月5日",
+                    "nsfw": true
+                }]
+            }));
+        });
+
+        let page = client(&server)
+            .search_subjects("nsfw", "match", 24, 0, Some("token"), true)
+            .expect("search with nsfw");
+        mock.assert();
+        assert_eq!(page.data[0].id, 500001);
+        assert!(page.data[0].nsfw);
     }
 
     #[test]
@@ -1671,7 +1727,7 @@ mod tests {
             sort: "score".to_owned(),
         };
         let page = client(&server)
-            .browse_subjects(&query, 24, 0)
+            .browse_subjects(&query, 24, 0, None, false)
             .expect("browse");
         mock.assert();
         assert_eq!(page.total, 77);
@@ -1683,6 +1739,38 @@ mod tests {
         assert_eq!(page.data[0].collection_total, 15);
         assert_eq!(page.data[0].score, 8.0);
         assert_eq!(page.data[0].tags[0].name, "科幻");
+    }
+
+    #[test]
+    fn browse_omits_nsfw_filter_and_sends_token_when_enabled() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(POST)
+                .path("/v0/search/subjects")
+                .header("authorization", "Bearer token")
+                .json_body(serde_json::json!({
+                    "keyword": "",
+                    "sort": "heat",
+                    "filter": {"type": [2]}
+                }));
+            then.status(200).json_body(serde_json::json!({
+                "total": 1,
+                "data": [{
+                    "id": 500002,
+                    "type": 2,
+                    "name": "R18",
+                    "name_cn": "测试条目",
+                    "nsfw": true
+                }]
+            }));
+        });
+
+        let page = client(&server)
+            .browse_subjects(&BrowseQuery::default(), 24, 0, Some("token"), true)
+            .expect("browse with nsfw");
+        mock.assert();
+        assert_eq!(page.data[0].id, 500002);
+        assert!(page.data[0].nsfw);
     }
 
     #[test]
@@ -1701,19 +1789,21 @@ mod tests {
                     "date": null,
                     "platform": null,
                     "eps": null,
+                    "nsfw": null,
                     "rating": {"rank": 10, "total": 100, "score": 8.4}
                 }]
             }));
         });
 
         let page = client(&server)
-            .browse_subjects(&BrowseQuery::default(), 24, 0)
+            .browse_subjects(&BrowseQuery::default(), 24, 0, None, false)
             .expect("browse with null fields");
         mock.assert();
         assert_eq!(page.data[0].title(), "Movie");
         assert_eq!(page.data[0].date, None);
         assert_eq!(page.data[0].platform, "");
         assert_eq!(page.data[0].eps, 0);
+        assert!(!page.data[0].nsfw);
     }
 
     #[test]
@@ -1746,10 +1836,12 @@ mod tests {
             sort: "match".to_owned(),
         };
         assert_eq!(query.sort_key(), "heat");
-        let filter = query.filter();
+        let filter = query.filter(false);
         assert!(filter.meta_tags.is_empty());
         assert!(filter.tag.is_empty());
         assert!(filter.air_date.is_empty());
+        assert_eq!(filter.nsfw, Some(false));
+        assert_eq!(query.filter(true).nsfw, None);
     }
 
     #[test]
@@ -1853,7 +1945,7 @@ mod tests {
         });
 
         let page = client(&server)
-            .recent_subjects("2026-08-01", 40, 0)
+            .recent_subjects("2026-08-01", 40, 0, None, false)
             .expect("recent");
         mock.assert();
         assert_eq!(page.data.len(), 2);
@@ -1861,6 +1953,47 @@ mod tests {
         assert_eq!(page.data[0].date.as_deref(), Some("2026-10-05"));
         assert_eq!(page.data[1].id, 428713);
         assert_eq!(page.data[1].date.as_deref(), Some("2026-08-01"));
+    }
+
+    #[test]
+    fn recent_subjects_keeps_nsfw_items_when_enabled() {
+        let server = MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/p1/trending/subjects")
+                .header("authorization", "Bearer token");
+            then.status(200).json_body(serde_json::json!({
+                "total": 2,
+                "data": [
+                    {
+                        "subject": {
+                            "id": 500003,
+                            "type": 2,
+                            "name": "SFW",
+                            "info": "12话 / 2026年10月5日 / 作者",
+                            "nsfw": false
+                        }
+                    },
+                    {
+                        "subject": {
+                            "id": 500004,
+                            "type": 2,
+                            "name": "NSFW",
+                            "info": "12话 / 2026年10月6日 / 作者",
+                            "nsfw": true
+                        }
+                    }
+                ]
+            }));
+        });
+
+        let page = client(&server)
+            .recent_subjects("2026-08-01", 40, 0, Some("token"), true)
+            .expect("recent with nsfw");
+        mock.assert();
+        assert_eq!(page.data.len(), 2);
+        assert_eq!(page.data[1].id, 500004);
+        assert!(page.data[1].nsfw);
     }
 
     #[test]
