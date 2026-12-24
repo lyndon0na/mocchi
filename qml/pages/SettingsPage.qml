@@ -539,7 +539,7 @@ Item {
 
                                 Label {
                                     Layout.fillWidth: true
-                                    text: "全局下载限速"
+                                    text: "BT 下载限速"
                                     color: theme.textPrimary
                                     font.pixelSize: theme.fontBody
                                 }
@@ -579,7 +579,7 @@ Item {
 
                                 Label {
                                     Layout.fillWidth: true
-                                    text: "全局上传限速"
+                                    text: "BT 上传限速"
                                     color: theme.textPrimary
                                     font.pixelSize: theme.fontBody
                                 }
@@ -609,9 +609,9 @@ Item {
 
                             Label {
                                 Layout.fillWidth: true
-                                text: "这里是全局限速，不是单任务限速：所有 BT 下载与 PikPak 串流"
-                                      + "共享下载额度，所有 BT 上传共享上传额度；近期有上传的任务"
-                                      + "优先使用，空闲任务只留探测额度。"
+                                text: "仅限制 BT 传输，不影响 PikPak 串流。所有 BT 下载与"
+                                      + "播放任务共享下载额度，所有 BT 上传共享上传额度，"
+                                      + "调整后立即生效。"
                                 color: theme.textMuted
                                 font.pixelSize: theme.fontMeta
                                 wrapMode: Text.Wrap

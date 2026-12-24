@@ -72,7 +72,7 @@ pub struct PlayerPrefs {
     /// 是否对 NSFW 条目的封面做模糊处理。
     #[serde(default = "default_true")]
     pub nsfw_blur: bool,
-    /// 全局下载限速；0 表示不限速。
+    /// BT 下载限速；0 表示不限速。
     #[serde(default)]
     pub download_limit_kbps: i32,
     /// BT 上传限速；0 表示不限速。

@@ -106,22 +106,6 @@ impl RateLimiter {
         }
     }
 
-    fn set(&self, bytes_per_second: Option<u32>) {
-        let bytes_per_second = bytes_per_second.unwrap_or(0);
-        if self
-            .bytes_per_second
-            .swap(bytes_per_second, Ordering::AcqRel)
-            == bytes_per_second
-        {
-            return;
-        }
-        let mut schedule = self
-            .schedule
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        schedule.next_free = Instant::now();
-    }
-
     fn reserve_at(&self, bytes: u64, now: Instant) -> Duration {
         let bytes_per_second = self.bytes_per_second.load(Ordering::Acquire);
         if bytes_per_second == 0 {
@@ -371,11 +355,6 @@ impl RangeProxy {
 
     pub fn url(&self) -> &str {
         &self.url
-    }
-
-    /// 动态调整上游下载限速；`None` 表示不限速。
-    pub fn set_download_limit_bps(&self, limit: Option<u32>) {
-        self.shared.limiter.set(limit);
     }
 
     /// 已就绪分块覆盖的播放进度区间（0..=1）；相邻块会合并成一段。
@@ -1453,39 +1432,6 @@ mod tests {
         let limiter = RateLimiter::new(Some(1024));
         let now = Instant::now();
         assert_eq!(limiter.reserve_at(512, now), Duration::ZERO);
-        let wait = limiter.reserve_at(512, now);
-        assert!(
-            wait >= Duration::from_millis(450) && wait <= Duration::from_millis(550),
-            "unexpected wait: {wait:?}"
-        );
-    }
-
-    #[test]
-    fn rate_limiter_can_be_disabled_and_reconfigured() {
-        let limiter = RateLimiter::new(Some(1024));
-        let now = Instant::now();
-        assert_eq!(limiter.reserve_at(256, now), Duration::ZERO);
-        limiter.set(Some(2048));
-        let now = Instant::now();
-        assert_eq!(limiter.reserve_at(512, now), Duration::ZERO);
-        let wait = limiter.reserve_at(512, now);
-        assert!(
-            wait >= Duration::from_millis(230) && wait <= Duration::from_millis(270),
-            "unexpected wait: {wait:?}"
-        );
-        limiter.set(None);
-        assert_eq!(
-            limiter.reserve_at(8 * 1024 * 1024, Instant::now()),
-            Duration::ZERO
-        );
-    }
-
-    #[test]
-    fn reapplying_the_same_rate_keeps_the_existing_schedule() {
-        let limiter = RateLimiter::new(Some(1024));
-        let now = Instant::now();
-        assert_eq!(limiter.reserve_at(512, now), Duration::ZERO);
-        limiter.set(Some(1024));
         let wait = limiter.reserve_at(512, now);
         assert!(
             wait >= Duration::from_millis(450) && wait <= Duration::from_millis(550),

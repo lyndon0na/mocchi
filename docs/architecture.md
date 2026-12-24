@@ -83,7 +83,7 @@ QML 或根 crate。`ani-bt` / `ani-pikpak` / `ani-source` 内部不启动 mpv，
 | Source worker | 进程 | 并行查询 RSS、合并排序、内存缓存 | 下载与解析视频 |
 | PikPak worker | 进程（单例） | 账号会话、磁力解析、秒传、取链、刷新直链 | UI、BT |
 | BT 共享运行时 | 进程（单例） | 所有播放与下载任务共享的 2 线程 tokio runtime | 界面 |
-| BT 共享 Session | 进程（单例） | 单一 librqbit Session、DHT、listener 与全局限速 | 各 torrent 的选片与生命周期 |
+| BT 共享 Session | 进程（单例） | 单一 librqbit Session、DHT、listener 与 BT 总限速 | 各 torrent 的选片与生命周期 |
 | BT Range 服务 | 每次串流 | `127.0.0.1` 上的 axum Range 服务 | 选片与下载策略 |
 | PikPak Range 代理 | 每次 PikPak 串流 | tiny_http 接入 + 8 个分块下载线程 + 首块对冲线程 | 账号与取链 |
 | mpv 线程 | 每次内嵌播放 | libmpv 事件循环、属性、字幕、进度汇总 | Qt 窗口 |
@@ -224,7 +224,7 @@ SubjectPage 选定集数
 
 播放退出时，已选定文件的 BT 会话可以转成后台任务；`Downloads` 接管会话与
 事件队列，继续在后台下载。所有 BT 任务共享一个进程级 librqbit `Session`、
-tokio runtime、DHT 和 listener，全局限速只设在共享会话上；任务独立停止、选片
+tokio runtime、DHT 和 listener，BT 总限速只设在共享会话上；任务独立停止、选片
 和做种。同一 torrent 由 per-task lease 管理：每个任务登记自己的文件选择，
 `only_files` 取所有 lease 的并集，进度按各自选中的文件统计；最后一个 lease
 结束时才移除 torrent。下载完成后任务转入「做种中」，继续上传已有分片；不做种

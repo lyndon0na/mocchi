@@ -139,53 +139,11 @@ pub struct DownloadDraft {
     pub file_name: String,
 }
 
-/// 播放器当前占用带宽的前台传输；后台 BT 任务由下载管理器自行统计。
+/// 播放器当前 BT 会话的上传状态；后台 BT 任务由下载管理器自行统计。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ForegroundTransfers {
-    pub bt_download: bool,
     pub bt_upload: bool,
-    pub pikpak_download: bool,
     pub bt_upload_bytes_per_second: u64,
-}
-
-/// 全局限速分给播放器 PikPak 串流的份额；BT 由共享会话直接持有总额度。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct BandwidthShares {
-    pub pikpak_download: Option<u32>,
-}
-
-/// 按链路活跃度分配额度：活跃链路共享主要额度，空闲链路只保留探测额度。
-///
-/// 这里按活跃集合而不是瞬时速度比例分配，避免每次测速波动都改写 rqbit
-/// 限额并重置令牌桶。所有分额之和不会超过 `total`。
-fn split_reclaimed_bandwidth(total: Option<u32>, slots: &[Option<bool>]) -> Vec<Option<u32>> {
-    let Some(total) = total else {
-        return vec![None; slots.len()];
-    };
-    let legs = slots.iter().filter(|slot| slot.is_some()).count();
-    if legs == 0 {
-        return vec![None; slots.len()];
-    }
-    let probe = (u64::from(total) / (legs as u64 * 64)).max(1);
-    let idle = slots.iter().filter(|slot| **slot == Some(false)).count();
-    let active = legs - idle;
-    let idle_budget = probe.saturating_mul(idle as u64).min(u64::from(total));
-    let idle_share = idle_budget.checked_div(idle as u64).unwrap_or(0);
-    let active_budget = u64::from(total).saturating_sub(idle_share.saturating_mul(idle as u64));
-    let active_share = active_budget.checked_div(active as u64).unwrap_or(0);
-    slots
-        .iter()
-        .map(|slot| {
-            slot.map(|active_slot| {
-                let share = if active_slot {
-                    active_share
-                } else {
-                    idle_share
-                };
-                u32::try_from(share).unwrap_or(u32::MAX)
-            })
-        })
-        .collect()
 }
 
 struct Task {
@@ -276,7 +234,7 @@ pub struct Downloads {
     /// 由 `PlayerRust` 推送的当前历史快照，避免缓存库再开一份 `HistoryStore`。
     history: Vec<HistoryItem>,
     foreground: ForegroundTransfers,
-    /// 所有 BT 下载与 PikPak 串流共享的下载总量；`None` 表示不限速。
+    /// 所有 BT 下载共享的下载总量；`None` 表示不限速。
     download_limit_bps: Option<u32>,
     /// 所有 BT 上传共享的上传总量；`None` 表示不限速。
     upload_limit_bps: Option<u32>,
@@ -473,7 +431,6 @@ impl Downloads {
                 task.record.note = format!("做种启动失败：{reason}");
             }
         }
-        self.rebalance_bandwidth();
     }
 
     /// 接收播放器当前的内存历史；只有影响缓存归组的字段变化时才标脏，
@@ -487,40 +444,17 @@ impl Downloads {
 
     pub fn set_download_limit_bps(&mut self, limit: Option<u32>) {
         self.download_limit_bps = limit;
-        self.rebalance_bandwidth();
+        set_shared_limits(self.download_limit_bps, self.upload_limit_bps);
     }
 
     pub fn set_upload_limit_bps(&mut self, limit: Option<u32>) {
         self.upload_limit_bps = limit;
-        self.rebalance_bandwidth();
+        set_shared_limits(self.download_limit_bps, self.upload_limit_bps);
     }
 
-    /// 更新播放器前台传输状态，并按全局总量重新分配所有活跃链路。
-    pub fn plan_bandwidth(&mut self, foreground: ForegroundTransfers) -> BandwidthShares {
+    /// 更新播放器前台 BT 会话的上传统计。
+    pub fn set_foreground_transfers(&mut self, foreground: ForegroundTransfers) {
         self.foreground = foreground;
-        self.rebalance_bandwidth()
-    }
-
-    /// BT 的所有 torrent 共用一个 Session，因此这里只把全局额度分成
-    /// 「BT」与「PikPak」两份；BT 内部不再按任务拆额度。
-    pub fn rebalance_bandwidth(&mut self) -> BandwidthShares {
-        let foreground = self.foreground;
-        let bt_download =
-            foreground.bt_download || self.tasks.iter().any(|task| task.record.status.active());
-        let bt_session =
-            foreground.bt_upload || self.tasks.iter().any(|task| task.record.status.running());
-        let download_shares = split_reclaimed_bandwidth(
-            self.download_limit_bps,
-            &[
-                bt_session.then_some(bt_download),
-                foreground.pikpak_download.then_some(true),
-            ],
-        );
-        set_shared_limits(download_shares[0], self.upload_limit_bps);
-
-        BandwidthShares {
-            pikpak_download: download_shares[1],
-        }
     }
 
     fn bt_config() -> BtConfig {
@@ -594,7 +528,6 @@ impl Downloads {
             });
         }
         self.json.dirty = true;
-        self.rebalance_bandwidth();
         self.save_now();
         id
     }
@@ -844,7 +777,6 @@ impl Downloads {
         if self.dirty && self.saved_at.elapsed() >= SAVE_INTERVAL {
             self.save_now();
         }
-        self.rebalance_bandwidth();
         changed
     }
 
@@ -1399,7 +1331,6 @@ impl Downloads {
             }
         }
         self.json.dirty = true;
-        self.rebalance_bandwidth();
         self.save_now();
     }
 
@@ -1902,104 +1833,6 @@ mod tests {
             subtitle_dir: root.join("subs"),
             subtitle_tags: Vec::new(),
         }
-    }
-
-    #[test]
-    fn global_bandwidth_splits_between_bt_and_pikpak() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut downloads = Downloads {
-            path: dir.path().join("downloads.json"),
-            tasks: vec![
-                task("magnet:?xt=urn:btih:one", DownloadStatus::Downloading),
-                task("magnet:?xt=urn:btih:two", DownloadStatus::Downloading),
-                task("magnet:?xt=urn:btih:seed", DownloadStatus::Seeding),
-            ],
-            history: Vec::new(),
-            foreground: ForegroundTransfers::default(),
-            download_limit_bps: Some(1200),
-            upload_limit_bps: Some(900),
-            json: TaskJsonCache::default(),
-            resources: Vec::new(),
-            library_json: String::from("[]"),
-            cache_keys: HashSet::new(),
-            library_dirty: false,
-            library_view_dirty: false,
-            seed_refreshed_at: Instant::now(),
-            seed_stats_dirty: false,
-            dirty: false,
-            saved_at: Instant::now(),
-        };
-
-        let shares = downloads.plan_bandwidth(ForegroundTransfers {
-            bt_download: true,
-            bt_upload: true,
-            pikpak_download: true,
-            bt_upload_bytes_per_second: 0,
-        });
-
-        // 所有 BT 任务共用一个 Session，只与 PikPak 平分下载额度。
-        assert_eq!(shares.pikpak_download, Some(600));
-    }
-
-    #[test]
-    fn disabled_bandwidth_does_not_reserve_a_share() {
-        assert_eq!(
-            split_reclaimed_bandwidth(None, &[Some(true), Some(false)]),
-            [None, None]
-        );
-        assert_eq!(
-            split_reclaimed_bandwidth(Some(10), &[Some(true), Some(true)]),
-            [Some(5), Some(5)]
-        );
-        assert_eq!(
-            split_reclaimed_bandwidth(Some(10), &[]),
-            Vec::<Option<u32>>::new()
-        );
-    }
-
-    #[test]
-    fn bandwidth_reclaims_an_idle_pikpak_share_for_bt() {
-        let shares = split_reclaimed_bandwidth(Some(3000), &[Some(true), Some(false)]);
-        assert_eq!(shares, [Some(2977), Some(23)]);
-        assert!(
-            shares.iter().flatten().copied().sum::<u32>() <= 3000,
-            "{shares:?}"
-        );
-        assert!(shares[0].unwrap() > 3000 / 2);
-    }
-
-    #[test]
-    fn bandwidth_gives_idle_links_a_probe_share() {
-        let shares = split_reclaimed_bandwidth(Some(2048), &[Some(false), Some(false)]);
-        assert_eq!(shares, [Some(16), Some(16)]);
-        assert!(shares.iter().flatten().all(|share| *share > 0));
-        assert!(
-            shares.iter().flatten().copied().sum::<u32>() <= 2048,
-            "{shares:?}"
-        );
-        assert_eq!(
-            split_reclaimed_bandwidth(Some(2048), &[None, Some(false)]),
-            [None, Some(32)]
-        );
-    }
-
-    #[test]
-    fn shared_bandwidth_prioritizes_active_legs() {
-        let shares = split_reclaimed_bandwidth(Some(2048), &[Some(true), Some(false)]);
-        assert_eq!(shares, [Some(2032), Some(16)]);
-        assert!(
-            shares.iter().flatten().copied().sum::<u32>() <= 2048,
-            "{shares:?}"
-        );
-
-        assert_eq!(
-            split_reclaimed_bandwidth(Some(2048), &[Some(false), Some(false)]),
-            [Some(16), Some(16)]
-        );
-        assert_eq!(
-            split_reclaimed_bandwidth(Some(2048), &[None, Some(true)]),
-            [None, Some(2048)]
-        );
     }
 
     #[test]

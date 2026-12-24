@@ -12,7 +12,7 @@ use ani_bt::{
 };
 
 use crate::cache_scan::{CacheRangeScanner, CacheScanJob};
-use crate::downloads::{self, BandwidthShares, DownloadDraft, ForegroundTransfers};
+use crate::downloads::{self, DownloadDraft, ForegroundTransfers};
 use crate::history::{is_finished, HistoryItem, HistoryStore};
 use crate::media::{
     episode_key, episode_number, is_magnet, playback_episode, resource_display_name,
@@ -799,11 +799,10 @@ fn speed_text(bytes_per_second: u64) -> String {
     }
 }
 
-fn plan_transfer_bandwidth(foreground: ForegroundTransfers) -> BandwidthShares {
-    downloads::service()
-        .lock()
-        .map(|mut manager| manager.plan_bandwidth(foreground))
-        .unwrap_or_default()
+fn update_foreground_transfers(foreground: ForegroundTransfers) {
+    if let Ok(mut manager) = downloads::service().lock() {
+        manager.set_foreground_transfers(foreground);
+    }
 }
 
 fn bt_status_text(progress: f64, bytes_per_second: u64, note: &str) -> String {
@@ -917,20 +916,8 @@ impl PlayerRust {
 
     fn foreground_transfers(&self) -> ForegroundTransfers {
         ForegroundTransfers {
-            bt_download: self.bt_active && self.bt.is_some() && !self.local_cache_complete,
             bt_upload: self.bt_active && self.bt.is_some(),
-            pikpak_download: self.pikpak_proxy.is_some(),
             bt_upload_bytes_per_second: self.bt_upload_speed,
-        }
-    }
-
-    fn apply_bandwidth_shares(&mut self, foreground: ForegroundTransfers, shares: BandwidthShares) {
-        if let Some(proxy) = self.pikpak_proxy.as_ref() {
-            proxy.set_download_limit_bps(if foreground.pikpak_download {
-                shares.pikpak_download
-            } else {
-                None
-            });
         }
     }
 
@@ -1469,13 +1456,6 @@ impl PlayerRust {
                             )
                         })
                         .unwrap_or(false);
-                    let proxy_download_limit = if stream_disabled {
-                        None
-                    } else {
-                        let mut foreground = self.foreground_transfers();
-                        foreground.pikpak_download = true;
-                        plan_transfer_bandwidth(foreground).pikpak_download
-                    };
                     let play_url = if stream_disabled {
                         eprintln!("[ani-qt] ANI_PIKPAK_STREAM 已关闭本地多连接串流，使用直链");
                         settings.cache_pause_wait = Some(0.5);
@@ -1487,7 +1467,7 @@ impl PlayerRust {
                             &file_name,
                             prime,
                             relink,
-                            proxy_download_limit,
+                            None,
                         ) {
                             Ok(proxy) => {
                                 let local = proxy.url().to_owned();
@@ -2007,15 +1987,12 @@ impl qobject::Player {
             queue.clear();
         }
         drop(rust);
-        self.as_mut().sync_bandwidth();
+        self.as_mut().sync_foreground_transfers();
     }
 
-    fn sync_bandwidth(mut self: Pin<&mut Self>) {
+    fn sync_foreground_transfers(self: Pin<&mut Self>) {
         let foreground = self.as_ref().rust().foreground_transfers();
-        let shares = plan_transfer_bandwidth(foreground);
-        self.as_mut()
-            .rust_mut()
-            .apply_bandwidth_shares(foreground, shares);
+        update_foreground_transfers(foreground);
     }
 
     /// 结束当前会话：先落历史，再停 mpv、PikPak 与 BT。
@@ -2813,13 +2790,10 @@ impl qobject::Player {
             local_cache(&BtConfig::from_env(), &source, episode_hint).is_complete();
 
         let foreground = ForegroundTransfers {
-            bt_download: !local_cache_complete,
             bt_upload: true,
-            pikpak_download: false,
             bt_upload_bytes_per_second: 0,
         };
-        // 先更新共享 BT 会话与 PikPak 的全局额度，再把 BT 会话挂到该会话上。
-        let _ = plan_transfer_bandwidth(foreground);
+        update_foreground_transfers(foreground);
         let mut config = BtConfig::from_env();
         let preferred = PreferredLanguage::parse(&self.sub_lang.to_string()).tags();
         if !preferred.names.is_empty() {
@@ -3197,7 +3171,7 @@ impl qobject::Player {
         if let Ok(mut manager) = downloads::service().lock() {
             manager.set_download_limit_bps(limit);
         }
-        self.as_mut().sync_bandwidth();
+        self.as_mut().sync_foreground_transfers();
         self.as_mut().notify();
     }
 
@@ -3214,7 +3188,7 @@ impl qobject::Player {
         if let Ok(mut manager) = downloads::service().lock() {
             manager.set_upload_limit_bps(limit);
         }
-        self.as_mut().sync_bandwidth();
+        self.as_mut().sync_foreground_transfers();
         self.as_mut().notify();
     }
 
@@ -3611,7 +3585,7 @@ impl qobject::Player {
                 self.as_mut().start_auto_candidate(index, None);
             }
         }
-        self.as_mut().sync_bandwidth();
+        self.as_mut().sync_foreground_transfers();
         if changed {
             self.as_mut().notify();
         }
