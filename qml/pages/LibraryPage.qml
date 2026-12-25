@@ -936,9 +936,7 @@ Item {
                 continue
             }
             var previous = history[current]
-            if (entry.episode < previous.episode - 0.01
-                    || (Math.abs(entry.episode - previous.episode) < 0.01
-                        && entry.updated_at > previous.updated_at))
+            if (entry.updated_at > previous.updated_at)
                 picked[group] = k
         }
 
