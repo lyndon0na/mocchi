@@ -456,8 +456,12 @@ Item {
 
             Rectangle {
                 Layout.alignment: Qt.AlignVCenter
+                // 可收缩但不超过原设计宽度：窗口缩到最小时标题栏不会把整页撑宽，
+                // 网格才能照常降列，而不是右侧被裁掉。
+                Layout.fillWidth: true
                 Layout.preferredWidth: 210
                 Layout.minimumWidth: 120
+                Layout.maximumWidth: 210
                 Layout.preferredHeight: 32
                 radius: theme.radiusButton
                 color: theme.chipSurface
