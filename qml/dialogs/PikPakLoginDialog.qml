@@ -40,7 +40,7 @@ Dialog {
 
         Label {
             Layout.fillWidth: true
-            text: "登录后可以把磁力秒传到 PikPak，并获取播放直链。账号只在本机使用。"
+            text: "登录后可用 PikPak 秒传并获取播放直链。"
             color: dialog.theme.textSecondary
             font.pixelSize: dialog.theme.fontBody
             wrapMode: Text.Wrap
@@ -108,7 +108,7 @@ Dialog {
                 linkColor: dialog.theme.accent
                 font.pixelSize: dialog.theme.fontMeta
                 wrapMode: Text.Wrap
-                text: "在浏览器完成验证后，把页面给出的验证令牌粘贴到下面。"
+                text: "完成验证后粘贴页面给出的令牌。"
             }
 
             TextEdit {
@@ -166,8 +166,7 @@ Dialog {
 
         Label {
             Layout.fillWidth: true
-            text: "账号和密码只保存在系统钥匙串，用于令牌失效时自动重新登录；"
-                + "遇到人机验证仍需要你确认。"
+            text: "凭据仅保存在系统钥匙串；人机验证需手动确认。"
             color: dialog.theme.textMuted
             font.pixelSize: dialog.theme.fontMeta
             wrapMode: Text.Wrap

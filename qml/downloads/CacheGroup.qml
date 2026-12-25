@@ -141,7 +141,14 @@ Rectangle {
         else if (/cht|繁體|繁体/i.test(text))
             parts.push("繁中")
 
-        return parts.length > 0 ? parts.join(" · ") : "本地缓存文件"
+        return parts.join(" · ")
+    }
+
+    function fileDetail(entry) {
+        var meta = fileMeta(entry)
+        if (group.statusColumnWidth > 0)
+            return meta
+        return meta.length > 0 ? meta + " · " + statusText(entry) : statusText(entry)
     }
 
     function statusText(entry) {
@@ -386,9 +393,7 @@ Rectangle {
 
                         Label {
                             Layout.fillWidth: true
-                            text: group.fileMeta(modelData)
-                                  + (group.statusColumnWidth > 0
-                                     ? "" : " · " + group.statusText(modelData))
+                            text: group.fileDetail(modelData)
                             color: group.theme.textMuted
                             font.pixelSize: group.theme.fontCaption
                             elide: Text.ElideRight
@@ -520,7 +525,7 @@ Rectangle {
             spacing: group.theme.gapSm
 
             Label {
-                text: group.fileItems.length + " 个文件 · 总大小 "
+                text: group.fileItems.length + " 个文件 · "
                       + group.formatBytes(group.item ? group.item.total_bytes : 0)
                 color: group.theme.textMuted
                 font.pixelSize: group.theme.fontMeta
@@ -654,13 +659,6 @@ Rectangle {
 
             Label {
                 Layout.fillWidth: true
-                text: "将删除本地缓存文件："
-                color: group.theme.textSecondary
-                font.pixelSize: group.theme.fontBody
-            }
-
-            Label {
-                Layout.fillWidth: true
                 text: group.pendingDelete ? group.pendingDelete.file_name : ""
                 color: group.theme.textPrimary
                 font.pixelSize: group.theme.fontBody
@@ -671,7 +669,7 @@ Rectangle {
 
             Label {
                 Layout.fillWidth: true
-                text: "删除后需要重新下载才能播放。"
+                text: "删除后需重新下载"
                 color: group.theme.textMuted
                 font.pixelSize: group.theme.fontMeta
                 wrapMode: Text.Wrap

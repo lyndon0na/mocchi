@@ -225,7 +225,7 @@ Item {
     readonly property string loadingSubtitle: {
         if (episodeSearchBusy)
             return displayTitle.length > 0
-                ? displayTitle : qsTr("正在查询已启用的资源站，命中后自动探测缓存并起播")
+                ? displayTitle : enabledSourceSummary
         if (backend !== null && backend.resolving && backend.resolveStatus.length > 0)
             return backend.resolveStatus
         if (backend !== null && backend.btActive && backend.btStatus.length > 0)
@@ -245,7 +245,7 @@ Item {
     readonly property string loadingSourceDetail: {
         if (episodeSearchBusy) {
             if (searchCandidates.length > 0)
-                return qsTr("已找到 %1 条候选，仍在查询其他资源站")
+                return qsTr("%1 条候选 · 继续检索")
                     .arg(searchCandidates.length)
             return enabledSourceSummary
         }
@@ -256,7 +256,7 @@ Item {
             return qsTr("已找到 %1 条候选").arg(sources.length)
         if (backend !== null && backend.resourceName.length > 0)
             return qsTr("正在加载：%1").arg(backend.resourceName)
-        return qsTr("正在直接加载所选资源")
+        return qsTr("加载所选资源")
     }
     readonly property string loadingCandidateStatus: {
         if (episodeSearchBusy)
@@ -297,17 +297,17 @@ Item {
         if (loadingCacheActive)
             return qsTr("BT 播放")
         if (episodeSearchBusy)
-            return qsTr("命中后自动选择 PikPak 播放或 BT 播放")
+            return qsTr("自动选择来源")
         return qsTr("等待候选资源")
     }
     readonly property string loadingCacheDetail: {
         if (loadingCacheActive && backend !== null && backend.btStatus.length > 0)
             return backend.btStatus
         if (loadingResolveActive)
-            return qsTr("取链完成后开始播放")
+            return qsTr("等待取链")
         if (episodeSearchBusy)
-            return qsTr("命中后自动取链或缓冲播放")
-        return qsTr("优先复用本地缓存")
+            return qsTr("等待候选")
+        return ""
     }
 
     function refreshSources() {
@@ -1491,13 +1491,6 @@ Item {
                     font.pixelSize: 16
                     font.weight: Font.DemiBold
                 }
-
-                Label {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    text: "打开本地文件，或粘贴磁力链接开始观看"
-                    color: page.theme.videoTextMuted
-                    font.pixelSize: 12
-                }
             }
 
             Row {
@@ -1894,15 +1887,6 @@ Item {
                             }
                         }
 
-                        Label {
-                            Layout.fillWidth: true
-                            visible: !page.episodeSearchBusy
-                                && page.loadingCandidates.length === 0
-                            text: "正在直接加载所选资源"
-                            color: page.theme.mediaTextMuted
-                            font.pixelSize: page.theme.fontCaption
-                            elide: Text.ElideRight
-                        }
                     }
                 }
             }

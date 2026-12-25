@@ -165,7 +165,7 @@ Rectangle {
 
             Label {
                 Layout.fillWidth: true
-                text: qsTr("0 = 贴顶部，100 = 底部默认位置，150 = 更靠下。")
+                text: qsTr("0 顶部 · 100 默认 · 150 更靠下")
                 color: panel.theme ? panel.theme.mediaTextMuted : "transparent"
                 font.pixelSize: panel.theme ? panel.theme.fontCaption : 11
                 wrapMode: Text.WordWrap

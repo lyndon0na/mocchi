@@ -125,7 +125,7 @@ Item {
         success: pageTheme.success
     })
 
-    // 更新时间线按播出日期分组；timelineItems 已按时间升序排好。
+    // 追番日历按播出日期分组；timelineItems 已按时间升序排好。
     readonly property var timelineGroups: {
         var groups = []
         var current = null
@@ -380,11 +380,8 @@ Item {
     function posterMeta(item) {
         var kind = item.kind || ""
         if (kind === "waiting") {
-            var day = item.day_short || ""
             if ((item.wait_time || "").length > 0)
-                return (day.length > 0 ? day + " " : "") + item.wait_time
-            if (day.length > 0)
-                return day
+                return item.wait_time
             return item.wait_line || item.status_line || ""
         }
         if (kind === "update") {
@@ -1362,34 +1359,22 @@ Item {
                         onRemoveRequested: page.hideItem(page.previewItem)
                     }
 
-                    Column {
+                    HomePosterShelf {
                         width: homeColumn.width
                         visible: page.upNextItems.length > 0
-                        spacing: 9
-
-                        Text {
-                            text: "接下来"
-                            color: pageTheme.textPrimary
-                            font.pixelSize: pageTheme.fontHomeHeading
-                            font.bold: true
+                        items: page.upNextItems
+                        selectedKey: page.activeSelectedKey
+                        showRemove: true
+                        theme: pageTheme
+                        onItemPlayRequested: function (item) {
+                            page.playItem(item)
                         }
-
-                        HomePosterShelf {
-                            width: parent.width
-                            items: page.upNextItems
-                            selectedKey: page.activeSelectedKey
-                            showRemove: true
-                            theme: pageTheme
-                            onItemPlayRequested: function (item) {
-                                page.playItem(item)
-                            }
-                            onItemOpenRequested: function (item) {
-                                if (item && item.subject_id > 0)
-                                    page.openSubjectRequested(item.subject_id)
-                            }
-                            onItemRemoveRequested: function (item) {
-                                page.removeShelfItem(item)
-                            }
+                        onItemOpenRequested: function (item) {
+                            if (item && item.subject_id > 0)
+                                page.openSubjectRequested(item.subject_id)
+                        }
+                        onItemRemoveRequested: function (item) {
+                            page.removeShelfItem(item)
                         }
                     }
 
@@ -1399,7 +1384,7 @@ Item {
                         spacing: 9
 
                         Text {
-                            text: "追番更新时间线"
+                            text: "追番日历"
                             color: pageTheme.textPrimary
                             font.pixelSize: pageTheme.fontHomeHeading
                             font.bold: true
@@ -1427,7 +1412,7 @@ Item {
                             spacing: 8
 
                             Text {
-                                text: "稍后补完"
+                                text: "待看"
                                 color: pageTheme.textPrimary
                                 font.pixelSize: pageTheme.fontHomeHeading
                                 font.bold: true

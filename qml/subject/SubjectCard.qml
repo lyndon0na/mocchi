@@ -35,7 +35,7 @@ Item {
         var total = card.item.eps || 0
         var watched = card.item.ep_status || 0
         if (watched <= 0)
-            return total > 0 ? "未观看" : ""
+            return ""
         if (total > 0 && watched >= total)
             return "已看完"
         if (total > 0)

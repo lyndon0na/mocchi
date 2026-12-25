@@ -57,7 +57,7 @@ Dialog {
         Label {
             Layout.fillWidth: true
             visible: dialog.episodeType !== 0
-            text: "自动搜源目前只支持本篇；SP / OP / ED 请用本地文件或粘贴磁力。"
+            text: "自动搜源仅支持本篇；SP / OP / ED 请用本地文件或磁力。"
             color: dialog.theme.textMuted
             font.pixelSize: dialog.theme.fontBody
             wrapMode: Text.Wrap
@@ -79,9 +79,7 @@ Dialog {
 
             Label {
                 Layout.fillWidth: true
-                text: dialog.backend && dialog.backend.pikpakEnabled
-                    ? "按现有排序选一条；先查 PikPak 缓存，启动失败最多自动换一条"
-                    : "按现有排序选一条；PikPak 已关闭，直接通过 BT 播放"
+                text: "按当前排序自动选择"
                 color: dialog.theme.textMuted
                 font.pixelSize: dialog.theme.fontMeta
                 elide: Text.ElideRight
@@ -255,7 +253,7 @@ Dialog {
                 && dialog.releases.length === 0
             text: dialog.source && dialog.source.note.length > 0
                 ? dialog.source.note
-                : "没有找到本集资源。可以换一个字幕组标题重试，或直接粘贴磁力。"
+                : "没有找到本集资源"
             color: dialog.theme.textMuted
             font.pixelSize: dialog.theme.fontBody
             wrapMode: Text.Wrap

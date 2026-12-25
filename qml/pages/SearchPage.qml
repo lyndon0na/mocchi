@@ -573,7 +573,7 @@ Item {
                         Layout.fillHeight: true
                         padding: 0
                         background: Rectangle { color: "transparent" }
-                        placeholderText: "搜索番剧名、原名或别名，回车搜索"
+                        placeholderText: "搜索番剧名、原名或别名"
                         placeholderTextColor: page.theme.textMuted
                         color: page.theme.textPrimary
                         selectionColor: page.theme.accent
@@ -1005,7 +1005,7 @@ Item {
                         Label {
                             visible: !page.singleYearSelected
                             height: 28
-                            text: "选择单一年份后可限定季度"
+                            text: "先选择单一年份"
                             color: theme.textMuted
                             font.pixelSize: theme.fontCaption
                             verticalAlignment: Text.AlignVCenter
@@ -1251,7 +1251,7 @@ Item {
             visible: !page.searchMode && !page.browseMode
                 && page.feedTotal() === 0 && !bangumi.exploreBusy
                 && bangumi.exploreError.length > 0
-            title: "探索内容暂时加载失败"
+            title: "加载失败"
             detail: bangumi.exploreError
             actionText: "重试"
             onAction: bangumi.explore()
@@ -1264,8 +1264,8 @@ Item {
             visible: !page.searchMode && !page.browseMode
                 && page.feedTotal() === 0 && !bangumi.exploreBusy
                 && bangumi.exploreError.length === 0
-            title: "暂时没有可展示的内容"
-            detail: "点右上角的筛选按钮浏览全部番剧，或直接搜索。"
+            title: "暂无内容"
+            detail: "用筛选查看全部番剧，或直接搜索。"
         }
 
         StatusView {
@@ -1274,7 +1274,7 @@ Item {
             theme: page.theme
             visible: page.searchMode && page.items.length === 0 && !bangumi.searchBusy
             title: "没有找到匹配的番剧"
-            detail: "换一个中文名、日文名或别名再试试。"
+            detail: "换个名称或别名再试。"
         }
 
         StatusView {
@@ -1284,8 +1284,7 @@ Item {
             visible: page.browseMode && !page.searchMode
                 && page.browseItems.length === 0 && !page.resultBusy
                 && bangumi.browseError.length > 0
-            title: "筛选结果加载失败"
-            detail: "请检查网络后重试。"
+            title: "筛选加载失败"
             actionText: "重试"
             onAction: page.reloadBrowse()
         }
@@ -1298,7 +1297,7 @@ Item {
                 && page.browseItems.length === 0 && !page.resultBusy
                 && bangumi.browseError.length === 0
             title: "没有符合条件的番剧"
-            detail: "放宽或修改筛选条件，也可以返回推荐看看。"
+            detail: "调整筛选条件，或返回推荐。"
             actionText: "返回推荐"
             onAction: page.exitBrowse()
         }

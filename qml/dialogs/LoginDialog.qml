@@ -26,7 +26,7 @@ Dialog {
 
         Label {
             Layout.fillWidth: true
-            text: "登录后可以读取你的在看、想看与收藏状态。"
+            text: "读取 Bangumi 观看状态与收藏。"
             color: dialog.theme.textSecondary
             font.pixelSize: dialog.theme.fontBody
             wrapMode: Text.Wrap
@@ -43,7 +43,7 @@ Dialog {
         Label {
             Layout.fillWidth: true
             visible: !dialog.bangumi.authAvailable
-            text: "当前构建未配置 OAuth 凭据，请使用下方 Access Token 登录。"
+            text: "未配置 OAuth，请使用 Access Token 登录。"
             color: dialog.theme.textMuted
             font.pixelSize: dialog.theme.fontMeta
             wrapMode: Text.Wrap
@@ -79,7 +79,7 @@ Dialog {
             linkColor: dialog.theme.accent
             font.pixelSize: dialog.theme.fontMeta
             wrapMode: Text.Wrap
-            text: "可以在 <a href=\"https://next.bgm.tv/demo/access-token\">next.bgm.tv/demo/access-token</a> 生成个人令牌。令牌只保存在系统钥匙串中。"
+            text: "在 <a href=\"https://next.bgm.tv/demo/access-token\">next.bgm.tv/demo/access-token</a> 生成令牌；仅保存在系统钥匙串。"
             onLinkActivated: function (link) { Qt.openUrlExternally(link) }
         }
 

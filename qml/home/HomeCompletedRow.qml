@@ -23,7 +23,7 @@ Rectangle {
         var total = row.item.total_episodes || 0
         var watched = Math.max(0, Math.round(row.item.ep_status || 0))
         if (total > 0)
-            return "已看 " + watched + " / " + total + " 集 · 已看完"
+            return watched + " / " + total + " 集"
         return "已看完"
     }
 

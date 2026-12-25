@@ -43,9 +43,9 @@ Dialog {
         Label {
             Layout.fillWidth: true
             text: dialog.backend && dialog.backend.btPickerHint > 0
-                ? "已定位到第 " + dialog.backend.btPickerHint
-                    + " 集，也可以改选其他集。选择后自动开始播放。"
-                : "请选择要播放的集数；只会下载并播放选中的一集。"
+                ? "已定位第 " + dialog.backend.btPickerHint
+                    + " 集，可改选；选择后开始播放。"
+                : "仅下载并播放所选一集。"
             color: dialog.theme.textSecondary
             font.pixelSize: dialog.theme.fontBody
             wrapMode: Text.Wrap

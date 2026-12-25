@@ -199,15 +199,14 @@ Rectangle {
         case "seeding":
             return "做种中 · " + peerText(item.peers, item.leechers)
                     + " · ↑ " + formatSpeed(item.upload_bytes_per_second)
-                    + " · " + seedDiagnostics(item)
         case "complete":
             return "已完成 · " + formatBytes(item.total_bytes)
         case "paused":
             return item.note.length > 0 ? item.note : "已暂停"
         case "cancelled":
-            return item.note.length > 0 ? item.note : "已取消，可继续"
+            return item.note.length > 0 ? item.note : "已取消"
         case "interrupted":
-            return item.error.length > 0 ? item.error : "已中断，可继续"
+            return item.error.length > 0 ? item.error : "已中断"
         case "failed":
             return item.error.length > 0 ? item.error : "下载失败"
         default:
@@ -327,6 +326,18 @@ Rectangle {
                 font.pixelSize: row.theme.fontMeta
                 elide: Text.ElideRight
                 maximumLineCount: 1
+
+                HoverHandler {
+                    id: statusHover
+                }
+
+                ToolTip.text: row.item && row.item.status === "seeding"
+                              ? row.seedDiagnostics(row.item) : ""
+                ToolTip.delay: 650
+                ToolTip.visible: statusHover.hovered
+                                 && row.item !== null
+                                 && row.item !== undefined
+                                 && row.item.status === "seeding"
             }
         }
 

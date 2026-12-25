@@ -288,8 +288,7 @@ Item {
 
                             Label {
                                 Layout.fillWidth: true
-                                text: "开启后，搜索、探索与筛选浏览会包含 NSFW 条目；NSFW 封面默认模糊，可关闭。"
-                                      + "详情页内的封面不模糊。Bangumi 接口需要登录后才能返回 NSFW 内容。"
+                                text: "搜索、探索与筛选生效；需登录 Bangumi；详情页封面不模糊。"
                                 color: theme.textMuted
                                 font.pixelSize: theme.fontMeta
                                 wrapMode: Text.Wrap
@@ -342,8 +341,7 @@ Item {
 
                                 Label {
                                     Layout.fillWidth: true
-                                    text: "磁力播放优先通过 PikPak 秒传取链；未登录、没有缓存或取链失败时自动回退 BT。"
-                                          + "关闭后已保存的 PikPak 账号仍会保留。"
+                                    text: "取链失败时自动回退 BT；关闭后保留账号。"
                                     color: theme.textMuted
                                     font.pixelSize: theme.fontMeta
                                     wrapMode: Text.Wrap
@@ -430,7 +428,7 @@ Item {
                             Label {
                                 Layout.fillWidth: true
                                 visible: page.pikpak.loggedIn
-                                text: "连接正常，可以秒传取链"
+                                text: "连接正常"
                                 color: theme.success
                                 font.pixelSize: theme.fontMeta
                             }
@@ -438,8 +436,8 @@ Item {
                             Label {
                                 Layout.fillWidth: true
                                 text: page.pikpak.credentialsSaved
-                                    ? "账号和密码已自动保存在系统钥匙串，令牌过期会自动重登；清空账号就不再使用 PikPak。"
-                                    : "填入账号和密码后会自动保存到系统钥匙串；清空账号就不再使用 PikPak。"
+                                    ? "凭据已保存到系统钥匙串；清空账号即停用。"
+                                    : "填写后自动保存到系统钥匙串。"
                                 color: theme.textMuted
                                 font.pixelSize: theme.fontMeta
                                 wrapMode: Text.Wrap
@@ -466,7 +464,7 @@ Item {
 
                                 Label {
                                     Layout.fillWidth: true
-                                    text: "在浏览器完成验证后，把页面给出的验证令牌粘贴到下面。"
+                                    text: "完成验证后粘贴令牌。"
                                     color: theme.textMuted
                                     font.pixelSize: theme.fontMeta
                                     wrapMode: Text.Wrap
@@ -609,9 +607,7 @@ Item {
 
                             Label {
                                 Layout.fillWidth: true
-                                text: "仅限制 BT 传输，不影响 PikPak 串流。所有 BT 下载与"
-                                      + "播放任务共享下载额度，所有 BT 上传共享上传额度，"
-                                      + "调整后立即生效。"
+                                text: "仅限制 BT，不影响 PikPak；BT 任务共享额度，立即生效。"
                                 color: theme.textMuted
                                 font.pixelSize: theme.fontMeta
                                 wrapMode: Text.Wrap
@@ -670,7 +666,7 @@ Item {
 
                                     width: btPeerBlacklistScroll.availableWidth
                                     padding: 8
-                                    placeholderText: "每行一个指纹，例如 -XL0018- 或 client:Xunlei\n# 可写注释；不区分大小写"
+                                    placeholderText: "每行一个指纹，如 -XL0018- 或 client:Xunlei；# 注释，不区分大小写"
                                     placeholderTextColor: page.theme.textMuted
                                     color: page.theme.textPrimary
                                     selectionColor: page.theme.accent
@@ -694,9 +690,7 @@ Item {
 
                             Label {
                                 Layout.fillWidth: true
-                                text: "匹配 BitTorrent 握手的 peer_id、40 位十六进制 peer_id，"
-                                      + "以及扩展握手里的客户端名。默认已预置常见吸血端；"
-                                      + "清空后不启用，保存后对新连接生效。"
+                                text: "匹配 peer_id 与客户端名；清空即停用，仅对新连接生效。"
                                 color: theme.textMuted
                                 font.pixelSize: theme.fontMeta
                                 wrapMode: Text.Wrap
@@ -762,7 +756,7 @@ Item {
 
                                 Label {
                                     Layout.fillWidth: true
-                                    text: "在 GPU 上处理画面，不改变字幕；设置会记住，播放中也能在控制栏切换。"
+                                    text: "仅处理画面，不改字幕；播放中可切换。"
                                     color: theme.textMuted
                                     font.pixelSize: theme.fontMeta
                                     wrapMode: Text.Wrap
@@ -872,8 +866,7 @@ Item {
 
                             Label {
                                 Layout.fillWidth: true
-                                text: "音轨默认使用视频自身的默认轨；字幕默认跟随当前系统语言。"
-                                      + "手动指定只影响下次开播。"
+                                text: "手动选择仅影响下次开播。"
                                 color: theme.textMuted
                                 font.pixelSize: theme.fontMeta
                                 wrapMode: Text.Wrap
@@ -904,7 +897,7 @@ Item {
                                 Layout.fillWidth: true
                                 theme: page.theme
                                 enabled: page.backend ? page.backend.autoMarkWatched : false
-                                text: "未收藏时也在本机记录已看（电影直接加入看过）"
+                                text: "未收藏时也记已看（电影同样）"
                                 checked: page.backend ? page.backend.localWatchUncollected : true
                                 onToggled: if (page.backend)
                                     page.backend.setLocalWatchUncollected(checked)
@@ -956,22 +949,6 @@ Item {
                             anchors.topMargin: theme.gapMd
                             anchors.bottomMargin: theme.gapMd
                             spacing: theme.gapSm
-
-                            Label {
-                                Layout.fillWidth: true
-                                text: "按 Bangumi ID 查询的主源默认开启；按标题搜索的备用站资源通常已被主源覆盖，"
-                                    + "默认关闭。可按需独立开关每个站点。"
-                                color: theme.textSecondary
-                                font.pixelSize: theme.fontBody
-                                wrapMode: Text.Wrap
-                                lineHeight: 1.4
-                            }
-
-                            Rectangle {
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: 1
-                                color: theme.hairline
-                            }
 
                             KSwitch {
                                 Layout.fillWidth: true
@@ -1091,7 +1068,7 @@ Item {
 
                             Label {
                                 Layout.fillWidth: true
-                                text: "观看历史、BT 缓存与 Bangumi 离线数据都只保存在本机。"
+                                text: "观看历史、缓存与离线数据仅存本机。"
                                 color: theme.textSecondary
                                 font.pixelSize: theme.fontBody
                                 wrapMode: Text.Wrap
@@ -1099,7 +1076,7 @@ Item {
 
                             Label {
                                 Layout.fillWidth: true
-                                text: "缓存不会自动清理；可在下载页删除单集缓存，或直接删除 ~/.cache/ani-qt。"
+                                text: "缓存不自动清理；可在下载页删除，或清理 ~/.cache/ani-qt。"
                                 color: theme.textMuted
                                 font.pixelSize: theme.fontMeta
                                 wrapMode: Text.Wrap
@@ -1148,7 +1125,7 @@ Item {
 
                             Label {
                                 Layout.fillWidth: true
-                                text: "Bangumi 番剧库与 BT / PikPak 播放器 · GPL-3.0-or-later"
+                                text: "GPL-3.0-or-later"
                                 color: theme.textMuted
                                 font.pixelSize: theme.fontMeta
                                 wrapMode: Text.Wrap
@@ -1167,12 +1144,12 @@ Item {
 
     function anime4kHint(mode) {
         if (mode === 1)
-            return "A：适合大多数 1080p 动画，线条重建和锐化最强，GPU 占用最高。"
+            return "1080p 首选，锐化最强，GPU 占用最高。"
         if (mode === 2)
-            return "B：适合 720p 或噪点、振铃较多的资源，画面更柔和。"
+            return "适合 720p 或噪点资源，画面更柔和。"
         if (mode === 3)
-            return "C：适合低分辨率或本身干净的资源，是增强档里 GPU 占用最低的一档。"
-        return "当前不启用 Anime4K；GPU 占用最低。"
+            return "适合低清或干净片源，GPU 占用最低。"
+        return "未启用，GPU 占用最低。"
     }
 
     function submitPikPakCredentials() {

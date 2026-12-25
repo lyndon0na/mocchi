@@ -497,8 +497,7 @@ Item {
                 StatusView {
                     anchors.fill: parent
                     theme: mainRoot.theme
-                    title: "这个分类还没有剧集"
-                    detail: "换一个剧集分类看看，或稍后刷新。"
+                    title: "暂无剧集"
                 }
             }
 
@@ -555,16 +554,6 @@ Item {
                     color: mainRoot.theme.textPrimary
                     font.pixelSize: 14
                     font.bold: true
-                }
-
-                Text {
-                    anchors.left: charactersBar.right
-                    anchors.leftMargin: 52
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: mainRoot.hasCharacters
-                    text: "共 " + mainRoot.characterTotal + " 位"
-                    color: mainRoot.theme.textMuted
-                    font.pixelSize: 10
                 }
 
                 Text {
@@ -770,16 +759,6 @@ Item {
                     color: mainRoot.theme.textPrimary
                     font.pixelSize: 14
                     font.bold: true
-                }
-
-                Text {
-                    anchors.left: relatedBar.right
-                    anchors.leftMargin: 94
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: mainRoot.hasRelated
-                    text: "关联作品 · 相似推荐"
-                    color: mainRoot.theme.textMuted
-                    font.pixelSize: 10
                 }
 
                 Rectangle {

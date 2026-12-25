@@ -549,7 +549,7 @@ Item {
                 id: sortButton
                 Layout.alignment: Qt.AlignVCenter
                 theme: page.theme
-                text: "排序：" + page.sortLabel(page.sortMode)
+                text: page.sortLabel(page.sortMode)
                 opened: sortPopup.opened
                 onClicked: sortPopup.open()
             }
@@ -559,10 +559,10 @@ Item {
                 visible: bangumi.loggedIn && page.items.length > 0
                 text: {
                     if (page.searchQuery.trim().length > 0)
-                        return "匹配 " + page.displayItems.length + " 部"
+                        return page.displayItems.length + " 部"
                     return page.items.length >= bangumi.collectionsTotal
                         ? "共 " + bangumi.collectionsTotal + " 部"
-                        : "已加载 " + page.items.length + " / 共 " + bangumi.collectionsTotal + " 部"
+                        : page.items.length + " / " + bangumi.collectionsTotal + " 部"
                 }
                 color: theme.textMuted
                 font.pixelSize: theme.fontMeta
@@ -633,8 +633,7 @@ Item {
                 anchors.fill: parent
                 theme: page.theme
                 visible: !bangumi.loggedIn && !bangumi.restoring
-                title: "登录 Bangumi 后查看收藏"
-                detail: "登录后可以按在看、想看、看过等状态浏览自己的番剧库。"
+                title: "登录后查看收藏"
                 actionText: "登录 Bangumi"
                 onAction: page.loginRequested()
             }
@@ -655,7 +654,7 @@ Item {
                     && !bangumi.busy && !bangumi.restoring
                     && bangumi.error.length === 0
                 title: page.emptyTitle()
-                detail: "可以在 Bangumi 网页端添加收藏，或在搜索页浏览番剧。"
+                detail: "在 Bangumi 网页端添加，或在搜索页浏览。"
             }
 
             StatusView {
@@ -665,7 +664,6 @@ Item {
                     && page.searchQuery.trim().length > 0
                     && page.displayItems.length === 0
                 title: "没有匹配的收藏"
-                detail: "当前分类里没有包含「" + page.searchQuery.trim() + "」的番剧。"
                 actionText: "清除搜索"
                 onAction: page.clearSearch()
             }

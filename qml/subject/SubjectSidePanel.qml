@@ -646,14 +646,6 @@ Item {
                     font.bold: true
                     font.letterSpacing: 0.7
                 }
-
-                Text {
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: "共 " + sidePanel.infoItems.length + " 项"
-                    color: sidePanel.theme.textMuted
-                    font.pixelSize: 10
-                }
             }
 
             Grid {

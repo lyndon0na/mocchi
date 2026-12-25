@@ -31,8 +31,6 @@ Item {
     })
     readonly property int seedingCount: page.downloads ? page.downloads.seedingCount : 0
     readonly property int pausedSeedCount: page.downloads ? page.downloads.pausedSeedCount : 0
-    readonly property real seedUploadedBytes: page.downloads ? page.downloads.seedUploadedBytes : 0
-    readonly property real seedUploadedSpeed: page.downloads ? page.downloads.seedUploadedSpeed : 0
     readonly property bool hasTasks: page.activeItems.length > 0
                                       || page.finishedItems.length > 0
     readonly property bool tasksSelected: page.selectedKey === "__tasks__"
@@ -41,34 +39,12 @@ Item {
     readonly property int navWidth: Math.max(200, Math.min(300,
                                                           Math.round(page.width * 0.24)))
 
-    function formatBytes(value) {
-        if (!isFinite(value) || value <= 0)
-            return "0 B"
-        var units = ["B", "KiB", "MiB", "GiB", "TiB"]
-        var amount = value
-        var unit = 0
-        while (amount >= 1024 && unit < units.length - 1) {
-            amount /= 1024
-            unit += 1
-        }
-        var digits = unit === 0 ? 0 : (amount >= 10 ? 0 : 1)
-        return amount.toFixed(digits) + " " + units[unit]
-    }
-
-    function formatSpeed(value) {
-        return page.formatBytes(value) + "/s"
-    }
-
     function summaryText() {
         var parts = ["下载中 " + page.activeItems.length,
                      "做种中 " + page.seedingCount,
                      "缓存 " + page.groups.length + " 部"]
         if (page.pausedSeedCount > 0)
             parts.push("暂停 " + page.pausedSeedCount)
-        if (page.seedUploadedBytes > 0)
-            parts.push("累计上传 " + page.formatBytes(page.seedUploadedBytes))
-        if (page.seedUploadedSpeed > 0)
-            parts.push("↑ " + page.formatSpeed(page.seedUploadedSpeed))
         return parts.join(" · ")
     }
 
@@ -251,7 +227,7 @@ Item {
 
                             Label {
                                 Layout.fillWidth: true
-                                text: "下载任务"
+                                text: "任务"
                                 color: theme.textPrimary
                                 font.pixelSize: theme.fontBody
                                 font.bold: true
@@ -315,7 +291,7 @@ Item {
                 Label {
                     Layout.fillWidth: true
                     visible: page.groups.length === 0
-                    text: "暂无本地缓存"
+                    text: "暂无缓存"
                     color: theme.textMuted
                     font.pixelSize: theme.fontMeta
                 }
@@ -376,7 +352,7 @@ Item {
 
                         Label {
                             visible: page.finishedItems.length > 0
-                            text: "下载记录"
+                            text: "记录"
                             color: theme.textSecondary
                             font.pixelSize: theme.fontSection
                             font.bold: true
@@ -435,7 +411,7 @@ Item {
 
                     Label {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        text: "还没有下载任务或本地缓存"
+                        text: "还没有下载或缓存"
                         color: theme.textPrimary
                         font.pixelSize: theme.fontSectionLarge
                         font.bold: true
@@ -443,7 +419,7 @@ Item {
 
                     Label {
                         width: parent.width
-                        text: "播放 BT 资源时直接离开播放器，未完成的下载会自动转入后台继续；下载完成后会留在「本地缓存」里做种，只上传本地已有分片。也可以在「更多」里手动选择「后台下载本集」。"
+                        text: "在播放器「更多」中选择「后台下载本集」"
                         color: theme.textMuted
                         font.pixelSize: theme.fontBody
                         horizontalAlignment: Text.AlignHCenter

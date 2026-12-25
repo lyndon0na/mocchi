@@ -1197,8 +1197,8 @@ Item {
         anchors.fill: parent
         theme: pageTheme
         visible: !page.subject && !bangumi.busy
-        title: "没有找到这个条目"
-        detail: "可能是网络问题，或条目已不可见。"
+        title: "未找到条目"
+        detail: "网络异常或条目不可见。"
         actionText: "重试"
         onAction: page.load()
     }
@@ -1643,7 +1643,7 @@ Item {
                 TextField {
                     id: recordField
                     Layout.fillWidth: true
-                    placeholderText: "写点短评（最多 380 字）"
+                    placeholderText: "短评（最多 380 字）"
                     maximumLength: 380
                     selectByMouse: true
                     color: pageTheme.textPrimary

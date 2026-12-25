@@ -445,13 +445,6 @@ Rectangle {
             spacing: panel.theme ? panel.theme.gapSm : 8
 
             Label {
-                text: "本集吐槽"
-                color: panel.theme ? panel.theme.textPrimary : "transparent"
-                font.pixelSize: panel.theme ? panel.theme.fontMeta : 12
-                font.bold: true
-            }
-
-            Label {
                 text: panel.comments.length > 0 ? panel.comments.length + " 条" : ""
                 color: panel.theme ? panel.theme.textMuted : "transparent"
                 font.pixelSize: panel.theme ? panel.theme.fontCaption : 11
@@ -662,7 +655,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
             visible: panel.commentsMode && panel.commentEpisodeId > 0
-            text: "在 bgm.tv 查看本集吐槽"
+            text: "查看 bgm.tv 评论"
             horizontalAlignment: Text.AlignHCenter
             color: panel.theme ? panel.theme.accent : "transparent"
             font.pixelSize: panel.theme ? panel.theme.fontCaption : 11
@@ -679,13 +672,6 @@ Rectangle {
             Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
             visible: !panel.commentsMode && !panel.sourceMode
             spacing: panel.theme ? panel.theme.gapSm : 8
-
-            Label {
-                text: "选集"
-                color: panel.theme ? panel.theme.textPrimary : "transparent"
-                font.pixelSize: panel.theme ? panel.theme.fontMeta : 12
-                font.bold: true
-            }
 
             Item { Layout.fillWidth: true }
 

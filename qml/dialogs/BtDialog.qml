@@ -36,8 +36,8 @@ Dialog {
         Label {
             Layout.fillWidth: true
             text: dialog.backend && dialog.backend.pikpakEnabled
-                ? "粘贴磁力链接后，优先通过 PikPak 秒传获取播放直链；未登录、没有缓存或取链失败时自动回退 BT。"
-                : "粘贴磁力链接后直接通过 BT 播放；PikPak 秒传已在设置中关闭。"
+                ? "优先 PikPak 秒传，失败回退 BT。"
+                : "通过 BT 播放。"
             color: dialog.theme.textSecondary
             font.pixelSize: dialog.theme.fontBody
             wrapMode: Text.Wrap
@@ -54,8 +54,8 @@ Dialog {
         Label {
             Layout.fillWidth: true
             text: dialog.backend && dialog.backend.pikpakEnabled
-                ? "BT 回退只下载当前视频和匹配的外挂字幕；PikPak 直链不含外挂字幕。"
-                : "BT 只下载当前视频和匹配的外挂字幕。"
+                ? "PikPak 直链不含外挂字幕；BT 会下载匹配字幕。"
+                : "BT 会下载匹配字幕。"
             color: dialog.theme.textMuted
             font.pixelSize: dialog.theme.fontMeta
             wrapMode: Text.Wrap
