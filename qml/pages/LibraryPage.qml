@@ -3,9 +3,9 @@ import io.ani 1.0
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// 继续：一条主推卡 + 待看 / 等更新 / 继续 / 已看完 / 本机播放 五段。
-// 所有展示文案（徽标、集数、相对时间）都在 rebuild() 里一次算好，
-// 卡片组件只负责画，不再各自解析日期。
+// 继续：全宽开放预览 + 无卡片海报架；待看与继续在书架里，等更新按
+// 日期排成横向时间线，已看完和本机播放默认折叠。所有展示文案
+// （徽标、集数、相对时间）都在 rebuild() 里一次算好，组件只负责画。
 Item {
     id: page
 
@@ -18,6 +18,11 @@ Item {
     property var timelineItems: []
     property var continueItems: []
     property var completedItems: []
+    property var previewItems: []
+    property var upNextItems: []
+    property var continueShelfItems: []
+    property bool completedExpanded: false
+    property bool localExpanded: false
     property string lastContinueJson: ""
     property string lastOnDeckJson: ""
     property string lastBacklogJson: ""
@@ -34,49 +39,31 @@ Item {
     signal loginRequested()
     signal browseLibraryRequested()
 
-    // 首页铺满主区域；宽屏优先增加列数和可见条数，不放大字号 / 封面。
-    readonly property real homeContentWidth: Math.max(0,
-        page.width - theme.gapLg * 2)
+    readonly property var previewItem: {
+        return page.previewItems.length > 0 ? page.previewItems[0] : null
+    }
 
-    // 待看只留活跃的：未看不超过 2 集，或最近 10 天有动静。
-    readonly property var pendingAll: {
-        var list = []
-        for (var i = 0; i < page.items.length; i++) {
-            var item = page.items[i]
-            if (item.kind === "waiting" || item.hidden)
-                continue
-            if (item.kind === "history") {
-                if (item.subject_id > 0)
-                    list.push(item)
-                continue
-            }
-            if (item.tight === true)
-                list.push(item)
+    // 开放预览只关心当前选中条目；详情异步回来后补齐简介、标签和评分。
+    readonly property var previewSubject: {
+        var item = page.previewItem
+        var id = item ? (item.subject_id || 0) : 0
+        if (!(id > 0) || !page.bangumi)
+            return null
+        try {
+            var value = JSON.parse(page.bangumi.subjectJson || "null")
+            if (!value || typeof value !== "object")
+                return null
+            return (value.id || 0) === id ? value : null
+        } catch (error) {
+            return null
         }
-        return list
     }
 
-    // 主推卡取待看里最近活动的一条；全是「等更新」时留空。
-    readonly property var heroItem: {
-        return page.pendingAll.length > 0 ? page.pendingAll[0] : null
-    }
+    readonly property string activeSelectedKey: page.previewItem
+        ? page.itemKey(page.previewItem) : ""
 
-    // 待看网格按列宽自然换行，活跃条目全部显示，不再只排一行。
-    readonly property var pendingItems: page.pendingAll.filter(function (item) {
-        return item !== page.heroItem
-    })
-
-    // subject_id -> 隐藏时间（秒）。条目是否重新出现由 rebuild 比较时间决定。
-    readonly property var hiddenMap: {
-        var list = parseItems(backend ? (backend.homeHiddenJson || "[]") : "[]")
-        var map = {}
-        for (var i = 0; i < list.length; i++)
-            map[list[i].subject_id] = list[i].hidden_at || 0
-        return map
-    }
-
-    // 时间轴由 rebuild 生成：已追平番显示下一集，待看番显示再下一集。
-    readonly property var waitingGroups: {
+    // 更新时间线按播出日期分组；timelineItems 已按时间升序排好。
+    readonly property var timelineGroups: {
         var groups = []
         var current = null
         for (var i = 0; i < page.timelineItems.length; i++) {
@@ -96,24 +83,18 @@ Item {
         return groups
     }
 
+    // subject_id -> 隐藏时间（秒）。条目是否重新出现由 rebuild 比较时间决定。
+    readonly property var hiddenMap: {
+        var list = parseItems(backend ? (backend.homeHiddenJson || "[]") : "[]")
+        var map = {}
+        for (var i = 0; i < list.length; i++)
+            map[list[i].subject_id] = list[i].hidden_at || 0
+        return map
+    }
+
     readonly property var localItems: page.items.filter(function (item) {
         return item.kind === "history" && !(item.subject_id > 0)
     })
-
-    readonly property int continueLimit: page.homeContentWidth >= 2100 ? 24
-        : page.homeContentWidth >= 1800 ? 20
-        : page.homeContentWidth >= 1500 ? 15
-        : page.homeContentWidth >= 1200 ? 12 : 8
-
-    readonly property var continueVisibleItems: page.continueItems.slice(
-        0, page.continueLimit)
-
-    readonly property int waitingRows: {
-        var rows = 0
-        for (var i = 0; i < page.waitingGroups.length; i++)
-            rows = Math.max(rows, page.waitingGroups[i].items.length)
-        return Math.max(1, rows)
-    }
 
     function parseItems(text) {
         try {
@@ -278,6 +259,169 @@ Item {
         return copy
     }
 
+    function itemKey(item) {
+        if (!item)
+            return ""
+        if ((item.subject_id || 0) > 0)
+            return "subject:" + item.subject_id
+        if (item.key && item.key.length > 0)
+            return "history:" + item.key
+        return ""
+    }
+
+    function isPendingItem(item) {
+        if (!item || item.kind === "waiting" || item.hidden)
+            return false
+        if (item.kind === "history")
+            return (item.subject_id || 0) > 0
+        return item.tight === true
+    }
+
+    function pendingItemsFrom(list) {
+        var pending = []
+        for (var i = 0; i < list.length; i++) {
+            if (page.isPendingItem(list[i]))
+                pending.push(list[i])
+        }
+        return pending
+    }
+
+    function posterMeta(item) {
+        var kind = item.kind || ""
+        if (kind === "waiting") {
+            var day = item.day_short || ""
+            if ((item.wait_time || "").length > 0)
+                return (day.length > 0 ? day + " " : "") + item.wait_time
+            if (day.length > 0)
+                return day
+            return item.wait_line || item.status_line || ""
+        }
+        if (kind === "update") {
+            var watched = Math.max(0, Math.round(item.ep_status || 0))
+            var total = item.total_episodes || 0
+            if ((item.footer_line || "").length > 0
+                    && (item.episode_label || "").length > 0)
+                return item.episode_label
+            if (watched > 0 && total > 0)
+                return watched + " / " + total + " 集"
+            return item.episode_label || (total > 0 ? "0 / " + total + " 集"
+                : (item.status_line || ""))
+        }
+        if (kind === "continue") {
+            var continueTotal = item.total_episodes || 0
+            var continueWatched = Math.max(0, Math.round(item.ep_status || 0))
+            if (continueTotal > 0)
+                return continueWatched + " / " + continueTotal + " 集"
+            return item.status_line || ""
+        }
+        if (kind === "history")
+            return item.footer_line || item.status_line || ""
+        return item.status_line || item.footer_line || ""
+    }
+
+    function episodeShelfMeta(item) {
+        if (!item)
+            return ""
+        if ((item.episode_label || "").length > 0)
+            return item.episode_label
+        if ((item.episode || 0) > 0)
+            return "第 " + Math.round(item.episode) + " 集"
+        return item.status_line || ""
+    }
+
+    function posterBadge(item) {
+        if (item.kind === "waiting")
+            return item.day_short || ""
+        if (item.kind === "update")
+            return item.badge || ""
+        return ""
+    }
+
+    function posterBadgeToday(item) {
+        return item.kind === "update" && item.badge_today === true
+    }
+
+    function withPosterFields(item) {
+        var copy = page.cloneObject(item)
+        copy.ref = page.itemKey(item)
+        copy.poster_meta = page.posterMeta(item)
+        copy.poster_badge = page.posterBadge(item)
+        copy.poster_badge_today = page.posterBadgeToday(item)
+        copy.poster_playable = page.canPlayItem(item)
+        return copy
+    }
+
+    function ensurePreviewSubject() {
+        if (!page.bangumi || !page.active)
+            return
+        var current = page.previewItem
+        if (!current)
+            return
+        var id = current.subject_id || 0
+        if (id <= 0)
+            return
+        if (page.bangumi.subjectId === id)
+            return
+        page.bangumi.ensureSession()
+        page.bangumi.loadSubject(id)
+    }
+
+    function canPlayItem(item) {
+        if (!item)
+            return false
+        if (item.kind === "waiting" || item.kind === "timeline"
+                || item.kind === "completed")
+            return false
+        if (item.kind === "history")
+            return true
+        if ((item.key || "").length > 0 || (item.episode_id || 0) > 0)
+            return true
+        return (item.episode || 0) > 0
+    }
+
+    function syncDerivedViews(result, continues, completed) {
+        var pending = page.pendingItemsFrom(result)
+        var upNext = []
+        for (var p = 1; p < pending.length; p++) {
+            var next = page.withPosterFields(pending[p])
+            next.poster_meta = page.episodeShelfMeta(pending[p])
+            upNext.push(next)
+        }
+        upNextItems = upNext
+        var continueShelf = []
+        for (var c = 0; c < continues.length; c++)
+            continueShelf.push(page.withPosterFields(continues[c]))
+        continueShelfItems = continueShelf
+
+        var candidates = []
+        var i = 0
+        for (i = 0; i < pending.length; i++)
+            candidates.push(pending[i])
+        for (i = 0; i < result.length; i++) {
+            if (result[i].kind === "waiting" && !result[i].hidden)
+                candidates.push(result[i])
+        }
+        for (i = 0; i < continues.length; i++)
+            candidates.push(continues[i])
+        for (i = 0; i < completed.length; i++)
+            candidates.push(completed[i])
+        for (i = 0; i < result.length; i++) {
+            if (result[i].kind === "history")
+                candidates.push(result[i])
+        }
+
+        var previews = []
+        var seen = {}
+        for (i = 0; i < candidates.length; i++) {
+            var key = page.itemKey(candidates[i])
+            if (key.length === 0 || seen[key] === true)
+                continue
+            seen[key] = true
+            previews.push(candidates[i])
+        }
+        previewItems = previews
+    }
+
     // 时间轴的一条只表示「这部番下一次会播哪集」；当前待看的已播集仍留在
     // 待看里，不会在这里重复。没有精确时刻时按 Bangumi 日期，且只收未来日期。
     function addTimelineEntry(list, update, episode, episodeNumber, epoch, airdate,
@@ -295,15 +439,31 @@ Item {
         var day = epoch > 0 ? page.describeAiring(epoch) : page.describeDay(airdate)
         var number = episodeNumber && episodeNumber.length > 0
             ? episodeNumber : String(Math.round(episode))
+        var timeText = epoch > 0 ? page.clockAt(epoch) : ""
+        var posterMetaParts = []
+        if (number.length > 0)
+            posterMetaParts.push("第 " + number + " 集")
+        if (timeText.length > 0)
+            posterMetaParts.push(timeText)
         list.push({
             kind: "timeline",
             subject_id: update.subject_id,
+            ref: "subject:" + update.subject_id,
             title: page.updateTitle(update),
             cover: update.cover || "",
             nsfw: update.nsfw === true,
             episode: episode,
+            poster_meta: posterMetaParts.join(" · "),
+            poster_badge: "",
+            poster_badge_today: false,
+            poster_playable: false,
             timeline_airing_at: epoch || 0,
             timeline_airdate: airdate || "",
+            timeline_episode_label: number.length > 0 ? "第 " + number + " 集" : "",
+            timeline_time: timeText,
+            timeline_progress: total > 0
+                ? (caughtUp ? "已追平 " : "已看 ") + watched + " / " + total
+                : (caughtUp ? "已追平" : "已看 " + watched),
             timeline_meta: page.timelineMeta(number, epoch, watched, total, caughtUp),
             day_key: day.key,
             day_label: day.label,
@@ -412,6 +572,16 @@ Item {
         }
         if (item.key && item.key.length > 0)
             page.removeHistoryRequested(item.key)
+    }
+
+    function removeShelfItem(item) {
+        if (!item)
+            return
+        if (item.kind === "history" && item.key && item.key.length > 0) {
+            page.removeHistoryRequested(item.key)
+            return
+        }
+        page.hideItem(item)
     }
 
     /// 隐藏之后，只有「新集播出」或「重新播放」比隐藏时间更晚才放回来。
@@ -536,6 +706,10 @@ Item {
                         && update.next_episode_number.length > 0
                         ? "第 " + update.next_episode_number + " 集"
                         : "",
+                    wait_time: airingAt > 0 ? page.clockAt(airingAt) : "",
+                    day_short: day.label.indexOf(" · ") > 0
+                        ? day.label.slice(0, day.label.indexOf(" · "))
+                        : day.label,
                     day_key: day.key,
                     day_label: day.label,
                     day_sort: day.sort,
@@ -764,16 +938,25 @@ Item {
             continueSeen[movedId] = true
             var movedTotal = moved.total_episodes || 0
             var movedWatched = Math.max(0, Math.round(moved.ep_status || 0))
+            var movedEpisode = Math.round(moved.episode || 0)
+            if (!(movedEpisode > 0) && movedTotal > movedWatched)
+                movedEpisode = movedWatched + 1
+            var movedEpisodeLabel = moved.episode_label || ""
+            if (movedEpisodeLabel.length === 0 && movedEpisode > 0)
+                movedEpisodeLabel = "第 " + movedEpisode + " 集"
+            var movedPlayLabel = moved.play_label || ""
+            if (movedPlayLabel.length === 0 && movedEpisode > 0)
+                movedPlayLabel = "▶ 继续第 " + movedEpisode + " 集"
             continues.push({
                 subject_id: movedId,
                 title: moved.title,
                 cover: moved.cover || "",
                 nsfw: moved.nsfw === true,
                 key: moved.key || "",
-                episode: moved.episode || 0,
+                episode: movedEpisode,
                 episode_id: moved.episode_id || 0,
-                episode_label: moved.episode_label || "",
-                play_label: moved.play_label || "",
+                episode_label: movedEpisodeLabel,
+                play_label: movedPlayLabel,
                 ep_status: movedWatched,
                 total_episodes: movedTotal,
                 unwatched: moved.unwatched || 0,
@@ -812,16 +995,17 @@ Item {
             if (waitingIds[staleId] || pendingSubjects[staleId] || continueSeen[staleId])
                 continue
             continueSeen[staleId] = true
+            var nextEpisode = Math.min(staleTotal, staleWatched + 1)
             continues.push({
                 subject_id: staleId,
                 title: stale.title || stale.name_cn || stale.name || "",
                 cover: stale.cover || "",
                 nsfw: stale.nsfw === true,
                 key: "",
-                episode: 0,
+                episode: nextEpisode,
                 episode_id: 0,
-                episode_label: "",
-                play_label: "",
+                episode_label: "第 " + nextEpisode + " 集",
+                play_label: "▶ 继续第 " + nextEpisode + " 集",
                 ep_status: staleWatched,
                 total_episodes: staleTotal,
                 unwatched: staleTotal - staleWatched,
@@ -843,6 +1027,8 @@ Item {
                 || (left.subject_id || 0) - (right.subject_id || 0)
         })
         completedItems = completed
+        page.syncDerivedViews(result, continues, completed)
+        page.ensurePreviewSubject()
         page.scheduleAiringTimer()
     }
 
@@ -943,6 +1129,8 @@ Item {
         requestRefresh(false)
     }
 
+    onPreviewItemChanged: page.ensurePreviewSubject()
+
     onActiveChanged: {
         if (!active)
             return
@@ -950,6 +1138,7 @@ Item {
             bangumi.ensureSession()
         rebuild()
         scheduleAiringTimer()
+        ensurePreviewSubject()
         var historyChanged = backend
             && backend.continueJson !== lastRefreshHistoryJson
         requestRefresh(historyChanged)
@@ -1003,7 +1192,6 @@ Item {
             font.bold: true
         }
 
-        Item { Layout.fillWidth: true }
     }
 
     ColumnLayout {
@@ -1013,7 +1201,7 @@ Item {
         anchors.bottom: parent.bottom
         anchors.topMargin: theme.gapMd
         anchors.bottomMargin: theme.gapLg
-        spacing: theme.gapMd
+        spacing: 0
 
         Item {
             Layout.fillWidth: true
@@ -1024,106 +1212,75 @@ Item {
                 anchors.leftMargin: theme.gapLg
                 anchors.rightMargin: theme.gapLg
                 theme: page.theme
-                visible: page.items.length === 0 && page.continueItems.length === 0
+                visible: page.previewItems.length === 0
+                         && page.continueItems.length === 0
                          && page.completedItems.length === 0
+                         && page.localItems.length === 0
                 busy: bangumi && bangumi.restoring && !bangumi.loggedIn
                 title: "还没有待看的番剧"
-                detail: bangumi && bangumi.loggedIn
-                    ? "在追的番更新后会出现在这里，本机播放过的条目也会按进度列出。"
-                    : "登录 Bangumi 后，正在追的更新会出现在这里；本机播放记录仍会保留。"
                 actionText: bangumi && !bangumi.loggedIn ? "登录 Bangumi" : ""
                 onAction: page.loginRequested()
             }
 
             Flickable {
                 anchors.fill: parent
-                visible: page.items.length > 0 || page.continueItems.length > 0
+                visible: page.previewItems.length > 0
+                         || page.continueItems.length > 0
                          || page.completedItems.length > 0
+                         || page.localItems.length > 0
                 clip: true
                 contentWidth: width
-                contentHeight: homeColumn.height + theme.gapMd
+                contentHeight: homeColumn.height + theme.gapLg
                 ScrollBar.vertical: KScrollBar { theme: page.theme }
 
                 Column {
                     id: homeColumn
                     x: theme.gapLg
                     width: parent.width - theme.gapLg * 2
-                    spacing: theme.gapSection
+                    spacing: theme.gapXl
 
                     HomeHero {
                         width: homeColumn.width
-                        visible: page.heroItem !== null
-                        item: page.heroItem !== null ? page.heroItem : ({})
+                        visible: page.previewItem !== null
+                        item: page.previewItem !== null ? page.previewItem : ({})
+                        detail: page.previewSubject
                         theme: page.theme
-                        onPlayRequested: page.playItem(page.heroItem)
-                        onDetailRequested: page.openSubjectRequested(page.heroItem.subject_id)
-                        onRemoveRequested: page.hideItem(page.heroItem)
+                        onPlayRequested: page.playItem(page.previewItem)
+                        onDetailRequested: {
+                            if (page.previewItem && page.previewItem.subject_id > 0)
+                                page.openSubjectRequested(
+                                    page.previewItem.subject_id)
+                        }
+                        onRemoveRequested: page.hideItem(page.previewItem)
                     }
 
                     Column {
                         width: homeColumn.width
-                        visible: page.pendingItems.length > 0
-                        spacing: theme.gapCard
+                        visible: page.upNextItems.length > 0
+                        spacing: 9
 
-                        Item {
-                            width: parent.width
-                            height: pendingTitle.implicitHeight
-
-                            Label {
-                                id: pendingTitle
-                                text: "待看"
-                                color: page.theme.textPrimary
-                                font.pixelSize: theme.fontHomeHeading
-                                font.bold: true
-                            }
-
-                            Rectangle {
-                                id: pendingCount
-                                anchors.left: pendingTitle.right
-                                anchors.leftMargin: 8
-                                anchors.verticalCenter: pendingTitle.verticalCenter
-                                implicitWidth: pendingCountText.implicitWidth + 14
-                                implicitHeight: 18
-                                radius: 9
-                                color: theme.chipSurface
-
-                                Text {
-                                    id: pendingCountText
-                                    anchors.centerIn: parent
-                                    text: page.pendingAll.length
-                                    color: theme.chipText
-                                    font.pixelSize: 11
-                                }
-                            }
-
-                            Label {
-                                anchors.left: pendingCount.right
-                                anchors.leftMargin: theme.gapSm
-                                anchors.verticalCenter: pendingTitle.verticalCenter
-                                text: "有更新或补看中的番"
-                                color: page.theme.textMuted
-                                font.pixelSize: theme.fontHomeMeta
-                            }
+                        Text {
+                            text: "接下来"
+                            color: page.theme.textPrimary
+                            font.pixelSize: theme.fontHomeHeading
+                            font.bold: true
                         }
 
-                        FluidFlow {
-                            id: pendingGrid
+                        HomePosterShelf {
                             width: parent.width
-                            minItemWidth: 280
-                            maxColumns: 5
-                            spacing: theme.gapCard
-
-                            Repeater {
-                                model: page.pendingItems
-
-                                delegate: ContinueCard {
-                                    width: pendingGrid.itemWidth
-                                    item: modelData
-                                    theme: page.theme
-                                    onPlayRequested: page.playItem(modelData)
-                                    onOpenDetailRequested: page.openSubjectRequested(modelData.subject_id)
-                                    onRemoveRequested: page.hideItem(modelData)
-                                }
+                            items: page.upNextItems
+                            selectedKey: page.activeSelectedKey
+                            showRemove: true
+                            theme: page.theme
+                            onItemPlayRequested: function (item) {
+                                page.playItem(item)
+                            }
+                            onItemOpenRequested: function (item) {
+                                if (item && item.subject_id > 0)
+                                    page.openSubjectRequested(item.subject_id)
+                            }
+                            onItemRemoveRequested: function (item) {
+                                page.removeShelfItem(item)
                             }
                         }
                     }
@@ -1131,154 +1288,23 @@ Item {
                     Column {
                         width: homeColumn.width
                         visible: page.timelineItems.length > 0
-                        spacing: theme.gapSm
+                        spacing: 9
 
-                        Item {
-                            width: parent.width
-                            height: waitingTitle.implicitHeight
-
-                            Label {
-                                id: waitingTitle
-                                text: "等更新"
-                                color: page.theme.textPrimary
-                                font.pixelSize: theme.fontHomeHeading
-                                font.bold: true
-                            }
-
-                            Rectangle {
-                                id: waitingCount
-                                anchors.left: waitingTitle.right
-                                anchors.leftMargin: 8
-                                anchors.verticalCenter: waitingTitle.verticalCenter
-                                implicitWidth: waitingCountText.implicitWidth + 14
-                                implicitHeight: 18
-                                radius: 9
-                                color: theme.chipSurface
-
-                                Text {
-                                    id: waitingCountText
-                                    anchors.centerIn: parent
-                                    text: page.timelineItems.length
-                                    color: theme.chipText
-                                    font.pixelSize: 11
-                                }
-                            }
-
-                            Label {
-                                anchors.left: waitingCount.right
-                                anchors.leftMargin: theme.gapSm
-                                anchors.verticalCenter: waitingTitle.verticalCenter
-                                text: "含待看番的下一集"
-                                color: page.theme.textMuted
-                                font.pixelSize: theme.fontHomeMeta
-                            }
+                        Text {
+                            text: "追番更新时间线"
+                            color: page.theme.textPrimary
+                            font.pixelSize: theme.fontHomeHeading
+                            font.bold: true
                         }
 
-                        // 横向日期轴：列宽 300，同一天的番在节点下纵向叠加。
-                        // Flickable 负责拖拽，Shift+滚轮映射成横向滚动。
-                        Flickable {
-                            id: waitingTimeline
+                        HomeTimeline {
                             width: parent.width
-                            height: 24 + 14 + page.waitingRows * 56
-                                + Math.max(0, page.waitingRows - 1) * 2 + 6
-                            contentWidth: Math.max(width,
-                                page.waitingGroups.length * 340)
-                            contentHeight: height
-                            clip: true
-                            flickableDirection: Flickable.HorizontalFlick
-                            boundsBehavior: Flickable.StopAtBounds
-
-                            WheelHandler {
-                                acceptedModifiers: Qt.ShiftModifier
-                                onWheel: function (event) {
-                                    var limit = Math.max(0,
-                                        waitingTimeline.contentWidth
-                                            - waitingTimeline.width)
-                                    waitingTimeline.contentX = Math.max(0,
-                                        Math.min(limit,
-                                            waitingTimeline.contentX
-                                                - event.angleDelta.y))
-                                    event.accepted = true
-                                }
-                            }
-
-                            Item {
-                                width: waitingTimeline.contentWidth
-                                height: waitingTimeline.height
-
-                                Rectangle {
-                                    x: 0
-                                    y: 24
-                                    width: parent.width
-                                    height: 1
-                                    color: page.theme.hairline
-                                }
-
-                                Row {
-                                    width: parent.width
-                                    height: parent.height
-                                    spacing: 0
-
-                                    Repeater {
-                                        model: page.waitingGroups
-
-                                        delegate: Item {
-                                            id: dayColumn
-                                            width: 340
-                                            height: waitingTimeline.height
-
-                                            Rectangle {
-                                                id: node
-                                                x: 0
-                                                y: 20
-                                                width: 9
-                                                height: 9
-                                                radius: 4.5
-                                                color: modelData.isToday
-                                                    ? page.theme.accent
-                                                    : page.theme.surfaceRaised
-                                                border.width: 1.5
-                                                border.color: modelData.isToday
-                                                    ? page.theme.accent
-                                                    : Qt.rgba(page.theme.accent.r,
-                                                               page.theme.accent.g,
-                                                               page.theme.accent.b, 0.45)
-                                            }
-
-                                            Text {
-                                                x: 16
-                                                y: 0
-                                                width: parent.width - 34
-                                                text: modelData.label
-                                                color: modelData.isToday
-                                                    ? page.theme.accentText
-                                                    : page.theme.textMuted
-                                                font.pixelSize: page.theme.fontHomeMeta
-                                                font.bold: modelData.isToday
-                                                elide: Text.ElideRight
-                                            }
-
-                                            Column {
-                                                x: 0
-                                                y: 38
-                                                width: parent.width - 18
-                                                spacing: 2
-
-                                                Repeater {
-                                                    model: modelData.items
-
-                                                    delegate: HomeWaitingRow {
-                                                        width: dayColumn.width - 18
-                                                        item: modelData
-                                                        theme: page.theme
-                                                        onOpenRequested: page.openSubjectRequested(
-                                                            modelData.subject_id)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                            groups: page.timelineGroups
+                            selectedKey: page.activeSelectedKey
+                            theme: page.theme
+                            onItemSelected: function (item) {
+                                if (item && item.subject_id > 0)
+                                    page.openSubjectRequested(item.subject_id)
                             }
                         }
                     }
@@ -1286,149 +1312,88 @@ Item {
                     Column {
                         width: homeColumn.width
                         visible: page.continueItems.length > 0
-                        spacing: theme.gapSm
+                        spacing: 9
 
-                        Item {
+                        RowLayout {
                             width: parent.width
-                            height: continueTitle.implicitHeight
+                            spacing: 8
 
-                            Label {
-                                id: continueTitle
-                                text: "继续"
+                            Text {
+                                text: "稍后补完"
                                 color: page.theme.textPrimary
                                 font.pixelSize: theme.fontHomeHeading
                                 font.bold: true
                             }
 
-                            Rectangle {
-                                id: continueCount
-                                anchors.left: continueTitle.right
-                                anchors.leftMargin: 8
-                                anchors.verticalCenter: continueTitle.verticalCenter
-                                implicitWidth: continueCountText.implicitWidth + 14
-                                implicitHeight: 18
-                                radius: 9
-                                color: theme.chipSurface
-
-                                Text {
-                                    id: continueCountText
-                                    anchors.centerIn: parent
-                                    text: page.continueItems.length
-                                    color: theme.chipText
-                                    font.pixelSize: 11
-                                }
-                            }
-
-                            Label {
-                                anchors.left: continueCount.right
-                                anchors.leftMargin: theme.gapSm
-                                anchors.verticalCenter: continueTitle.verticalCenter
-                                text: "在看里还没补完的"
-                                color: page.theme.textMuted
-                                font.pixelSize: theme.fontHomeMeta
-                            }
+                            Item { Layout.fillWidth: true }
 
                             Text {
                                 id: continueAll
-                                anchors.right: parent.right
-                                anchors.verticalCenter: continueTitle.verticalCenter
-                                text: "查看全部 " + page.continueItems.length + " 部 ›"
+                                text: "查看全部 ›"
                                 color: page.theme.accentText
                                 font.pixelSize: theme.fontHomeMeta
+                                font.underline: continueAllMouse.containsMouse
 
                                 MouseArea {
+                                    id: continueAllMouse
                                     anchors.fill: parent
+                                    hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: page.browseLibraryRequested()
                                 }
                             }
                         }
 
-                        FluidFlow {
-                            id: continueGrid
+                        HomePosterShelf {
                             width: parent.width
-                            minItemWidth: 280
-                            maxColumns: 12
-                            spacing: theme.gapCard
-
-                            Repeater {
-                                model: page.continueVisibleItems
-
-                                delegate: HomeContinueCard {
-                                    width: continueGrid.itemWidth
-                                    item: modelData
-                                    theme: page.theme
-                                    onPlayRequested: page.playItem(modelData)
-                                    onOpenDetailRequested: page.openSubjectRequested(modelData.subject_id)
-                                }
+                            items: page.continueShelfItems
+                            selectedKey: page.activeSelectedKey
+                            theme: page.theme
+                            onItemPlayRequested: function (item) {
+                                page.playItem(item)
+                            }
+                            onItemOpenRequested: function (item) {
+                                if (item && item.subject_id > 0)
+                                    page.openSubjectRequested(item.subject_id)
                             }
                         }
-
                     }
 
                     Column {
                         width: homeColumn.width
                         visible: page.completedItems.length > 0
-                        spacing: theme.gapSm
+                                 || page.localItems.length > 0
+                        spacing: 2
 
-                        Item {
+                        HomeFoldRow {
                             width: parent.width
-                            height: completedTitle.implicitHeight
-
-                            Label {
-                                id: completedTitle
-                                text: "已看完"
-                                color: page.theme.textPrimary
-                                font.pixelSize: theme.fontHomeHeading
-                                font.bold: true
-                            }
-
-                            Rectangle {
-                                id: completedCount
-                                anchors.left: completedTitle.right
-                                anchors.leftMargin: 8
-                                anchors.verticalCenter: completedTitle.verticalCenter
-                                implicitWidth: completedCountText.implicitWidth + 14
-                                implicitHeight: 18
-                                radius: 9
-                                color: theme.chipSurface
-
-                                Text {
-                                    id: completedCountText
-                                    anchors.centerIn: parent
-                                    text: page.completedItems.length
-                                    color: theme.chipText
-                                    font.pixelSize: 11
-                                }
-                            }
-
-                            Label {
-                                anchors.left: completedCount.right
-                                anchors.leftMargin: theme.gapSm
-                                anchors.verticalCenter: completedTitle.verticalCenter
-                                text: "全部看完，可移至「看过」"
-                                color: page.theme.textMuted
-                                font.pixelSize: theme.fontHomeMeta
-                            }
+                            title: "已看完"
+                            count: page.completedItems.length
+                            expanded: page.completedExpanded
+                            visible: page.completedItems.length > 0
+                            theme: page.theme
+                            onToggled: page.completedExpanded
+                                = !page.completedExpanded
                         }
 
-                        FluidFlow {
-                            id: completedGrid
+                        Column {
                             width: parent.width
-                            minItemWidth: 280
-                            maxColumns: 5
-                            spacing: theme.gapCard
+                            visible: page.completedExpanded
+                                     && page.completedItems.length > 0
+                            spacing: 2
 
                             Repeater {
                                 model: page.completedItems
 
-                                delegate: HomeCompletedCard {
-                                    width: completedGrid.itemWidth
+                                delegate: HomeCompletedRow {
+                                    width: homeColumn.width
                                     item: modelData
                                     theme: page.theme
-                                    moving: bangumi ? bangumi.movingSubjectId
-                                        === modelData.subject_id : false
-                                    moveBusy: bangumi ? bangumi.movingSubjectId > 0 : false
+                                    moving: page.bangumi
+                                        ? page.bangumi.movingSubjectId
+                                          === modelData.subject_id : false
+                                    moveBusy: page.bangumi
+                                        ? page.bangumi.movingSubjectId > 0 : false
                                     onOpenDetailRequested: page.openSubjectRequested(
                                         modelData.subject_id)
                                     onMoveRequested: {
@@ -1439,46 +1404,36 @@ Item {
                                 }
                             }
                         }
-                    }
 
-                    Column {
-                        width: homeColumn.width
-                        visible: page.localItems.length > 0
-                        spacing: theme.gapSm
-
-                        Item {
+                        HomeFoldRow {
                             width: parent.width
-                            height: localTitle.implicitHeight
-
-                            Label {
-                                id: localTitle
-                                text: "本机播放"
-                                color: page.theme.textPrimary
-                                font.pixelSize: theme.fontHomeHeading
-                                font.bold: true
-                            }
-
-                            Label {
-                                anchors.left: localTitle.right
-                                anchors.leftMargin: theme.gapSm
-                                anchors.verticalCenter: localTitle.verticalCenter
-                                text: "本地视频、磁力与秒传记录"
-                                color: page.theme.textMuted
-                                font.pixelSize: theme.fontHomeMeta
-                            }
+                            title: "本机播放"
+                            count: page.localItems.length
+                            expanded: page.localExpanded
+                            visible: page.localItems.length > 0
+                            theme: page.theme
+                            onToggled: page.localExpanded = !page.localExpanded
                         }
 
-                        Repeater {
-                            model: page.localItems
+                        Column {
+                            width: parent.width
+                            visible: page.localExpanded
+                                     && page.localItems.length > 0
+                            spacing: 2
 
-                            delegate: HomeHistoryRow {
-                                width: homeColumn.width
-                                item: modelData
-                                theme: page.theme
-                                onPlayRequested: page.playItem(modelData)
-                                onRemoveRequested: {
-                                    if (modelData.key && modelData.key.length > 0)
-                                        page.removeHistoryRequested(modelData.key)
+                            Repeater {
+                                model: page.localItems
+
+                                delegate: HomeHistoryRow {
+                                    width: homeColumn.width
+                                    item: modelData
+                                    theme: page.theme
+                                    onPlayRequested: page.playItem(modelData)
+                                    onRemoveRequested: {
+                                        if (modelData.key
+                                                && modelData.key.length > 0)
+                                            page.removeHistoryRequested(modelData.key)
+                                    }
                                 }
                             }
                         }
