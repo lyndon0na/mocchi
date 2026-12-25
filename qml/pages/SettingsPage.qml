@@ -289,7 +289,7 @@ Item {
                             Label {
                                 Layout.fillWidth: true
                                 text: "开启后，搜索、探索与筛选浏览会包含 NSFW 条目；NSFW 封面默认模糊，可关闭。"
-                                      + "Bangumi 接口需要登录后才能返回 NSFW 内容。"
+                                      + "详情页内的封面不模糊。Bangumi 接口需要登录后才能返回 NSFW 内容。"
                                 color: theme.textMuted
                                 font.pixelSize: theme.fontMeta
                                 wrapMode: Text.Wrap
