@@ -18,8 +18,8 @@ struct KWinDecorationPalette;
 
 extern "C" void ani_install_window_palette(void *engine);
 
-// 详情页 / 继续页封面配色变化时，通过 KWin 的 server-side decoration palette
-// 协议同步系统标题栏配色；离开这些页面后恢复桌面默认配色。非 KDE Wayland 静默跳过。
+// 页面配色变化时，通过 KWin 的 server-side decoration palette 协议同步系统
+// 标题栏配色；无页面专属配色时使用基础主题。非 KDE Wayland 静默跳过。
 class WindowPalette : public QObject
 {
     Q_OBJECT

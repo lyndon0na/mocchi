@@ -148,6 +148,12 @@ ApplicationWindow {
             root.visibility = Window.FullScreen
     }
 
+    function hasPageTitleBarPalette() {
+        return (root.route === 2 && subjectPage.subjectId > 0)
+            || (root.route === 0 && libraryPage.hasCoverColor)
+            || root.route === 3
+    }
+
     function syncWindowDecoration(force) {
         // 全屏时 KWin 没有服务端装饰，此时提交调色板会在退出全屏后被
         // 旧装饰状态覆盖；等退出全屏后再同步当前路由的配色。
@@ -160,7 +166,7 @@ ApplicationWindow {
         else if (root.route === 3)
             WindowPalette.apply(root, playerPage.titleBarPalette, !!force)
         else
-            WindowPalette.reset(root)
+            WindowPalette.apply(root, theme.titleBarPalette, !!force)
     }
 
     Connections {
@@ -183,6 +189,14 @@ ApplicationWindow {
         target: playerPage
         function onTitleBarPaletteChanged() {
             if (root.route === 3)
+                root.syncWindowDecoration()
+        }
+    }
+
+    Connections {
+        target: theme
+        function onTitleBarPaletteChanged() {
+            if (!root.hasPageTitleBarPalette())
                 root.syncWindowDecoration()
         }
     }

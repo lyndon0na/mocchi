@@ -88,6 +88,22 @@ Item {
     readonly property color successSurface: Qt.rgba(theme.success.r,
                                                     theme.success.g,
                                                     theme.success.b, 0.13)
+    /// KDE Wayland 窗口标题栏配色：无页面专属配色时与窗口底色保持一致。
+    readonly property var titleBarPalette: ({
+        background: theme.surface,
+        backgroundAlt: theme.surface,
+        foreground: theme.textPrimary,
+        foregroundInactive: theme.textSecondary,
+        foregroundMuted: theme.textMuted,
+        base: theme.base,
+        surfaceRaised: theme.surfaceRaised,
+        button: theme.button,
+        accent: theme.accent,
+        accentForeground: theme.accentForeground,
+        accentText: theme.accentText,
+        danger: theme.danger,
+        success: theme.success
+    })
     /// 中性徽章 / 计数胶囊，层级来自正文色的低透明度叠层。
     readonly property color chipSurface: Qt.rgba(theme.textPrimary.r,
                                                  theme.textPrimary.g,
