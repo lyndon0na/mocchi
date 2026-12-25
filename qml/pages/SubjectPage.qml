@@ -645,6 +645,10 @@ Item {
             playTitle: playTitle
         }
         playContext = episodeRequest
+        // 换集先停掉当前会话，搜源和取链期间直接显示新集的加载状态，
+        // 不再停留在旧视频上等待。
+        if (backend)
+            backend.stop()
         if (backend && (episodeType === undefined || episodeType === 0)
                 && backend.playEpisodeFromHistory(subjectId, number, 0,
                                                   episodeId === undefined ? 0 : episodeId)) {
