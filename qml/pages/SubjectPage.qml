@@ -11,6 +11,7 @@ Item {
     property var theme
     property var source
     property var backend
+    property bool active: false
     property int subjectId: 0
     property var subject: null
     property var episodes: []
@@ -150,8 +151,13 @@ Item {
         coverSecondary = "transparent"
     }
 
+    function subjectFor(id) {
+        return subject && (!subject.id || subject.id === id) ? subject : null
+    }
+
     function refreshCoverPalette() {
-        var cover = subject && subject.cover ? subject.cover : ""
+        var currentSubject = subjectFor(subjectId)
+        var cover = currentSubject && currentSubject.cover ? currentSubject.cover : ""
         if (cover === lastCoverUrl)
             return
         lastCoverUrl = cover
@@ -161,7 +167,10 @@ Item {
     }
 
     function refreshSubject() {
-        subject = parseObject(bangumi.subjectJson)
+        var value = parseObject(bangumi.subjectJson)
+        if (value && value.id && value.id !== subjectId)
+            value = null
+        subject = value
         refreshCoverPalette()
         if (!subject) {
             metaItems = []
@@ -466,12 +475,16 @@ Item {
             relations = []
             recs = []
             subjectId = id
-        } else if (episodes.length === 0) {
+        } else if (bangumi && bangumi.subjectId !== id) {
             load()
         }
     }
 
     function syncFromBackend() {
+        // 首页预览也会调用 bangumi.loadSubject；只接收属于当前条目的数据，
+        // 避免把预览番剧的标题或剧集写进详情页。
+        if (!bangumi || subjectId <= 0 || bangumi.subjectId !== subjectId)
+            return
         if (bangumi.subjectJson !== lastSubjectJson) {
             lastSubjectJson = bangumi.subjectJson
             refreshSubject()
@@ -537,16 +550,17 @@ Item {
 
     function subjectTitles() {
         var titles = []
-        if (subject) {
-            if (subject.title)
-                titles.push(subject.title)
-            if (subject.name && titles.indexOf(subject.name) < 0)
-                titles.push(subject.name)
-            if (subject.name_cn && titles.indexOf(subject.name_cn) < 0)
-                titles.push(subject.name_cn)
-            if (Array.isArray(subject.aliases)) {
-                for (var i = 0; i < subject.aliases.length; i++) {
-                    var alias = subject.aliases[i]
+        var currentSubject = subjectFor(subjectId)
+        if (currentSubject) {
+            if (currentSubject.title)
+                titles.push(currentSubject.title)
+            if (currentSubject.name && titles.indexOf(currentSubject.name) < 0)
+                titles.push(currentSubject.name)
+            if (currentSubject.name_cn && titles.indexOf(currentSubject.name_cn) < 0)
+                titles.push(currentSubject.name_cn)
+            if (Array.isArray(currentSubject.aliases)) {
+                for (var i = 0; i < currentSubject.aliases.length; i++) {
+                    var alias = currentSubject.aliases[i]
                     if (alias && titles.indexOf(alias) < 0)
                         titles.push(alias)
                 }
@@ -583,9 +597,10 @@ Item {
             return
         var number = episodeNumber(item)
         var sourceNumber = sourceEpisode(item)
+        var currentSubject = subjectFor(subjectId)
         episodeDialog.subjectId = subjectId
-        episodeDialog.subjectTitle = subject ? subject.title : ""
-        episodeDialog.subjectCover = subject ? subject.cover : ""
+        episodeDialog.subjectTitle = currentSubject ? currentSubject.title : ""
+        episodeDialog.subjectCover = currentSubject ? currentSubject.cover : ""
         episodeDialog.episodeNumber = number
         episodeDialog.sourceEpisode = sourceNumber
         episodeDialog.episodeType = item.ep_type
@@ -602,13 +617,20 @@ Item {
     }
 
     function startAutoPlay(number, sourceNumber, label, titles, episodeId, meta, episodeType) {
+        var cancelPending = autoPlayPending || sourceListPending
+        autoPlayPending = false
+        sourceListPending = false
+        sourceListRequest = null
+        if (cancelPending && source)
+            source.clear()
         var metaTitle = meta && meta.subjectTitle ? meta.subjectTitle : ""
+        var currentSubject = subjectFor(subjectId)
         var title = metaTitle.length > 0
             ? metaTitle
-            : (subject ? subject.title : (titles.length > 0 ? titles[0] : ""))
+            : (currentSubject ? currentSubject.title : (titles.length > 0 ? titles[0] : ""))
         var cover = meta && meta.cover !== undefined
             ? meta.cover
-            : (subject ? subject.cover : "")
+            : (currentSubject ? currentSubject.cover : "")
         var playTitle = title.length > 0 ? title + " · " + label : label
         episodeRequest = {
             subjectId: subjectId,
@@ -643,6 +665,7 @@ Item {
     function beginEpisodeSearch() {
         autoPlayPending = true
         sourceListPending = false
+        sourceListRequest = null
         episodeSearchBusy = true
         episodeSearchFailed = false
         episodeSearchMessage = "正在搜索本集资源…"
@@ -700,8 +723,11 @@ Item {
             return
         if (!episodeRequest
                 || source.subjectId !== episodeRequest.subjectId
-                || source.episode !== episodeRequest.episode)
+                || source.episode !== episodeRequest.episode) {
+            autoPlayPending = false
+            episodeSearchBusy = false
             return
+        }
         var request = episodeRequest
         autoPlayPending = false
         episodeSearchBusy = false
@@ -727,11 +753,13 @@ Item {
     }
 
     function retryEpisodePlay() {
-        if (!episodeRequest || !source || source.busy)
+        var request = episodeSearchFailed && episodeRequest
+            ? episodeRequest : currentSourceRequest()
+        if (!request || !source || source.busy)
             return
-        var request = episodeRequest
         autoPlayPending = true
         sourceListPending = false
+        sourceListRequest = null
         episodeSearchBusy = true
         episodeSearchFailed = false
         episodeSearchMessage = "正在搜索本集资源…"
@@ -753,7 +781,19 @@ Item {
         var label = backend.contextEpisodeLabel.length > 0
             ? backend.contextEpisodeLabel
             : "第 " + Math.round(backend.contextEpisode) + " 集"
-        var baseTitle = subject && subject.title ? subject.title : ""
+        var contextSubject = subjectFor(backend.contextSubjectId)
+        var baseTitle = contextSubject && contextSubject.title ? contextSubject.title : ""
+        var titles = contextSubject ? subjectTitles() : []
+        if (titles.length === 0 && backend.title.length > 0) {
+            var split = backend.title.indexOf(" · ")
+            var fallbackTitle = split > 0
+                ? backend.title.slice(0, split) : backend.title
+            if (fallbackTitle.length > 0) {
+                titles.push(fallbackTitle)
+                if (baseTitle.length === 0)
+                    baseTitle = fallbackTitle
+            }
+        }
         return {
             subjectId: backend.contextSubjectId,
             episode: backend.contextEpisode,
@@ -764,8 +804,8 @@ Item {
             episodeId: backend.contextEpisodeId || 0,
             subjectTitle: baseTitle,
             episodeLabel: label,
-            cover: subject && subject.cover ? subject.cover : "",
-            titles: subjectTitles(),
+            cover: contextSubject && contextSubject.cover ? contextSubject.cover : "",
+            titles: titles,
             playTitle: baseTitle.length > 0 ? baseTitle + " · " + label : label
         }
     }
@@ -773,9 +813,11 @@ Item {
     function loadEpisodeSources() {
         if (!source || source.busy || autoPlayPending)
             return
-        var request = currentSourceRequest()
+        var request = episodeSearchFailed && episodeRequest
+            ? episodeRequest : currentSourceRequest()
         if (!request)
             return
+        episodeRequest = request
         sourceListRequest = request
         sourceListPending = true
         episodeSearchBusy = true
@@ -790,8 +832,12 @@ Item {
                 || !sourceListRequest || !backend)
             return
         if (source.subjectId !== sourceListRequest.subjectId
-                || source.episode !== sourceListRequest.episode)
+                || source.episode !== sourceListRequest.episode) {
+            sourceListPending = false
+            sourceListRequest = null
+            episodeSearchBusy = false
             return
+        }
         var request = sourceListRequest
         sourceListPending = false
         sourceListRequest = null
@@ -828,26 +874,29 @@ Item {
         episodeSearchMessage = ""
         if (pending && source)
             source.clear()
+        episodeRequest = null
         playContext = null
     }
 
     function clearPlayContext() {
-        playContext = null
-        historyPlayPending = false
+        cancelAutoPlay()
     }
 
     function openEpisodeSourceDialog() {
-        if (!episodeRequest)
+        var request = episodeSearchFailed && episodeRequest
+            ? episodeRequest : currentSourceRequest()
+        if (!request)
             return
-        episodeDialog.subjectId = episodeRequest.subjectId
-        episodeDialog.subjectTitle = episodeRequest.subjectTitle
-        episodeDialog.subjectCover = episodeRequest.cover
-        episodeDialog.episodeNumber = episodeRequest.episode
-        episodeDialog.sourceEpisode = episodeRequest.sourceEpisode
+        episodeRequest = request
+        episodeDialog.subjectId = request.subjectId
+        episodeDialog.subjectTitle = request.subjectTitle
+        episodeDialog.subjectCover = request.cover
+        episodeDialog.episodeNumber = request.episode
+        episodeDialog.sourceEpisode = request.sourceEpisode
         episodeDialog.episodeType = 0
-        episodeDialog.episodeId = episodeRequest.episodeId || 0
-        episodeDialog.episodeLabel = episodeRequest.episodeLabel
-        episodeDialog.titles = episodeRequest.titles
+        episodeDialog.episodeId = request.episodeId || 0
+        episodeDialog.episodeLabel = request.episodeLabel
+        episodeDialog.titles = request.titles
         episodeDialog.searchOnOpen = false
         episodeDialog.open()
     }
@@ -930,6 +979,13 @@ Item {
     onSubjectIdChanged: {
         extrasSkeletonDelay.stop()
         extrasSkeletonArmed = false
+        subject = null
+        episodes = []
+        shownEpisodes = []
+        episodeStates = ({})
+        lastSubjectJson = ""
+        lastEpisodesJson = ""
+        lastEpisodeStatesJson = ""
         lastContinueJson = ""
         resumeItem = null
         characters = []
@@ -947,6 +1003,10 @@ Item {
         syncResume()
         syncDetailSkeleton()
         syncExtrasSkeleton()
+    }
+    onActiveChanged: {
+        if (active && subjectId > 0)
+            ensureSubject(subjectId)
     }
     onActiveTypeChanged: refreshShown()
     onEpisodesChanged: syncEpisodeSkeleton()
@@ -1001,7 +1061,8 @@ Item {
     Connections {
         target: (typeof CoverPalette !== "undefined") ? CoverPalette : null
         function onSampled(url, primary, secondary, ok) {
-            var cover = page.subject && page.subject.cover ? page.subject.cover : ""
+            var currentSubject = page.subjectFor(page.subjectId)
+            var cover = currentSubject && currentSubject.cover ? currentSubject.cover : ""
             if (url !== cover)
                 return
             if (ok) {

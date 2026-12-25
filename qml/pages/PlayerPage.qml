@@ -109,8 +109,7 @@ Item {
     }
 
     onPlayContextChanged: {
-        if (episodePage && playContext && playContext.subjectId > 0
-                && episodePage.subjectId !== playContext.subjectId)
+        if (episodePage && playContext && playContext.subjectId > 0)
             episodePage.ensureSubject(playContext.subjectId)
     }
 
@@ -316,6 +315,17 @@ Item {
             return
         if (episodeSearchBusy)
             return
+        // 搜源失败时可能还停在上一条目的播放上下文，不能把上一集的候选
+        // 当成当前目标剧集的资源展示和切换。
+        if (playContext && playContext.subjectId > 0
+                && (backend.contextSubjectId !== playContext.subjectId
+                    || Math.abs(backend.contextEpisode - playContext.episode) > 0.01)) {
+            if (sources.length > 0 || lastSourcesJson.length > 0) {
+                sources = []
+                lastSourcesJson = ""
+            }
+            return
+        }
         var text = backend.sourcesJson || "[]"
         if (text === lastSourcesJson)
             return
@@ -572,7 +582,7 @@ Item {
         if (backend === null || episodePage === null)
             return
         var id = contextSubjectId
-        if (id > 0 && episodePage.subjectId !== id)
+        if (id > 0)
             episodePage.ensureSubject(id)
     }
 

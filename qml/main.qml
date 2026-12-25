@@ -467,6 +467,7 @@ ApplicationWindow {
                         theme: theme
                         source: source
                         backend: backend
+                        active: root.route === 2
                         onBack: root.backFromDetail()
                         onPlayRequested: root.enterPlayer()
                         onNextEpisodeReady: function (item) { playerPage.scheduleNext(item) }

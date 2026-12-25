@@ -341,6 +341,11 @@ Dialog {
     }
 
     function refresh() {
+        if (!source || source.subjectId !== subjectId
+                || source.episode !== episodeNumber) {
+            releases = []
+            return
+        }
         try {
             var value = JSON.parse((source && source.releasesJson) || "[]")
             releases = Array.isArray(value) ? value : []

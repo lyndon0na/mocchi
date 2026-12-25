@@ -32,7 +32,9 @@ Rectangle {
 
     readonly property var watchedStates: episodePage
         ? (episodePage.episodeStates || ({})) : ({})
-    readonly property var subject: episodePage ? episodePage.subject : null
+    readonly property var subject: episodePage && episodePage.subject
+        && (!episodePage.subject.id || episodePage.subject.id === episodePage.subjectId)
+        ? episodePage.subject : null
     // 搜源期间后端还停在上一条上下文，先用播放请求；开播后以后端为准。
     readonly property var activeContext: usePlayContext ? playContext : null
     readonly property int contextEpisode: activeContext
