@@ -19,6 +19,11 @@ Item {
     property bool lastBusy: false
     property bool collectionsSucceeded: false
     property string lastCollectionsJson: ""
+    property string lastOnDeckJson: ""
+    property string lastCollectionNotice: ""
+    property var onDeckMap: ({})
+    property int clockTick: 0
+    property double lastOnDeckRequestAt: 0
     signal openSubject(int id)
     signal playRequested(var item)
     signal loginRequested()
@@ -39,6 +44,7 @@ Item {
     ]
 
     readonly property var displayItems: {
+        var now = page.currentTimeMs
         var query = page.searchQuery.trim().toLowerCase()
         var source = page.items
         if (query.length > 0) {
@@ -51,7 +57,9 @@ Item {
                 return false
             })
         }
-        var list = source.slice()
+        var list = []
+        for (var i = 0; i < source.length; i++)
+            list.push(page.decorateItem(source[i], now))
         if (page.sortMode === "updated") {
             list.sort(function (left, right) {
                 return String(right.updated_at || "").localeCompare(
@@ -75,6 +83,11 @@ Item {
             })
         }
         return list
+    }
+
+    readonly property real currentTimeMs: {
+        page.clockTick
+        return Date.now()
     }
 
     component SortButton: Button {
@@ -156,6 +169,100 @@ Item {
         })
     }
 
+    function moveItemToWatched(item) {
+        if (!item || !(item.id > 0) || !bangumi)
+            return
+        if (bangumi.movingSubjectId > 0)
+            return
+        bangumi.moveSubjectToWatched(item.id)
+    }
+
+    function parseOnDeck(text) {
+        var list = parseItems(text)
+        var map = {}
+        for (var i = 0; i < list.length; i++) {
+            if (list[i] && list[i].subject_id > 0)
+                map[list[i].subject_id] = list[i]
+        }
+        return map
+    }
+
+    function parseLocalDay(text) {
+        if (!text || text.length < 10)
+            return NaN
+        var parts = String(text).slice(0, 10).split("-")
+        if (parts.length !== 3)
+            return NaN
+        var date = new Date(Number(parts[0]), Number(parts[1]) - 1,
+                            Number(parts[2]))
+        return isNaN(date.getTime()) ? NaN : date
+    }
+
+    function localDayStart(value) {
+        var date = new Date(value)
+        return new Date(date.getFullYear(), date.getMonth(), date.getDate())
+    }
+
+    function updateHint(airdate, airingAt, nowMs) {
+        var target = airingAt > 0 ? new Date(airingAt * 1000)
+            : page.parseLocalDay(airdate)
+        if (!target || isNaN(target.getTime()))
+            return "待更新"
+        var targetDay = page.localDayStart(target.getTime())
+        var today = page.localDayStart(nowMs)
+        var diff = Math.round((targetDay.getTime() - today.getTime()) / 86400000)
+        if (diff <= 0)
+            return "今天更新"
+        if (diff === 1)
+            return "明天更新"
+        if (diff < 7)
+            return ["周日", "周一", "周二", "周三", "周四", "周五", "周六"][
+                target.getDay()] + "更新"
+        if (diff < 14)
+            return "下周更新"
+        return Math.ceil(diff / 7) + "周后更新"
+    }
+
+    function waitingState(deck, finished, nowMs) {
+        if (!deck || deck.kind !== "waiting" || finished)
+            return { waiting: false, text: "" }
+        var nowSec = nowMs / 1000
+        var airingAt = (deck.next_airing_at || 0) > 0
+            ? (deck.next_airing_at || 0) : (deck.upcoming_airing_at || 0)
+        var airdate = deck.next_airdate && String(deck.next_airdate).length > 0
+            ? String(deck.next_airdate) : String(deck.upcoming_airdate || "")
+        if (airingAt > 0) {
+            if (airingAt <= nowSec)
+                return { waiting: false, text: "" }
+            return { waiting: true,
+                text: page.updateHint(airdate, airingAt, nowMs) }
+        }
+        var target = page.parseLocalDay(airdate)
+        if (!isNaN(target)) {
+            if (target.getTime() <= page.localDayStart(nowMs).getTime())
+                return { waiting: false, text: "" }
+            return { waiting: true,
+                text: page.updateHint(airdate, 0, nowMs) }
+        }
+        return { waiting: true, text: "待更新" }
+    }
+
+    function decorateItem(raw, nowMs) {
+        var item = {}
+        for (var key in raw)
+            item[key] = raw[key]
+        var total = raw.eps || 0
+        var watched = Math.max(0, raw.ep_status || 0)
+        var finished = total > 0 && watched >= total
+        var collectionType = raw.collection_type > 0
+            ? raw.collection_type : page.activeType
+        var waiting = page.waitingState(page.onDeckMap[raw.id], finished, nowMs)
+        item.card_waiting = waiting.waiting
+        item.card_wait_text = waiting.text
+        item.card_move = finished && collectionType !== 2
+        return item
+    }
+
     function parseItems(text) {
         try {
             var value = JSON.parse(text || "[]")
@@ -171,6 +278,23 @@ Item {
         bangumi.ensureSession()
         if (bangumi.loggedIn && bangumi.sessionChecked && !bangumi.restoring)
             bangumi.loadCollections(activeType, 0)
+        refreshSchedule(false)
+    }
+
+    function refreshSchedule(force) {
+        if (!active || !bangumi || !bangumi.loggedIn
+                || !bangumi.sessionChecked || bangumi.restoring
+                || bangumi.onDeckLoading)
+            return
+        var now = Date.now() / 1000
+        var updatedAt = bangumi.onDeckUpdatedAt || 0
+        if (!force && updatedAt > 0 && now - updatedAt < 600)
+            return
+        if (!force && page.lastOnDeckRequestAt > 0
+                && now - page.lastOnDeckRequestAt < 60)
+            return
+        page.lastOnDeckRequestAt = now
+        bangumi.refreshOnDeck()
     }
 
     function ensureLoaded() {
@@ -230,6 +354,8 @@ Item {
             } else {
                 items = []
                 lastCollectionsJson = ""
+                lastOnDeckJson = ""
+                onDeckMap = ({})
                 collectionsSucceeded = false
             }
         }
@@ -252,6 +378,19 @@ Item {
             lastCollectionsJson = bangumi.collectionsJson
             items = parseItems(lastCollectionsJson)
         }
+        var deckText = bangumi.onDeckJson || "[]"
+        if (deckText !== lastOnDeckJson) {
+            lastOnDeckJson = deckText
+            onDeckMap = parseOnDeck(deckText)
+        }
+        var notice = bangumi.collectionNotice || ""
+        if (notice !== lastCollectionNotice) {
+            lastCollectionNotice = notice
+            if (notice.length > 0 && bangumi.movingSubjectId === 0)
+                noticeTimer.restart()
+            else if (notice.length === 0)
+                noticeTimer.stop()
+        }
     }
 
     Connections {
@@ -267,13 +406,18 @@ Item {
         lastRestoring = bangumi.restoring
         lastBusy = bangumi.busy
         lastCollectionsJson = bangumi.collectionsJson
+        lastOnDeckJson = bangumi.onDeckJson || "[]"
+        onDeckMap = parseOnDeck(lastOnDeckJson)
+        lastCollectionNotice = bangumi.collectionNotice || ""
         items = parseItems(lastCollectionsJson)
         ensureLoaded()
     }
 
     onActiveChanged: {
-        if (active)
+        if (active) {
+            clockTick += 1
             ensureLoaded()
+        }
     }
 
     ColumnLayout {
@@ -565,8 +709,14 @@ Item {
                             item: modelData
                             theme: page.theme
                             showMeta: true
+                            moving: page.bangumi
+                                ? page.bangumi.movingSubjectId === modelData.id
+                                : false
+                            moveBusy: page.bangumi
+                                ? page.bangumi.movingSubjectId > 0 : false
                             onClicked: page.openSubject(modelData.id)
                             onPlayRequested: page.playItem(modelData)
+                            onMoveRequested: page.moveItemToWatched(modelData)
                         }
                     }
                 }
@@ -666,6 +816,48 @@ Item {
                     }
                 }
             }
+        }
+    }
+
+    Timer {
+        id: noticeTimer
+        interval: 3200
+        onTriggered: {
+            if (page.bangumi)
+                page.bangumi.clearCollectionNotice()
+        }
+    }
+
+    Timer {
+        interval: 60000
+        running: page.active
+        repeat: true
+        onTriggered: page.clockTick += 1
+    }
+
+    Rectangle {
+        id: noticeToast
+        readonly property string noticeText: page.bangumi
+            ? (page.bangumi.collectionNotice || "") : ""
+
+        visible: noticeText.length > 0
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: theme.gapLg
+        implicitWidth: noticeLabel.implicitWidth + 32
+        implicitHeight: noticeLabel.implicitHeight + 18
+        radius: theme.radiusControl
+        color: theme.surfaceRaised
+        border.width: 1
+        border.color: theme.accent
+        z: 10
+
+        Text {
+            id: noticeLabel
+            anchors.centerIn: parent
+            text: noticeToast.noticeText
+            color: page.theme.textPrimary
+            font.pixelSize: page.theme.fontBody
         }
     }
 }

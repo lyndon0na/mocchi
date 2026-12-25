@@ -10,8 +10,11 @@ Item {
     property var theme
     /// 追番页需要展示观看进度；探索 / 搜索保持干净的海报网格。
     property bool showMeta: false
+    property bool moving: false
+    property bool moveBusy: false
     signal clicked()
     signal playRequested()
+    signal moveRequested()
 
     implicitHeight: column.implicitHeight
     Accessible.name: item.title || ""
@@ -41,6 +44,9 @@ Item {
     }
 
     readonly property bool nextEpisodeBadge: progressBadge.indexOf("下集") === 0
+    readonly property bool canMoveToWatched: card.item.card_move === true
+    readonly property bool waitingUpdate: card.item.card_waiting === true
+    readonly property string updateHint: card.item.card_wait_text || ""
 
     readonly property string playActionLabel: {
         var total = card.item.eps || 0
@@ -210,10 +216,110 @@ Item {
                     spacing: theme.gapSm
 
                     Rectangle {
+                        visible: card.waitingUpdate
+                        height: 28
+                        width: updateHintLabel.implicitWidth + theme.gapMd * 2
+                        radius: card.theme.radiusButton
+                        color: Qt.rgba(card.theme.surfaceRaised.r,
+                                       card.theme.surfaceRaised.g,
+                                       card.theme.surfaceRaised.b, 0.93)
+                        border.width: 1
+                        border.color: card.theme.hairline
+
+                        Text {
+                            id: updateHintLabel
+                            anchors.centerIn: parent
+                            text: card.updateHint || "待更新"
+                            color: card.theme.textPrimary
+                            font.pixelSize: theme.fontMeta
+                            font.bold: true
+                        }
+                    }
+
+                    Rectangle {
+                        visible: card.canMoveToWatched
+                        height: 28
+                        width: moveRow.implicitWidth + theme.gapMd * 2
+                        radius: card.theme.radiusButton
+                        color: Qt.rgba(card.theme.surfaceRaised.r,
+                                       card.theme.surfaceRaised.g,
+                                       card.theme.surfaceRaised.b, 0.93)
+                        border.width: 1
+                        border.color: Qt.rgba(card.theme.accent.r,
+                                              card.theme.accent.g,
+                                              card.theme.accent.b,
+                                              moveArea.hovered && !card.moveBusy
+                                                  ? 0.75 : 0.55)
+                        opacity: card.moving ? 0.72 : 1
+
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.margins: 1
+                            radius: Math.max(0, parent.radius - 1)
+                            color: moveArea.hovered && !card.moveBusy
+                                ? Qt.rgba(card.theme.accent.r,
+                                          card.theme.accent.g,
+                                          card.theme.accent.b, 0.26)
+                                : card.theme.selected
+
+                            Behavior on color {
+                                ColorAnimation { duration: card.theme.motionFast }
+                            }
+                        }
+
+                        Row {
+                            id: moveRow
+                            anchors.centerIn: parent
+                            spacing: 5
+
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: card.moving ? "移动中…" : "移至看过"
+                                color: card.theme.accentText
+                                font.pixelSize: theme.fontMeta
+                                font.bold: true
+                            }
+                        }
+
+                        MouseArea {
+                            id: moveArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            enabled: !card.moveBusy
+                            cursorShape: enabled
+                                ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: card.moveRequested()
+                        }
+                    }
+
+                    Rectangle {
+                        visible: !card.waitingUpdate && !card.canMoveToWatched
                         height: 28
                         width: primaryRow.implicitWidth + theme.gapMd * 2
                         radius: card.theme.radiusButton
-                        color: card.theme.videoText
+                        color: Qt.rgba(card.theme.surfaceRaised.r,
+                                       card.theme.surfaceRaised.g,
+                                       card.theme.surfaceRaised.b, 0.93)
+                        border.width: 1
+                        border.color: Qt.rgba(card.theme.accent.r,
+                                              card.theme.accent.g,
+                                              card.theme.accent.b,
+                                              playArea.hovered ? 0.75 : 0.55)
+
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.margins: 1
+                            radius: Math.max(0, parent.radius - 1)
+                            color: playArea.hovered
+                                ? Qt.rgba(card.theme.accent.r,
+                                          card.theme.accent.g,
+                                          card.theme.accent.b, 0.26)
+                                : card.theme.selected
+
+                            Behavior on color {
+                                ColorAnimation { duration: card.theme.motionFast }
+                            }
+                        }
 
                         Row {
                             id: primaryRow
@@ -223,7 +329,7 @@ Item {
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: "▸"
-                                color: card.theme.videoBackdrop
+                                color: card.theme.accentText
                                 font.pixelSize: theme.fontBody
                                 font.bold: true
                             }
@@ -231,14 +337,16 @@ Item {
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: card.playActionLabel
-                                color: card.theme.videoBackdrop
+                                color: card.theme.accentText
                                 font.pixelSize: theme.fontMeta
                                 font.bold: true
                             }
                         }
 
                         MouseArea {
+                            id: playArea
                             anchors.fill: parent
+                            hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: card.playRequested()
                         }
