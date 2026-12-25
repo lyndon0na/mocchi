@@ -44,6 +44,7 @@ const QML_FILES: &[&str] = &[
     "qml/player/PlaybackSubtitlePanel.qml",
     "qml/player/PlaybackTrackMenu.qml",
     "qml/player/PlayerEpisodePanel.qml",
+    "qml/player/PlayerEpisodeTheme.qml",
     "qml/player/PlayerIconButton.qml",
     "qml/player/PlayerStepper.qml",
     "qml/player/PlayerSwatchRow.qml",
@@ -63,6 +64,7 @@ const QML_FILES: &[&str] = &[
 const CPP_FILES: &[&str] = &[
     "cpp/image_cache.cpp",
     "cpp/cover_palette.cpp",
+    "cpp/window_palette.cpp",
     "cpp/mpv_video_item.h",
     "cpp/mpv_video_item.cpp",
     "cpp/wayland_video_surface.h",
@@ -85,6 +87,7 @@ const CPP_HEADERS: &[&str] = &[
     "cpp/protocol/linux-dmabuf-v1-client-protocol.h",
     "cpp/protocol/presentation-time-client-protocol.h",
     "cpp/protocol/viewporter-client-protocol.h",
+    "cpp/window_palette.h",
 ];
 
 fn require_libmpv() {
@@ -136,5 +139,6 @@ fn main() {
     }
     // 手写的 QObject 头文件需要显式交给 cxx-qt-build 跑 moc。
     builder = builder.cpp_file("cpp/cover_palette.h");
+    builder = builder.cpp_file("cpp/window_palette.h");
     builder.build();
 }

@@ -1040,6 +1040,23 @@ Item {
         coverSecondary: page.coverSecondary
     }
 
+    // KDE Wayland 下交给窗口标题栏的配色（主面板底色 + 封面派生色）。
+    readonly property var titleBarPalette: ({
+        background: pageTheme.pageBgTop,
+        backgroundAlt: pageTheme.pageBgBottom,
+        foreground: pageTheme.textPrimary,
+        foregroundInactive: pageTheme.textSecondary,
+        foregroundMuted: pageTheme.textMuted,
+        base: pageTheme.base,
+        surfaceRaised: pageTheme.surfaceRaised,
+        button: pageTheme.button,
+        accent: pageTheme.accent,
+        accentForeground: pageTheme.accentForeground,
+        accentText: pageTheme.accentText,
+        danger: pageTheme.danger,
+        success: pageTheme.success
+    })
+
     // 页面底色：SystemPalette 表面 + 封面主 / 辅色按比例混合的渐变底。
     Rectangle {
         id: pageBackground
@@ -1075,6 +1092,26 @@ Item {
                 color: pageTheme.alpha(pageTheme.pageGlowSecondary, 0)
             }
             GradientStop { position: 1.0; color: pageTheme.pageGlowSecondary }
+        }
+    }
+
+    // 顶部先与标题栏保持同一纯色，再向下渐入封面辉光，避免标题栏
+    // 和详情页之间出现一层可见的色块边界。
+    Rectangle {
+        anchors.fill: parent
+        gradient: Gradient {
+            GradientStop {
+                position: 0.0
+                color: pageTheme.pageBgTop
+            }
+            GradientStop {
+                position: Math.min(1, 96 / Math.max(1, height))
+                color: pageTheme.alpha(pageTheme.pageBgTop, 0)
+            }
+            GradientStop {
+                position: 1.0
+                color: pageTheme.alpha(pageTheme.pageBgTop, 0)
+            }
         }
     }
 

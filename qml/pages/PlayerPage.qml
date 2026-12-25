@@ -18,6 +18,22 @@ Item {
     property var source: null
     property bool active: false
     property bool isFullscreen: false
+    // KDE Wayland 下交给窗口标题栏的配色（与播放器底幕、顶部渐变一致）。
+    readonly property var titleBarPalette: ({
+        background: theme.videoBackdrop,
+        backgroundAlt: theme.videoBackdrop,
+        foreground: theme.videoText,
+        foregroundInactive: theme.videoTextMuted,
+        foregroundMuted: theme.videoTextMuted,
+        base: theme.videoBackdrop,
+        surfaceRaised: theme.chromeLift,
+        button: theme.chromeLift,
+        accent: theme.accent,
+        accentForeground: theme.accentForeground,
+        accentText: theme.videoText,
+        danger: theme.chromeDanger,
+        success: theme.success
+    })
     signal back()
     signal toggleFullscreen()
     signal retrySearchRequested()
@@ -26,6 +42,11 @@ Item {
     signal backgroundDownloadRequested()
     signal nextPlayRequested(var item)
     signal episodePlayRequested(var item)
+
+    PlayerEpisodeTheme {
+        id: episodeTheme
+        baseTheme: page.theme
+    }
 
     property string currentVideo: ""
     property bool chromeVisible: true
@@ -1387,6 +1408,21 @@ Item {
             visible: !video.hasFrame
         }
 
+        // 与 KWin 标题栏使用同一实色起步，再向视频画面渐隐，形成
+        // 类似 Android 沉浸式状态栏的顶部衔接。
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: 96
+            visible: !page.isFullscreen
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: page.theme.videoBackdrop }
+                GradientStop { position: 0.38; color: page.theme.videoBackdrop }
+                GradientStop { position: 1.0; color: page.theme.topScrimFade }
+            }
+        }
+
         MouseArea {
             id: hoverArea
             anchors.fill: parent
@@ -1946,7 +1982,7 @@ Item {
         visible: page.episodePanelInset > 0
         enabled: page.episodePanelShown
         z: 1
-        theme: page.theme
+        theme: episodeTheme
         backend: page.backend
         episodePage: page.episodePage
         playContext: page.playContext

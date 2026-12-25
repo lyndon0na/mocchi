@@ -4,7 +4,8 @@ import QtQuick.Controls
 import QtQuick.Layouts
 
 // 紧凑图标 Rail 侧栏：固定 64px 宽，只显示图标和选中高亮。
-// 上方分组：继续 / 追番 / 探索；下方固定：下载 / 设置，中间留白 + hairline。
+// 与主面板共用系统窗口底色，不画分隔线。
+// 上方分组：继续 / 追番 / 探索；下方固定：下载 / 设置。
 // 下载数量直接叠在下载图标的右上角，悬停图标时用 ToolTip 提示名称。
 Item {
     id: sidebar
@@ -14,10 +15,6 @@ Item {
     property int activeDownloads: 0
 
     readonly property real railWidth: 64
-    readonly property color railColor: Qt.tint(
-        theme.surface,
-        Qt.rgba(theme.textPrimary.r, theme.textPrimary.g,
-                theme.textPrimary.b, 0.04))
 
     readonly property var navItems: [
         { label: "继续", route: 0, icon: "layout-grid" },
@@ -73,14 +70,7 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        color: sidebar.railColor
-    }
-
-    Rectangle {
-        anchors.right: parent.right
-        width: 1
-        height: parent.height
-        color: sidebar.theme.hairline
+        color: sidebar.theme.surface
     }
 
     Rectangle {
@@ -121,16 +111,6 @@ Item {
         }
 
         Item { Layout.fillHeight: true }
-
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.leftMargin: 8
-            Layout.rightMargin: 8
-            Layout.topMargin: 4
-            Layout.bottomMargin: 4
-            Layout.preferredHeight: 1
-            color: sidebar.theme.hairline
-        }
 
         Repeater {
             id: footerRepeater
@@ -189,7 +169,7 @@ Item {
                     radius: height / 2
                     color: sidebar.theme.accent
                     border.width: 1
-                    border.color: sidebar.railColor
+                    border.color: sidebar.theme.surface
 
                     Text {
                         id: downloadCount

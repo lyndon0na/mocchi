@@ -11,20 +11,7 @@ ApplicationWindow {
     minimumWidth: 900
     minimumHeight: 620
     visible: true
-    readonly property string sectionTitle: {
-        switch (root.route) {
-        case 0: return "继续"
-        case 1: return "探索"
-        case 2: return "番剧详情"
-        case 4: return "设置"
-        case 5: return "追番"
-        case 6: return "下载"
-        default: return "播放器"
-        }
-    }
-    title: root.playerMode && playerPage && playerPage.displayTitle.length > 0
-        ? playerPage.displayTitle + " · ani-qt"
-        : "ani-qt · " + root.sectionTitle
+    title: "ani-qt"
     // 视频是 Qt 窗口下面的原生 wl_subsurface；窗口始终保持透明，
     // 非播放页由下面这层 QML 背景负责不透明，避免退出播放时切换
     // 窗口 alpha 造成一帧闪烁。
@@ -160,16 +147,58 @@ ApplicationWindow {
             root.visibility = Window.FullScreen
     }
 
+    function syncWindowDecoration(force) {
+        // 全屏时 KWin 没有服务端装饰，此时提交调色板会在退出全屏后被
+        // 旧装饰状态覆盖；等退出全屏后再同步当前路由的配色。
+        if (root.visibility === Window.FullScreen)
+            return
+        if (root.route === 2 && subjectPage.subjectId > 0)
+            WindowPalette.apply(root, subjectPage.titleBarPalette, !!force)
+        else if (root.route === 3)
+            WindowPalette.apply(root, playerPage.titleBarPalette, !!force)
+        else
+            WindowPalette.reset(root)
+    }
+
+    Connections {
+        target: subjectPage
+        function onTitleBarPaletteChanged() {
+            if (root.route === 2 && subjectPage.subjectId > 0)
+                root.syncWindowDecoration()
+        }
+    }
+
+    Connections {
+        target: playerPage
+        function onTitleBarPaletteChanged() {
+            if (root.route === 3)
+                root.syncWindowDecoration()
+        }
+    }
+
+    Timer {
+        id: windowDecorationTimer
+        interval: 80
+        onTriggered: root.syncWindowDecoration(true)
+    }
+
+    onVisibilityChanged: {
+        if (root.visibility !== Window.FullScreen)
+            windowDecorationTimer.restart()
+    }
+
     onRouteChanged: {
+        var wasFullscreen = root.visibility === Window.FullScreen
         if (route !== 3) {
             playerPage.cancelNext()
             subjectPage.cancelAutoPlay()
-            if (backend.hasVideo) {
-                if (root.visibility === Window.FullScreen)
-                    root.visibility = Window.Windowed
+            if (wasFullscreen)
+                root.visibility = Window.Windowed
+            if (backend.hasVideo)
                 stopVideoTimer.restart()
-            }
         }
+        if (!wasFullscreen)
+            root.syncWindowDecoration()
     }
 
     // 等非播放页先画出不透明背景，再拆视频 surface；避免退出时
