@@ -194,8 +194,10 @@ ApplicationWindow {
     }
 
     onVisibilityChanged: {
-        if (root.visibility !== Window.FullScreen)
+        if (root.visibility !== Window.FullScreen) {
+            root.syncWindowDecoration(true)
             windowDecorationTimer.restart()
+        }
     }
 
     onRouteChanged: {

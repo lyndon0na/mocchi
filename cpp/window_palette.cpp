@@ -4,8 +4,10 @@
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
+#include <QPalette>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QtGui/qguiapplication_platform.h>
@@ -84,6 +86,16 @@ QColor colorFrom(const QVariantMap &colors, const QString &key, const QColor &fa
     return color.isValid() ? color : fallback;
 }
 
+double systemFrameContrast()
+{
+    const QString path = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
+        + QStringLiteral("/kdeglobals");
+    QSettings settings(path, QSettings::IniFormat);
+    bool ok = false;
+    const double value = settings.value(QStringLiteral("KDE/frameContrast")).toDouble(&ok);
+    return ok ? qBound(0.0, value, 1.0) : 0.2;
+}
+
 QString buildColorScheme(const QVariantMap &colors)
 {
     const QColor background = colorFrom(colors, QStringLiteral("background"), QColor());
@@ -125,6 +137,11 @@ QString buildColorScheme(const QVariantMap &colors)
     const QColor buttonAlt = mixColor(button, background, 0.5);
     const QColor viewAlt = mixColor(base, surfaceRaised, 0.5);
     const QColor tooltipAlt = mixColor(surfaceRaised, background, 0.5);
+    // Breeze 用 [WM] frame 与 [Colors:View] ForegroundNormal 混合出窗口边框线。
+    // 这两项保持系统主题色，避免页面配色或全屏退出后的缓存把边框线染色。
+    const QPalette systemPalette = QGuiApplication::palette();
+    const QColor systemFrame = systemPalette.color(QPalette::Active, QPalette::Window);
+    const QColor systemText = systemPalette.color(QPalette::Active, QPalette::Text);
 
     QString out;
     out.reserve(4096);
@@ -175,10 +192,6 @@ QString buildColorScheme(const QVariantMap &colors)
     writeGroup(QStringLiteral("Colors:Button"), button, buttonAlt, foreground, foregroundInactive);
     writeGroup(QStringLiteral("Colors:Complementary"), background, backgroundAlt, foreground,
                foregroundInactive);
-    writeGroup(QStringLiteral("Colors:Header"), background, backgroundAlt, foreground,
-               foregroundInactive);
-    writeGroup(QStringLiteral("Colors:Header][Inactive"), background, backgroundAlt,
-               foregroundMuted, foregroundMuted);
 
     line(QStringLiteral("[Colors:Selection]"));
     line(QStringLiteral("BackgroundAlternate=%1").arg(rgb(accent)));
@@ -197,7 +210,7 @@ QString buildColorScheme(const QVariantMap &colors)
 
     writeGroup(QStringLiteral("Colors:Tooltip"), surfaceRaised, tooltipAlt, foreground,
                foregroundInactive);
-    writeGroup(QStringLiteral("Colors:View"), base, viewAlt, foreground, foregroundInactive);
+    writeGroup(QStringLiteral("Colors:View"), base, viewAlt, systemText, foregroundInactive);
     writeGroup(QStringLiteral("Colors:Window"), background, backgroundAlt, foreground,
                foregroundMuted);
 
@@ -207,6 +220,7 @@ QString buildColorScheme(const QVariantMap &colors)
     line(QString());
     line(QStringLiteral("[KDE]"));
     line(QStringLiteral("contrast=4"));
+    line(QStringLiteral("frameContrast=%1").arg(systemFrameContrast()));
     line(QString());
     line(QStringLiteral("[WM]"));
     line(QStringLiteral("activeBackground=%1").arg(rgb(background)));
@@ -215,8 +229,8 @@ QString buildColorScheme(const QVariantMap &colors)
     line(QStringLiteral("inactiveBackground=%1").arg(rgb(background)));
     line(QStringLiteral("inactiveBlend=%1").arg(rgb(background)));
     line(QStringLiteral("inactiveForeground=%1").arg(rgb(foregroundMuted)));
-    line(QStringLiteral("frame=%1").arg(rgb(background)));
-    line(QStringLiteral("inactiveFrame=%1").arg(rgb(background)));
+    line(QStringLiteral("frame=%1").arg(rgb(systemFrame)));
+    line(QStringLiteral("inactiveFrame=%1").arg(rgb(systemFrame)));
     return out;
 }
 
