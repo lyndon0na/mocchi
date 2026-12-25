@@ -6,6 +6,7 @@ import QtQuick.Layouts
 // 继续：全宽开放预览 + 无卡片海报架；待看与继续在书架里，等更新按
 // 日期排成横向时间线，已看完和本机播放默认折叠。所有展示文案
 // （徽标、集数、相对时间）都在 rebuild() 里一次算好，组件只负责画。
+// 主推封面取色后用于页面氛围、控件与窗口标题栏，取不到时回退基础主题。
 Item {
     id: page
 
@@ -32,6 +33,11 @@ Item {
     property bool lastLoggedIn: false
     property double lastRefreshAt: 0
     property string lastRefreshHistoryJson: ""
+    property color coverPrimary: "transparent"
+    property color coverSecondary: "transparent"
+    property bool hasCoverColor: false
+    property string paletteCoverUrl: ""
+    property bool palettePending: false
     signal resumeRequested(string key)
     signal removeHistoryRequested(string key)
     signal playEpisodeRequested(var item)
@@ -59,8 +65,65 @@ Item {
         }
     }
 
+    readonly property string previewCoverSource: {
+        var subject = page.previewSubject
+        if (subject && subject.cover && subject.cover.length > 0)
+            return subject.cover
+        var item = page.previewItem
+        return item && item.cover ? String(item.cover) : ""
+    }
+
     readonly property string activeSelectedKey: page.previewItem
         ? page.itemKey(page.previewItem) : ""
+
+    SubjectTheme {
+        id: pageTheme
+        baseTheme: page.theme
+        hasCoverColor: page.hasCoverColor
+        coverPrimary: page.coverPrimary
+        coverSecondary: page.coverSecondary
+    }
+
+    readonly property color pageBgTop: pageTheme.pageBgTop
+    readonly property color pageBgMid: pageTheme.mix(pageTheme.pageBgTop,
+                                                     pageTheme.pageBgBottom, 0.55)
+    readonly property color pageBgBottom: pageTheme.pageBgBottom
+    readonly property color heroGlowPrimary: page.hasCoverColor
+        ? pageTheme.accent : "transparent"
+    readonly property color heroGlowSecondary: page.hasCoverColor
+        ? pageTheme.pageGlowSecondary : "transparent"
+    readonly property real heroCoverWidth: page.width - pageTheme.gapLg * 2 >= 880
+        ? 202 : 170
+    readonly property real heroCoverHeight: page.width - pageTheme.gapLg * 2 >= 880
+        ? 286 : 240
+    readonly property real ambientPrimaryX: pageTheme.gapLg + heroCoverWidth / 2
+    readonly property real ambientPrimaryY: pageTitleRow.y + pageTitleRow.height
+        + pageTheme.gapMd + heroCoverHeight / 2
+    readonly property real ambientPrimaryRadius: Math.min(520,
+        Math.max(280, page.width * 0.48))
+    readonly property real ambientSecondaryX: Math.max(page.width * 0.72,
+        page.width - 260)
+    readonly property real ambientSecondaryY: pageTitleRow.y
+        + pageTitleRow.height + 60
+    readonly property real ambientSecondaryRadius: Math.min(420,
+        Math.max(240, page.width * 0.36))
+
+    // KDE Wayland 下交给窗口标题栏的配色（窗口底色渐变 + 主推封面派生色）。
+    readonly property var titleBarPalette: ({
+        background: pageTheme.pageBgTop,
+        backgroundAlt: pageTheme.pageBgBottom,
+        foreground: pageTheme.textPrimary,
+        foregroundInactive: pageTheme.textSecondary,
+        foregroundMuted: pageTheme.textMuted,
+        base: pageTheme.base,
+        surfaceRaised: pageTheme.surfaceRaised,
+        button: pageTheme.button,
+        accent: pageTheme.accent,
+        accentForeground: pageTheme.accentForeground,
+        accentText: pageTheme.accentText,
+        danger: pageTheme.danger,
+        success: pageTheme.success
+    })
 
     // 更新时间线按播出日期分组；timelineItems 已按时间升序排好。
     readonly property var timelineGroups: {
@@ -103,6 +166,34 @@ Item {
         } catch (error) {
             return []
         }
+    }
+
+    function resetCoverPalette() {
+        hasCoverColor = false
+        coverPrimary = "transparent"
+        coverSecondary = "transparent"
+    }
+
+    // 只在继续页可见时提交采样，避免和详情页共用采样器时互相覆盖；
+    // 隐藏期间主推封面变化会清掉旧色，回到继续页后再补取。
+    function refreshCoverPalette() {
+        var cover = page.previewCoverSource
+        if (!page.active) {
+            if (cover !== page.paletteCoverUrl) {
+                page.paletteCoverUrl = ""
+                page.palettePending = false
+                page.resetCoverPalette()
+            }
+            return
+        }
+        if (cover === page.paletteCoverUrl
+                && (page.hasCoverColor || !page.palettePending))
+            return
+        page.paletteCoverUrl = cover
+        page.resetCoverPalette()
+        page.palettePending = cover.length > 0
+        if (page.palettePending && typeof CoverPalette !== "undefined" && CoverPalette)
+            CoverPalette.sample(cover)
     }
 
     function clamp01(value) {
@@ -1124,12 +1215,14 @@ Item {
         lastCollectionNotice = bangumi ? (bangumi.collectionNotice || "") : ""
         lastRefreshHistoryJson = backend ? backend.continueJson : "[]"
         rebuild()
+        refreshCoverPalette()
         if (bangumi && bangumi.loggedIn)
             bangumi.ensureSession()
         requestRefresh(false)
     }
 
     onPreviewItemChanged: page.ensurePreviewSubject()
+    onPreviewCoverSourceChanged: page.refreshCoverPalette()
 
     onActiveChanged: {
         if (!active)
@@ -1139,9 +1232,26 @@ Item {
         rebuild()
         scheduleAiringTimer()
         ensurePreviewSubject()
+        refreshCoverPalette()
         var historyChanged = backend
             && backend.continueJson !== lastRefreshHistoryJson
         requestRefresh(historyChanged)
+    }
+
+    Connections {
+        target: (typeof CoverPalette !== "undefined") ? CoverPalette : null
+        function onSampled(url, primary, secondary, ok) {
+            if (!page.active || url !== page.paletteCoverUrl)
+                return
+            page.palettePending = false
+            if (ok) {
+                page.coverPrimary = primary
+                page.coverSecondary = secondary
+                page.hasCoverColor = true
+            } else {
+                page.resetCoverPalette()
+            }
+        }
     }
 
     onWindowActiveChanged: {
@@ -1179,16 +1289,16 @@ Item {
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.topMargin: theme.gapLg
-        anchors.leftMargin: theme.gapLg
-        anchors.rightMargin: theme.gapLg
-        spacing: theme.gapMd
+        anchors.topMargin: pageTheme.gapLg
+        anchors.leftMargin: pageTheme.gapLg
+        anchors.rightMargin: pageTheme.gapLg
+        spacing: pageTheme.gapMd
 
         Label {
             Layout.alignment: Qt.AlignVCenter
             text: "继续"
-            color: theme.textPrimary
-            font.pixelSize: theme.fontDisplay
+            color: pageTheme.textPrimary
+            font.pixelSize: pageTheme.fontDisplay
             font.bold: true
         }
 
@@ -1199,8 +1309,8 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        anchors.topMargin: theme.gapMd
-        anchors.bottomMargin: theme.gapLg
+        anchors.topMargin: pageTheme.gapMd
+        anchors.bottomMargin: pageTheme.gapLg
         spacing: 0
 
         Item {
@@ -1209,9 +1319,9 @@ Item {
 
             StatusView {
                 anchors.fill: parent
-                anchors.leftMargin: theme.gapLg
-                anchors.rightMargin: theme.gapLg
-                theme: page.theme
+                anchors.leftMargin: pageTheme.gapLg
+                anchors.rightMargin: pageTheme.gapLg
+                theme: pageTheme
                 visible: page.previewItems.length === 0
                          && page.continueItems.length === 0
                          && page.completedItems.length === 0
@@ -1230,21 +1340,21 @@ Item {
                          || page.localItems.length > 0
                 clip: true
                 contentWidth: width
-                contentHeight: homeColumn.height + theme.gapLg
-                ScrollBar.vertical: KScrollBar { theme: page.theme }
+                contentHeight: homeColumn.height + pageTheme.gapLg
+                ScrollBar.vertical: KScrollBar { theme: pageTheme }
 
                 Column {
                     id: homeColumn
-                    x: theme.gapLg
-                    width: parent.width - theme.gapLg * 2
-                    spacing: theme.gapXl
+                    x: pageTheme.gapLg
+                    width: parent.width - pageTheme.gapLg * 2
+                    spacing: pageTheme.gapXl
 
                     HomeHero {
                         width: homeColumn.width
                         visible: page.previewItem !== null
                         item: page.previewItem !== null ? page.previewItem : ({})
                         detail: page.previewSubject
-                        theme: page.theme
+                        theme: pageTheme
                         onPlayRequested: page.playItem(page.previewItem)
                         onDetailRequested: {
                             if (page.previewItem && page.previewItem.subject_id > 0)
@@ -1261,8 +1371,8 @@ Item {
 
                         Text {
                             text: "接下来"
-                            color: page.theme.textPrimary
-                            font.pixelSize: theme.fontHomeHeading
+                            color: pageTheme.textPrimary
+                            font.pixelSize: pageTheme.fontHomeHeading
                             font.bold: true
                         }
 
@@ -1271,7 +1381,7 @@ Item {
                             items: page.upNextItems
                             selectedKey: page.activeSelectedKey
                             showRemove: true
-                            theme: page.theme
+                            theme: pageTheme
                             onItemPlayRequested: function (item) {
                                 page.playItem(item)
                             }
@@ -1292,8 +1402,8 @@ Item {
 
                         Text {
                             text: "追番更新时间线"
-                            color: page.theme.textPrimary
-                            font.pixelSize: theme.fontHomeHeading
+                            color: pageTheme.textPrimary
+                            font.pixelSize: pageTheme.fontHomeHeading
                             font.bold: true
                         }
 
@@ -1301,7 +1411,7 @@ Item {
                             width: parent.width
                             groups: page.timelineGroups
                             selectedKey: page.activeSelectedKey
-                            theme: page.theme
+                            theme: pageTheme
                             onItemSelected: function (item) {
                                 if (item && item.subject_id > 0)
                                     page.openSubjectRequested(item.subject_id)
@@ -1320,8 +1430,8 @@ Item {
 
                             Text {
                                 text: "稍后补完"
-                                color: page.theme.textPrimary
-                                font.pixelSize: theme.fontHomeHeading
+                                color: pageTheme.textPrimary
+                                font.pixelSize: pageTheme.fontHomeHeading
                                 font.bold: true
                             }
 
@@ -1330,8 +1440,8 @@ Item {
                             Text {
                                 id: continueAll
                                 text: "查看全部 ›"
-                                color: page.theme.accentText
-                                font.pixelSize: theme.fontHomeMeta
+                                color: pageTheme.accentText
+                                font.pixelSize: pageTheme.fontHomeMeta
                                 font.underline: continueAllMouse.containsMouse
 
                                 MouseArea {
@@ -1348,7 +1458,7 @@ Item {
                             width: parent.width
                             items: page.continueShelfItems
                             selectedKey: page.activeSelectedKey
-                            theme: page.theme
+                            theme: pageTheme
                             onItemPlayRequested: function (item) {
                                 page.playItem(item)
                             }
@@ -1371,7 +1481,7 @@ Item {
                             count: page.completedItems.length
                             expanded: page.completedExpanded
                             visible: page.completedItems.length > 0
-                            theme: page.theme
+                            theme: pageTheme
                             onToggled: page.completedExpanded
                                 = !page.completedExpanded
                         }
@@ -1388,7 +1498,7 @@ Item {
                                 delegate: HomeCompletedRow {
                                     width: homeColumn.width
                                     item: modelData
-                                    theme: page.theme
+                                    theme: pageTheme
                                     moving: page.bangumi
                                         ? page.bangumi.movingSubjectId
                                           === modelData.subject_id : false
@@ -1411,7 +1521,7 @@ Item {
                             count: page.localItems.length
                             expanded: page.localExpanded
                             visible: page.localItems.length > 0
-                            theme: page.theme
+                            theme: pageTheme
                             onToggled: page.localExpanded = !page.localExpanded
                         }
 
@@ -1427,7 +1537,7 @@ Item {
                                 delegate: HomeHistoryRow {
                                     width: homeColumn.width
                                     item: modelData
-                                    theme: page.theme
+                                    theme: pageTheme
                                     onPlayRequested: page.playItem(modelData)
                                     onRemoveRequested: {
                                         if (modelData.key
@@ -1452,21 +1562,21 @@ Item {
         visible: noticeText.length > 0
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: theme.gapLg
+        anchors.bottomMargin: pageTheme.gapLg
         implicitWidth: noticeLabel.implicitWidth + 32
         implicitHeight: noticeLabel.implicitHeight + 18
-        radius: theme.radiusControl
-        color: theme.surfaceRaised
+        radius: pageTheme.radiusControl
+        color: pageTheme.surfaceRaised
         border.width: 1
-        border.color: theme.accent
+        border.color: pageTheme.accent
         z: 10
 
         Text {
             id: noticeLabel
             anchors.centerIn: parent
             text: noticeToast.noticeText
-            color: page.theme.textPrimary
-            font.pixelSize: page.theme.fontBody
+            color: pageTheme.textPrimary
+            font.pixelSize: pageTheme.fontBody
         }
     }
 }

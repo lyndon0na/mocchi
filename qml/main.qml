@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Shapes
 import io.ani 1.0
 
 ApplicationWindow {
@@ -154,6 +155,8 @@ ApplicationWindow {
             return
         if (root.route === 2 && subjectPage.subjectId > 0)
             WindowPalette.apply(root, subjectPage.titleBarPalette, !!force)
+        else if (root.route === 0 && libraryPage.hasCoverColor)
+            WindowPalette.apply(root, libraryPage.titleBarPalette, !!force)
         else if (root.route === 3)
             WindowPalette.apply(root, playerPage.titleBarPalette, !!force)
         else
@@ -164,6 +167,14 @@ ApplicationWindow {
         target: subjectPage
         function onTitleBarPaletteChanged() {
             if (root.route === 2 && subjectPage.subjectId > 0)
+                root.syncWindowDecoration()
+        }
+    }
+
+    Connections {
+        target: libraryPage
+        function onTitleBarPaletteChanged() {
+            if (root.route === 0)
                 root.syncWindowDecoration()
         }
     }
@@ -247,6 +258,138 @@ ApplicationWindow {
         anchors.fill: parent
         visible: !root.playerMode
         color: theme.surface
+        gradient: Gradient {
+            GradientStop {
+                position: 0.0
+                color: root.route === 0 ? libraryPage.pageBgTop : theme.surface
+            }
+            GradientStop {
+                position: 0.55
+                color: root.route === 0 ? libraryPage.pageBgMid : theme.surface
+            }
+            GradientStop {
+                position: 1.0
+                color: root.route === 0 ? libraryPage.pageBgBottom : theme.surface
+            }
+        }
+
+        // 继续页主推封面取色的氛围层：主色聚在封面一侧，辅色铺向右上
+        // 与标题区，跨侧栏与主面板铺满窗口，顶部再与标题栏同色收口。
+        Item {
+            id: continueAmbience
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            // 最大半径 520、中心在标题下方约 200，760px 内已完全淡出。
+            height: Math.min(parent.height, 760)
+            visible: root.route === 0 && libraryPage.hasCoverColor
+
+            Shape {
+                anchors.fill: parent
+
+                ShapePath {
+                    fillColor: "transparent"
+                    strokeWidth: 0
+                    fillGradient: RadialGradient {
+                        id: continuePrimaryGlow
+
+                        centerX: sidebar.railWidth + libraryPage.ambientPrimaryX
+                        centerY: libraryPage.ambientPrimaryY
+                        centerRadius: libraryPage.ambientPrimaryRadius
+                        focalX: continuePrimaryGlow.centerX
+                        focalY: continuePrimaryGlow.centerY
+
+                        GradientStop {
+                            position: 0.0
+                            color: Qt.rgba(libraryPage.heroGlowPrimary.r,
+                                           libraryPage.heroGlowPrimary.g,
+                                           libraryPage.heroGlowPrimary.b,
+                                           theme.darkMode ? 0.34 : 0.17)
+                        }
+                        GradientStop {
+                            position: 0.52
+                            color: Qt.rgba(libraryPage.heroGlowPrimary.r,
+                                           libraryPage.heroGlowPrimary.g,
+                                           libraryPage.heroGlowPrimary.b,
+                                           theme.darkMode ? 0.15 : 0.075)
+                        }
+                        GradientStop {
+                            position: 1.0
+                            color: Qt.rgba(libraryPage.heroGlowPrimary.r,
+                                           libraryPage.heroGlowPrimary.g,
+                                           libraryPage.heroGlowPrimary.b, 0)
+                        }
+                    }
+
+                    startX: 0
+                    startY: 0
+                    PathLine { x: continueAmbience.width; y: 0 }
+                    PathLine { x: continueAmbience.width; y: continueAmbience.height }
+                    PathLine { x: 0; y: continueAmbience.height }
+                    PathLine { x: 0; y: 0 }
+                }
+            }
+
+            Shape {
+                anchors.fill: parent
+
+                ShapePath {
+                    fillColor: "transparent"
+                    strokeWidth: 0
+                    fillGradient: RadialGradient {
+                        id: continueSecondaryGlow
+
+                        centerX: sidebar.railWidth + libraryPage.ambientSecondaryX
+                        centerY: libraryPage.ambientSecondaryY
+                        centerRadius: libraryPage.ambientSecondaryRadius
+                        focalX: continueSecondaryGlow.centerX
+                        focalY: continueSecondaryGlow.centerY
+
+                        GradientStop {
+                            position: 0.0
+                            color: Qt.rgba(libraryPage.heroGlowSecondary.r,
+                                           libraryPage.heroGlowSecondary.g,
+                                           libraryPage.heroGlowSecondary.b,
+                                           theme.darkMode ? 0.26 : 0.13)
+                        }
+                        GradientStop {
+                            position: 0.55
+                            color: Qt.rgba(libraryPage.heroGlowSecondary.r,
+                                           libraryPage.heroGlowSecondary.g,
+                                           libraryPage.heroGlowSecondary.b,
+                                           theme.darkMode ? 0.11 : 0.055)
+                        }
+                        GradientStop {
+                            position: 1.0
+                            color: Qt.rgba(libraryPage.heroGlowSecondary.r,
+                                           libraryPage.heroGlowSecondary.g,
+                                           libraryPage.heroGlowSecondary.b, 0)
+                        }
+                    }
+
+                    startX: 0
+                    startY: 0
+                    PathLine { x: continueAmbience.width; y: 0 }
+                    PathLine { x: continueAmbience.width; y: continueAmbience.height }
+                    PathLine { x: 0; y: continueAmbience.height }
+                    PathLine { x: 0; y: 0 }
+                }
+            }
+
+            Rectangle {
+                width: parent.width
+                height: Math.min(parent.height, 96)
+                gradient: Gradient {
+                    GradientStop { position: 0.0; color: libraryPage.pageBgTop }
+                    GradientStop {
+                        position: 1.0
+                        color: Qt.rgba(libraryPage.pageBgTop.r,
+                                       libraryPage.pageBgTop.g,
+                                       libraryPage.pageBgTop.b, 0)
+                    }
+                }
+            }
+        }
 
         RowLayout {
             anchors.fill: parent
@@ -259,6 +402,7 @@ ApplicationWindow {
                 // 详情页铺满整窗，不显示侧栏。
                 visible: root.route !== 2
                 theme: theme
+                backdrop: root.route === 0 ? "transparent" : theme.surface
                 currentRoute: root.route
                 activeDownloads: downloads.activeCount
                 onNavigate: function (index) { root.navigate(index) }
@@ -455,6 +599,7 @@ ApplicationWindow {
     Component.onCompleted: {
         bangumi.hydrateLocal()
         backend.openInitial()
+        root.syncWindowDecoration()
         if (Qt.application.arguments.length > 1)
             root.route = 3
     }

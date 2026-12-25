@@ -1,7 +1,7 @@
 import QtQuick
 
-// 详情页页面级主题：以 KTheme（SystemPalette）为底，按封面采样色派生
-// 按钮、进度、评分柱、选中态、标签/角标、细边框与页面渐变底。
+// 详情页 / 继续页页面级主题：以 KTheme（SystemPalette）为底，按封面采样色
+// 派生按钮、进度、选中态、标签/角标、细边框与页面氛围。
 // 没有封面取色或取色失败时全部回退到基础主题令牌，不改动全局 KTheme。
 QtObject {
     id: root
@@ -12,6 +12,7 @@ QtObject {
     property color coverSecondary: "transparent"
 
     readonly property bool darkMode: baseTheme ? baseTheme.darkMode : false
+    readonly property bool nsfwBlur: baseTheme ? baseTheme.nsfwBlur : true
 
     function clamp01(value) {
         return Math.max(0, Math.min(1, value))

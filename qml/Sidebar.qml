@@ -13,6 +13,8 @@ Item {
     property var theme
     property int currentRoute: 0
     property int activeDownloads: 0
+    /// 继续页交给窗口级氛围底色时改为透明，其余页面沿用系统窗口底色。
+    property color backdrop: theme ? theme.surface : "transparent"
 
     readonly property real railWidth: 64
 
@@ -70,7 +72,7 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        color: sidebar.theme.surface
+        color: sidebar.backdrop
     }
 
     Rectangle {
