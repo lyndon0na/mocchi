@@ -135,6 +135,7 @@ fn main() {
     }
 
     let mut builder = CxxQtBuilder::new_qml_module(module)
+        .crate_include_root(None)
         .qrc_resources(
             QResources::new().resource(QResource::new().prefix("/").file("assets/icon.svg")),
         )
