@@ -1,4 +1,5 @@
 import QtQuick
+import io.ani 1.0
 import QtQuick.Controls
 import QtQuick.Layouts
 
@@ -47,9 +48,11 @@ Item {
             lineHeight: 1.45
         }
 
-        Button {
+        KFlatButton {
             Layout.alignment: Qt.AlignHCenter
+            theme: statusView.theme
             text: statusView.actionText
+            variant: "primary"
             visible: statusView.actionText.length > 0
             onClicked: statusView.action()
         }

@@ -43,6 +43,7 @@ Item {
     signal playEpisodeRequested(var item)
     signal openSubjectRequested(int id)
     signal loginRequested()
+    signal exploreRequested()
     signal browseLibraryRequested()
 
     readonly property var previewItem: {
@@ -158,6 +159,9 @@ Item {
     readonly property var localItems: page.items.filter(function (item) {
         return item.kind === "history" && !(item.subject_id > 0)
     })
+
+    readonly property bool contentLoading: page.bangumi
+        && (page.bangumi.restoring || page.bangumi.onDeckLoading)
 
     function parseItems(text) {
         try {
@@ -1158,6 +1162,7 @@ Item {
             return
         if (bangumi.loggedIn !== lastLoggedIn) {
             lastLoggedIn = bangumi.loggedIn
+            lastRefreshAt = 0
             if (lastLoggedIn && active)
                 requestRefresh(true)
         }
@@ -1319,10 +1324,20 @@ Item {
                          && page.continueItems.length === 0
                          && page.completedItems.length === 0
                          && page.localItems.length === 0
-                busy: bangumi && bangumi.restoring && !bangumi.loggedIn
-                title: "还没有待看的番剧"
-                actionText: bangumi && !bangumi.loggedIn ? "登录 Bangumi" : ""
-                onAction: page.loginRequested()
+                busy: page.contentLoading
+                detail: page.contentLoading
+                    ? (bangumi && bangumi.loggedIn
+                        ? "正在加载观看记录…" : "正在恢复登录…") : ""
+                title: page.contentLoading ? "" : (bangumi && bangumi.loggedIn
+                    ? "还没有在看的番剧" : "还没有观看记录")
+                actionText: bangumi && !page.contentLoading
+                    ? (bangumi.loggedIn ? "去探索" : "登录 Bangumi") : ""
+                onAction: {
+                    if (bangumi && bangumi.loggedIn)
+                        page.exploreRequested()
+                    else
+                        page.loginRequested()
+                }
             }
 
             Flickable {

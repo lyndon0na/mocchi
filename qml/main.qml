@@ -465,6 +465,7 @@ ApplicationWindow {
                             myAnimePage.showWatching()
                             root.navigate(5)
                         }
+                        onExploreRequested: root.navigate(1)
                         onLoginRequested: loginDialog.open()
                     }
 

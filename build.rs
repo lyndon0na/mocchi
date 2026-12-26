@@ -127,6 +127,7 @@ fn main() {
     for file in CPP_FILES.iter().chain(CPP_HEADERS) {
         println!("cargo:rerun-if-changed={file}");
     }
+    println!("cargo:rerun-if-changed=assets/bangumi-mark.svg");
 
     let mut module = QmlModule::new("io.ani")
         .depend("QtQuick")
@@ -138,7 +139,9 @@ fn main() {
     let mut builder = CxxQtBuilder::new_qml_module(module)
         .crate_include_root(None)
         .qrc_resources(
-            QResources::new().resource(QResource::new().prefix("/").file("assets/icon.svg")),
+            QResources::new()
+                .resource(QResource::new().prefix("/").file("assets/icon.svg"))
+                .resource(QResource::new().prefix("/").file("assets/bangumi-mark.svg")),
         )
         .files([
             "src/cxxqt_object.rs",
