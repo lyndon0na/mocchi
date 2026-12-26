@@ -1,7 +1,8 @@
 import QtQuick
-import QtQuick.Shapes
+import QtQuick.Controls.impl
 
 // 单色线稿图标：路径来自 Tabler Icons（MIT），不依赖系统图标主题。
+// 先按目标物理像素栅格化再着色，避免 Shape 在 1x 屏幕上的几何锯齿。
 Item {
     id: icon
 
@@ -57,25 +58,21 @@ Item {
               + " M19 12m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"
     })
 
-    Shape {
+    readonly property string svgSource: {
+        var fill = filled ? "#000000" : "none"
+        var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="'
+            + fill + '" stroke="#000000" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">'
+            + '<path d="' + (pathData[name] || "") + '"/></svg>'
+        return "data:image/svg+xml," + encodeURIComponent(svg)
+    }
+
+    IconImage {
         anchors.fill: parent
-        antialiasing: true
-
-        transform: Scale {
-            xScale: icon.width / 24
-            yScale: icon.height / 24
-        }
-
-        ShapePath {
-            fillColor: icon.filled ? icon.color : "transparent"
-            strokeColor: icon.color
-            strokeWidth: 2.16
-            capStyle: ShapePath.RoundCap
-            joinStyle: ShapePath.RoundJoin
-
-            PathSvg {
-                path: icon.pathData[icon.name] || ""
-            }
-        }
+        source: icon.svgSource
+        color: icon.color
+        sourceSize.width: Math.max(1, Math.ceil(icon.width * Screen.devicePixelRatio))
+        sourceSize.height: Math.max(1, Math.ceil(icon.height * Screen.devicePixelRatio))
+        fillMode: Image.PreserveAspectFit
+        smooth: true
     }
 }

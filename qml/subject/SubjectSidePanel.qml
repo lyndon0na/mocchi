@@ -140,7 +140,6 @@ Item {
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: true
                         cache: true
-                        sourceSize: Qt.size(520, 740)
                     }
 
                     Text {

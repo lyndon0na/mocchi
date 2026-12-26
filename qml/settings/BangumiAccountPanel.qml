@@ -53,6 +53,11 @@ Item {
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: true
                     cache: true
+                    smooth: true
+                    mipmap: true
+                    sourceSize.width: width > 0
+                        ? Math.ceil(width * Screen.devicePixelRatio) : 0
+                    sourceSize.height: 0
                     visible: status === Image.Ready
                 }
 

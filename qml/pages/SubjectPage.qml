@@ -1793,7 +1793,6 @@ Item {
                                         verticalAlignment: Image.Top
                                         asynchronous: true
                                         cache: true
-                                        sourceSize: Qt.size(116, 116)
                                     }
 
                                     Text {

@@ -631,7 +631,6 @@ Item {
                                         verticalAlignment: Image.Top
                                         asynchronous: true
                                         cache: true
-                                        sourceSize: Qt.size(116, 282)
                                     }
 
                                     Text {
@@ -942,7 +941,6 @@ Item {
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: true
                     cache: true
-                    sourceSize: Qt.size(208, 294)
                 }
 
                 Text {

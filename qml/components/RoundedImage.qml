@@ -8,7 +8,6 @@ Item {
 
     property alias source: image.source
     property alias fillMode: image.fillMode
-    property alias sourceSize: image.sourceSize
     property alias horizontalAlignment: image.horizontalAlignment
     property alias verticalAlignment: image.verticalAlignment
     property alias asynchronous: image.asynchronous
@@ -39,6 +38,12 @@ Item {
         anchors.fill: parent
         anchors.margins: root.borderWidth
         visible: false
+        smooth: true
+        mipmap: true
+        // 按实际物理像素解码，避免 4K 下调好的固定尺寸在 1080p 上被过度缩小。
+        sourceSize.width: image.width > 0
+            ? Math.ceil(image.width * Screen.devicePixelRatio) : 0
+        sourceSize.height: 0
     }
 
     Item {

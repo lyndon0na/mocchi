@@ -748,8 +748,8 @@ Item {
                         contentItem: Item {
                             NavIcon {
                                 anchors.centerIn: parent
-                                width: 15
-                                height: 15
+                                width: 16
+                                height: 16
                                 name: "search"
                                 color: searchButton.enabled && searchButton.hovered
                                     ? page.theme.accentText
@@ -935,8 +935,8 @@ Item {
 
                     NavIcon {
                         anchors.verticalCenter: parent.verticalCenter
-                        width: 15
-                        height: 15
+                        width: 16
+                        height: 16
                         name: "filter"
                         color: page.filtersOpen || page.activeFilterCount > 0
                             ? page.theme.accentText
