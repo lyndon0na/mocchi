@@ -20,6 +20,15 @@ Item {
     property color backgroundColor: "transparent"
     /// NSFW 封面默认模糊，避免在列表或弹窗中直接露出敏感图片。
     property bool blur: false
+    /// Wayland 分数缩放下 Screen.devicePixelRatio 可能只报整数；Qt 6.11+
+    /// 提供窗口级真实 DPR，旧版 Qt 回退到 Screen。
+    readonly property real pixelRatio: {
+        var win = Window.window
+        return win && typeof win.devicePixelRatio === "number"
+            && win.devicePixelRatio > 0
+            ? win.devicePixelRatio
+            : (Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1)
+    }
 
     Rectangle {
         anchors.fill: parent
@@ -36,11 +45,12 @@ Item {
         anchors.margins: root.borderWidth
         visible: false
         smooth: true
-        mipmap: true
-        // 按实际物理像素解码，避免高分屏下按逻辑像素解码后放大发虚。
-        sourceSize.width: image.width > 0
-            ? Math.ceil(image.width * Screen.devicePixelRatio) : 0
-        sourceSize.height: 0
+        // 按实际物理像素同时限制宽高，让 PreserveAspectCrop 直接解码出
+        // 裁剪所需尺寸，避免只限宽后按高度二次放大。
+        sourceSize.width: image.width > 0 && image.height > 0
+            ? Math.max(1, Math.ceil(image.width * root.pixelRatio)) : 0
+        sourceSize.height: image.width > 0 && image.height > 0
+            ? Math.max(1, Math.ceil(image.height * root.pixelRatio)) : 0
     }
 
     Item {
