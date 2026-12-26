@@ -30,6 +30,7 @@ Item {
                 y: blacklistScroll.topPadding
                 height: blacklistScroll.availableHeight
                 theme: root.theme
+                autoHide: false
             }
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
