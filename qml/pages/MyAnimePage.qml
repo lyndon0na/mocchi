@@ -263,6 +263,20 @@ Item {
         return item
     }
 
+    function shouldShowAirStatus(item) {
+        if (!item)
+            return false
+        var type = item.collection_type > 0
+            ? item.collection_type : page.activeType
+        if (type === 2 || type === 5)
+            return false
+        var total = item.eps || 0
+        var watched = Math.max(0, item.ep_status || 0)
+        if (total > 0 && watched >= total)
+            return false
+        return true
+    }
+
     function parseItems(text) {
         try {
             var value = JSON.parse(text || "[]")
@@ -711,6 +725,7 @@ Item {
                             item: modelData
                             theme: page.theme
                             showMeta: true
+                            showAirStatus: page.shouldShowAirStatus(modelData)
                             moving: page.bangumi
                                 ? page.bangumi.movingSubjectId === modelData.id
                                 : false

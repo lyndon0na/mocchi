@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::bangumi::airtime::AiringSchedule;
-use crate::bangumi::model::{CollectionCard, Episode};
+use crate::bangumi::model::{air_status_at, today_local_date, CollectionCard, Episode};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OnDeckItem {
@@ -26,6 +26,9 @@ pub struct OnDeckItem {
     pub cover: String,
     #[serde(default)]
     pub nsfw: bool,
+    /// 放送状态：`finished` / `airing` / `upcoming`，无法判断时为空串。
+    #[serde(default)]
+    pub air_status: String,
     pub next_episode: f64,
     pub next_episode_number: String,
     pub next_episode_id: i32,
@@ -67,6 +70,9 @@ pub struct BacklogItem {
     pub cover: String,
     #[serde(default)]
     pub nsfw: bool,
+    /// 放送状态：`finished` / `airing` / `upcoming`，无法判断时为空串。
+    #[serde(default)]
+    pub air_status: String,
     pub ep_status: i32,
     pub eps: i32,
     pub updated_at: String,
@@ -283,6 +289,7 @@ pub fn build_on_deck_at(
             name_cn: subject.name_cn.clone(),
             cover: subject.cover.clone(),
             nsfw: subject.nsfw,
+            air_status: air_status_at(&subject.date, subject.eps, today).to_owned(),
             next_episode,
             next_episode_number,
             next_episode_id,
@@ -320,6 +327,7 @@ pub fn build_backlog(collections: &[CollectionCard], on_deck: &[OnDeckItem]) -> 
         .iter()
         .map(|item| item.subject_id)
         .collect::<HashSet<_>>();
+    let today = today_local_date();
     let mut seen = HashSet::new();
     let mut items = collections
         .iter()
@@ -335,6 +343,12 @@ pub fn build_backlog(collections: &[CollectionCard], on_deck: &[OnDeckItem]) -> 
             name_cn: collection.subject.name_cn.clone(),
             cover: collection.subject.cover.clone(),
             nsfw: collection.subject.nsfw,
+            air_status: air_status_at(
+                &collection.subject.date,
+                collection.subject.eps,
+                &today,
+            )
+            .to_owned(),
             ep_status: collection.ep_status.max(0),
             eps: collection.subject.eps,
             updated_at: collection.updated_at.clone(),
@@ -363,6 +377,29 @@ mod tests {
                 name: format!("name-{id}"),
                 name_cn: format!("标题-{id}"),
                 eps: 12,
+                ..SubjectSummary::default()
+            }),
+            ep_status,
+            collection_type: 3,
+            rate: 0,
+            updated_at: updated_at.to_owned(),
+        }
+    }
+
+    fn dated_collection(
+        id: i32,
+        ep_status: i32,
+        updated_at: &str,
+        date: &str,
+        eps: i32,
+    ) -> CollectionCard {
+        CollectionCard {
+            subject: SubjectCard::from(&SubjectSummary {
+                id,
+                name: format!("name-{id}"),
+                name_cn: format!("标题-{id}"),
+                date: Some(date.to_owned()),
+                eps,
                 ..SubjectSummary::default()
             }),
             ep_status,
@@ -826,5 +863,28 @@ mod tests {
         let items = build_backlog(&[first, duplicate], &[]);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].ep_status, 1);
+    }
+
+    #[test]
+    fn on_deck_and_backlog_carry_air_status() {
+        let airing = dated_collection(1, 0, "2026-11-15T10:00:00+08:00", "2026-11-02", 12);
+        let items = build_on_deck(
+            &[airing],
+            &episodes(vec![episode(1, 1.0, "2026-11-02")]),
+            Some(&calendar(1)),
+            today(),
+            None,
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].air_status, "airing");
+
+        let finished = dated_collection(2, 0, "2026-11-01T00:00:00+08:00", "2000-01-01", 12);
+        let upcoming = dated_collection(3, 0, "2026-11-02T00:00:00+08:00", "2999-01-01", 12);
+        let backlog = build_backlog(&[finished, upcoming], &[]);
+        assert_eq!(backlog.len(), 2);
+        assert_eq!(backlog[0].subject_id, 3);
+        assert_eq!(backlog[0].air_status, "upcoming");
+        assert_eq!(backlog[1].subject_id, 2);
+        assert_eq!(backlog[1].air_status, "finished");
     }
 }

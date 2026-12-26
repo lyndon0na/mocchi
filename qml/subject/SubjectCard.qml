@@ -10,6 +10,8 @@ Item {
     property var theme
     /// 追番页需要展示观看进度；探索 / 搜索保持干净的海报网格。
     property bool showMeta: false
+    /// 封面右上角显示放送状态；区块本身已说明状态或已看完时可关闭。
+    property bool showAirStatus: true
     property bool moving: false
     property bool moveBusy: false
     signal clicked()
@@ -34,16 +36,11 @@ Item {
             return ""
         var total = card.item.eps || 0
         var watched = card.item.ep_status || 0
-        if (watched <= 0)
-            return ""
-        if (total > 0 && watched >= total)
+        if (watched > 0 && total > 0 && watched >= total)
             return "已看完"
-        if (total > 0)
-            return "下集 EP" + (watched + 1)
         return ""
     }
 
-    readonly property bool nextEpisodeBadge: progressBadge.indexOf("下集") === 0
     readonly property bool canMoveToWatched: card.item.card_move === true
     readonly property bool waitingUpdate: card.item.card_waiting === true
     readonly property string updateHint: card.item.card_wait_text || ""
@@ -154,18 +151,25 @@ Item {
                 color: Qt.rgba(theme.surfaceRaised.r, theme.surfaceRaised.g,
                                theme.surfaceRaised.b, 0.93)
                 border.width: 1
-                border.color: card.nextEpisodeBadge
-                    ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.45)
-                    : theme.hairline
+                border.color: theme.hairline
 
                 Label {
                     id: progressBadgeLabel
                     anchors.centerIn: parent
                     text: card.progressBadge
-                    color: card.nextEpisodeBadge ? theme.accentText : theme.textSecondary
+                    color: theme.textSecondary
                     font.pixelSize: theme.fontCaption
                     font.bold: true
                 }
+            }
+
+            AirStatusBadge {
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.margins: theme.gapSm
+                z: 2
+                status: card.showAirStatus ? (card.item.air_status || "") : ""
+                theme: card.theme
             }
 
             Rectangle {

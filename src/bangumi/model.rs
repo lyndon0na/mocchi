@@ -509,6 +509,10 @@ pub struct SubjectCard {
     pub summary: String,
     #[serde(default)]
     pub nsfw: bool,
+    /// 放送状态：`finished` 已完结、`airing` 放送中、`upcoming` 未开播；
+    /// 日期或话数无法判断时为空串。
+    #[serde(default)]
+    pub air_status: String,
 }
 
 impl From<&SubjectSummary> for SubjectCard {
@@ -517,6 +521,8 @@ impl From<&SubjectSummary> for SubjectCard {
             Some(rating) => (rating.score, rating.rank),
             None => (subject.score, subject.rank),
         };
+        let date = subject.date.clone().unwrap_or_default();
+        let air_status = air_status_at(&date, subject.eps, &today_local_date()).to_owned();
         Self {
             id: subject.id,
             subject_type: subject.subject_type,
@@ -526,12 +532,13 @@ impl From<&SubjectSummary> for SubjectCard {
             cover: subject.images.card().to_owned(),
             score,
             rank,
-            date: subject.date.clone().unwrap_or_default(),
+            date,
             platform: subject.platform.clone(),
             eps: subject.eps,
             collection_total: subject.collection_total,
             summary: subject.short_summary.clone(),
             nsfw: subject.nsfw,
+            air_status,
         }
     }
 }
@@ -543,6 +550,8 @@ impl From<&CalendarSubject> for SubjectCard {
         } else {
             subject.name_cn.clone()
         };
+        let date = subject.air_date.clone();
+        let air_status = air_status_at(&date, 0, &today_local_date()).to_owned();
         Self {
             id: subject.id,
             subject_type: subject.subject_type,
@@ -552,12 +561,13 @@ impl From<&CalendarSubject> for SubjectCard {
             cover: subject.images.card().to_owned(),
             score: subject.rating.score,
             rank: 0,
-            date: subject.air_date.clone(),
+            date,
             platform: String::new(),
             eps: 0,
             collection_total: subject.rating.total,
             summary: String::new(),
             nsfw: subject.nsfw,
+            air_status,
         }
     }
 }
@@ -750,6 +760,90 @@ pub(crate) fn local_date_from_unix(seconds: i64) -> String {
         value.tm_mon + 1,
         value.tm_mday
     )
+}
+
+/// 本机当天日期，格式与 Bangumi 日期字段一致（`YYYY-MM-DD`）。
+pub(crate) fn today_local_date() -> String {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0);
+    local_date_from_unix(seconds)
+}
+
+/// 按首播日期与话数推断放送状态，供封面角标使用：
+/// - `upcoming`：首播日期晚于今天、日期缺失/非法或话数未知（视为尚未放送）；
+/// - `finished`：按每周一集推算的末集日期早于今天；
+/// - `airing`：首播已过且末集日未过（完结日当天仍算放送中）。
+///
+/// 分割放送、停播、长篇未标话数等情况可能不准，未开播后会在首播日自动转状态。
+pub(crate) fn air_status_at(date: &str, eps: i32, today: &str) -> &'static str {
+    let Some(current) = parse_date_days(today) else {
+        return "upcoming";
+    };
+    let Some(start) = parse_date_days(date) else {
+        return "upcoming";
+    };
+    if start > current {
+        return "upcoming";
+    }
+    if eps <= 0 {
+        return "upcoming";
+    }
+    let last_episode = start + i64::from(eps - 1) * 7;
+    if last_episode < current {
+        "finished"
+    } else {
+        "airing"
+    }
+}
+
+fn parse_date_days(text: &str) -> Option<i64> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let digits = |range: std::ops::Range<usize>| -> Option<i64> {
+        let mut value = 0_i64;
+        for &byte in &bytes[range] {
+            if !byte.is_ascii_digit() {
+                return None;
+            }
+            value = value * 10 + i64::from(byte - b'0');
+        }
+        Some(value)
+    };
+    let year = digits(0..4)?;
+    let month = digits(5..7)?;
+    let day = digits(8..10)?;
+    if year < 1 || !(1..=12).contains(&month) || day < 1 {
+        return None;
+    }
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if day > max_day {
+        return None;
+    }
+    Some(days_from_civil(year, month, day))
+}
+
+fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = (if year >= 0 { year } else { year - 399 }) / 400;
+    let year_of_era = year - era * 400;
+    let month_index = if month > 2 { month - 3 } else { month + 9 };
+    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1164,5 +1258,53 @@ mod tests {
                 .expect("rec");
         assert_eq!(rec.subject.title, "推荐");
         assert_eq!(rec.sim, 80);
+    }
+
+    #[test]
+    fn air_status_tracks_start_date_and_episode_count() {
+        assert_eq!(air_status_at("2026-11-20", 12, "2026-11-16"), "upcoming");
+        assert_eq!(air_status_at("2026-11-16", 1, "2026-11-16"), "airing");
+        assert_eq!(air_status_at("2026-11-02", 12, "2026-11-16"), "airing");
+        assert_eq!(air_status_at("2026-10-01", 2, "2026-10-07"), "airing");
+        assert_eq!(air_status_at("2026-10-01", 2, "2026-10-08"), "airing");
+        assert_eq!(air_status_at("2026-10-01", 2, "2026-10-09"), "finished");
+        assert_eq!(air_status_at("2026-10-01", 0, "2026-10-09"), "upcoming");
+        assert_eq!(air_status_at("", 12, "2026-11-16"), "upcoming");
+        assert_eq!(air_status_at("0000-00-00", 0, "2026-11-16"), "upcoming");
+        assert_eq!(air_status_at("0000-00-00", 12, "2026-11-16"), "upcoming");
+        assert_eq!(air_status_at("2026-13-01", 12, "2026-11-16"), "upcoming");
+        assert_eq!(air_status_at("2026-02-30", 12, "2026-11-16"), "upcoming");
+        assert_eq!(air_status_at("2023-02-29", 12, "2026-11-16"), "upcoming");
+    }
+
+    #[test]
+    fn air_status_handles_year_boundary_and_leap_day() {
+        assert_eq!(air_status_at("2024-02-29", 1, "2024-02-29"), "airing");
+        assert_eq!(air_status_at("2024-02-29", 1, "2024-03-01"), "finished");
+        assert_eq!(air_status_at("2026-12-21", 3, "2027-01-04"), "airing");
+        assert_eq!(air_status_at("2026-12-21", 3, "2027-01-05"), "finished");
+    }
+
+    #[test]
+    fn subject_cards_carry_air_status() {
+        let finished = SubjectSummary {
+            date: Some("2000-01-01".to_owned()),
+            eps: 1,
+            ..SubjectSummary::default()
+        };
+        assert_eq!(SubjectCard::from(&finished).air_status, "finished");
+
+        let upcoming = SubjectSummary {
+            date: Some("2999-01-01".to_owned()),
+            eps: 12,
+            ..SubjectSummary::default()
+        };
+        assert_eq!(SubjectCard::from(&upcoming).air_status, "upcoming");
+
+        let days: Vec<CalendarDay> = serde_json::from_str(
+            r#"[{"weekday":{"id":1,"cn":""},"items":[{"id":2,"type":2,"name":"Anime","air_date":"2999-01-01"}]}]"#,
+        )
+        .expect("calendar");
+        assert_eq!(SubjectCard::from(&days[0].items[0]).air_status, "upcoming");
     }
 }

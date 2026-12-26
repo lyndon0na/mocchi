@@ -22,6 +22,8 @@ Item {
     property bool searchMode: false
     property bool browseMode: false
     property bool filtersOpen: false
+    /// 从「最近完结」进入的筛选结果整组都已完结，不再叠放送状态角标。
+    property bool hideResultAirStatus: false
 
     property string filterRegion: ""
     property string filterKind: ""
@@ -371,7 +373,8 @@ Item {
                        page.browseSort, 0)
     }
 
-    function startBrowse() {
+    function startBrowse(hideAirStatus) {
+        page.hideResultAirStatus = hideAirStatus === true
         page.browseMode = true
         if (field.text.length > 0)
             field.text = ""
@@ -529,7 +532,7 @@ Item {
             return
         }
         page.filtersOpen = false
-        page.startBrowse()
+        page.startBrowse(key === "recentFinished")
     }
 
     function resetFiltersAndReload() {
@@ -547,6 +550,7 @@ Item {
         browseTimer.stop()
         browsePending = false
         browseMode = false
+        hideResultAirStatus = false
         filtersOpen = false
         resetFilters()
     }
@@ -1333,6 +1337,8 @@ Item {
                             width: resultGrid.itemWidth
                             item: modelData
                             theme: page.theme
+                            showAirStatus: page.searchMode
+                                || !page.hideResultAirStatus
                             onClicked: page.openSubject(modelData.id)
                         }
                     }
@@ -1424,6 +1430,8 @@ Item {
                                     width: feedSectionGrid.itemWidth
                                     item: modelData
                                     theme: page.theme
+                                    showAirStatus: feedSection.sectionKey
+                                        !== "recentFinished"
                                     onClicked: page.openSubject(modelData.id)
                                 }
                             }

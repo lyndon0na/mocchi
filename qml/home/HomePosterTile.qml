@@ -96,6 +96,17 @@ Item {
             }
         }
 
+        AirStatusBadge {
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.leftMargin: 7
+            anchors.topMargin: 7
+            z: 2
+            status: tile.badgeText.length === 0
+                ? (tile.item.air_status || "") : ""
+            theme: tile.theme
+        }
+
         Rectangle {
             id: playButton
 

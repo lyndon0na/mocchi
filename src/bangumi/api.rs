@@ -794,6 +794,21 @@ fn date_from_info(info: &str) -> Option<String> {
             return Some(format!("{year:04}-{month:02}-{day:02}"));
         }
     }
+    // 收藏等私有接口的 info 可能是 "12话 / 2026-01-02" 这种 ISO 日期。
+    let bytes = info.as_bytes();
+    for start in 0..bytes.len().saturating_sub(9) {
+        let candidate = &bytes[start..start + 10];
+        let is_date = candidate.iter().enumerate().all(|(index, byte)| {
+            if index == 4 || index == 7 {
+                *byte == b'-'
+            } else {
+                byte.is_ascii_digit()
+            }
+        });
+        if is_date {
+            return Some(info[start..start + 10].to_owned());
+        }
+    }
     None
 }
 
@@ -2176,7 +2191,17 @@ mod tests {
         assert_eq!(page.data[0].collection_type, 3);
         assert_eq!(page.data[0].rate, 8);
         assert_eq!(page.data[0].ep_status, 7);
-        assert_eq!(page.data[0].subject.as_ref().expect("subject").eps, 12);
+        let subject = page.data[0].subject.as_ref().expect("subject");
+        assert_eq!(subject.eps, 12);
+        assert_eq!(subject.date.as_deref(), Some("2026-01-02"));
+        assert_eq!(
+            date_from_info("24话 / 2023-04-02 / 某制作"),
+            Some("2023-04-02".to_owned())
+        );
+        assert_eq!(
+            date_from_info("12话 / 2026年10月5日 / 某制作"),
+            Some("2026-10-05".to_owned())
+        );
     }
 
     #[test]
