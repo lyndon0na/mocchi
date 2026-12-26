@@ -198,7 +198,7 @@ Item {
                 anchors.fill: parent
                 radius: hero.theme.mediaRadius
                 borderWidth: 1
-                borderColor: hero.theme.hairline
+                borderColor: hero.theme.coverBorder
                 backgroundColor: hero.theme.base
                 fillMode: Image.PreserveAspectCrop
                 asynchronous: true

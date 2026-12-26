@@ -16,6 +16,18 @@ Flickable {
     readonly property real columnGap: 28
     readonly property int axisY: 26
     readonly property int tileTop: 38
+    readonly property real axisAlpha: theme
+        ? (theme.darkMode ? 0.18 : 0.16) : 0
+    readonly property color axisColor: theme
+        ? Qt.rgba(
+            theme.textPrimary.r * axisAlpha
+                + theme.surface.r * (1 - axisAlpha),
+            theme.textPrimary.g * axisAlpha
+                + theme.surface.g * (1 - axisAlpha),
+            theme.textPrimary.b * axisAlpha
+                + theme.surface.b * (1 - axisAlpha),
+            1)
+        : "transparent"
 
     implicitHeight: tileTop + tileHeight + 6
     contentWidth: Math.max(width, contentRow.width)
@@ -26,13 +38,14 @@ Flickable {
 
     signal itemSelected(var item)
 
-    // 轴线贯穿所有日期列，节点压在轴线上。
+    // 多日期列时轴线只贯穿实际内容，节点压在轴线上。
     Rectangle {
+        visible: timeline.groups.length > 1
         x: 4
         y: timeline.axisY - 0.5
-        width: Math.max(0, timeline.contentWidth - 8)
+        width: Math.max(0, contentRow.width - 8)
         height: 1
-        color: timeline.theme.hairline
+        color: timeline.axisColor
     }
 
     Row {

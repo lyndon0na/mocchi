@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Shapes
 import io.ani 1.0
 
 ApplicationWindow {
@@ -150,7 +149,8 @@ ApplicationWindow {
 
     function hasPageTitleBarPalette() {
         return (root.route === 2 && subjectPage.subjectId > 0)
-            || (root.route === 0 && libraryPage.hasCoverColor)
+            || (root.route === 0 && libraryPage.hasCoverColor
+                && libraryPage.heroInView)
             || root.route === 3
     }
 
@@ -161,7 +161,8 @@ ApplicationWindow {
             return
         if (root.route === 2 && subjectPage.subjectId > 0)
             WindowPalette.apply(root, subjectPage.titleBarPalette, !!force)
-        else if (root.route === 0 && libraryPage.hasCoverColor)
+        else if (root.route === 0 && libraryPage.hasCoverColor
+                && libraryPage.heroInView)
             WindowPalette.apply(root, libraryPage.titleBarPalette, !!force)
         else if (root.route === 3)
             WindowPalette.apply(root, playerPage.titleBarPalette, !!force)
@@ -180,6 +181,10 @@ ApplicationWindow {
     Connections {
         target: libraryPage
         function onTitleBarPaletteChanged() {
+            if (root.route === 0)
+                root.syncWindowDecoration()
+        }
+        function onHeroInViewChanged() {
             if (root.route === 0)
                 root.syncWindowDecoration()
         }
@@ -274,135 +279,137 @@ ApplicationWindow {
         anchors.fill: parent
         visible: !root.playerMode
         color: theme.surface
-        gradient: Gradient {
-            GradientStop {
-                position: 0.0
-                color: root.route === 0 ? libraryPage.pageBgTop : theme.surface
-            }
-            GradientStop {
-                position: 0.55
-                color: root.route === 0 ? libraryPage.pageBgMid : theme.surface
-            }
-            GradientStop {
-                position: 1.0
-                color: root.route === 0 ? libraryPage.pageBgBottom : theme.surface
-            }
-        }
 
-        // 继续页主推封面取色的氛围层：主色聚在封面一侧，辅色铺向右上
-        // 与标题区，跨侧栏与主面板铺满窗口，顶部再与标题栏同色收口。
-        Item {
+        // 继续页顶部氛围：跟随内容向上滚动，并随主推卡可见比例整块淡出。
+        Canvas {
             id: continueAmbience
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            // 最大半径 520、中心在标题下方约 200，760px 内已完全淡出。
-            height: Math.min(parent.height, 760)
+            anchors.topMargin: -libraryPage.scrollOffset
+            height: Math.min(parent.height, libraryPage.ambienceHeight)
             visible: root.route === 0 && libraryPage.hasCoverColor
+                && libraryPage.heroInView
+            opacity: libraryPage.heroVisibility
+            clip: true
 
-            Shape {
-                anchors.fill: parent
+            readonly property color topColor: libraryPage.pageBgTop
+            readonly property color primaryColor: libraryPage.heroGlowPrimary
+            readonly property color secondaryColor: libraryPage.heroGlowSecondary
+            readonly property real fadeStart: libraryPage.ambienceFadeStart
+            readonly property real primaryX: sidebar.railWidth
+                + libraryPage.ambientPrimaryX
+            readonly property real primaryY: libraryPage.ambientPrimaryY
+            readonly property real primaryRadius: libraryPage.ambientPrimaryRadius
+            readonly property real secondaryX: sidebar.railWidth
+                + libraryPage.ambientSecondaryX
+            readonly property real secondaryY: libraryPage.ambientSecondaryY
+            readonly property real secondaryRadius: libraryPage.ambientSecondaryRadius
+            readonly property bool darkMode: theme.darkMode
 
-                ShapePath {
-                    fillColor: "transparent"
-                    strokeWidth: 0
-                    fillGradient: RadialGradient {
-                        id: continuePrimaryGlow
+            onTopColorChanged: requestPaint()
+            onPrimaryColorChanged: requestPaint()
+            onSecondaryColorChanged: requestPaint()
+            onFadeStartChanged: requestPaint()
+            onPrimaryXChanged: requestPaint()
+            onPrimaryYChanged: requestPaint()
+            onPrimaryRadiusChanged: requestPaint()
+            onSecondaryXChanged: requestPaint()
+            onSecondaryYChanged: requestPaint()
+            onSecondaryRadiusChanged: requestPaint()
+            onDarkModeChanged: requestPaint()
+            onWidthChanged: requestPaint()
+            onHeightChanged: requestPaint()
+            onVisibleChanged: if (visible) requestPaint()
 
-                        centerX: sidebar.railWidth + libraryPage.ambientPrimaryX
-                        centerY: libraryPage.ambientPrimaryY
-                        centerRadius: libraryPage.ambientPrimaryRadius
-                        focalX: continuePrimaryGlow.centerX
-                        focalY: continuePrimaryGlow.centerY
+            onPaint: {
+                var ctx = getContext("2d")
+                ctx.clearRect(0, 0, width, height)
+                if (!visible || width <= 0 || height <= 0)
+                    return
 
-                        GradientStop {
-                            position: 0.0
-                            color: Qt.rgba(libraryPage.heroGlowPrimary.r,
-                                           libraryPage.heroGlowPrimary.g,
-                                           libraryPage.heroGlowPrimary.b,
-                                           theme.darkMode ? 0.34 : 0.17)
-                        }
-                        GradientStop {
-                            position: 0.52
-                            color: Qt.rgba(libraryPage.heroGlowPrimary.r,
-                                           libraryPage.heroGlowPrimary.g,
-                                           libraryPage.heroGlowPrimary.b,
-                                           theme.darkMode ? 0.15 : 0.075)
-                        }
-                        GradientStop {
-                            position: 1.0
-                            color: Qt.rgba(libraryPage.heroGlowPrimary.r,
-                                           libraryPage.heroGlowPrimary.g,
-                                           libraryPage.heroGlowPrimary.b, 0)
-                        }
-                    }
+                ctx.save()
 
-                    startX: 0
-                    startY: 0
-                    PathLine { x: continueAmbience.width; y: 0 }
-                    PathLine { x: continueAmbience.width; y: continueAmbience.height }
-                    PathLine { x: 0; y: continueAmbience.height }
-                    PathLine { x: 0; y: 0 }
-                }
+                var fadeAt = Math.max(0, Math.min(fadeStart, height))
+                var fadeRatio = fadeAt / height
+                var baseWash = ctx.createLinearGradient(0, 0, 0, height)
+                baseWash.addColorStop(0.0, topColor)
+                if (fadeRatio > 0.001)
+                    baseWash.addColorStop(fadeRatio, topColor)
+                baseWash.addColorStop(1.0, Qt.rgba(topColor.r, topColor.g,
+                                                   topColor.b, 0))
+                ctx.fillStyle = baseWash
+                ctx.fillRect(0, 0, width, height)
+
+                var primary = ctx.createRadialGradient(
+                    primaryX, primaryY, 0, primaryX, primaryY, primaryRadius)
+                primary.addColorStop(0.0, Qt.rgba(primaryColor.r, primaryColor.g,
+                                                  primaryColor.b,
+                                                  darkMode ? 0.26 : 0.14))
+                primary.addColorStop(0.52, Qt.rgba(primaryColor.r, primaryColor.g,
+                                                   primaryColor.b,
+                                                   darkMode ? 0.10 : 0.06))
+                primary.addColorStop(1.0, Qt.rgba(primaryColor.r, primaryColor.g,
+                                                  primaryColor.b, 0))
+                ctx.fillStyle = primary
+                ctx.fillRect(0, 0, width, height)
+
+                var secondary = ctx.createRadialGradient(
+                    secondaryX, secondaryY, 0, secondaryX, secondaryY,
+                    secondaryRadius)
+                secondary.addColorStop(0.0, Qt.rgba(secondaryColor.r,
+                                                    secondaryColor.g,
+                                                    secondaryColor.b,
+                                                    darkMode ? 0.18 : 0.09))
+                secondary.addColorStop(0.55, Qt.rgba(secondaryColor.r,
+                                                     secondaryColor.g,
+                                                     secondaryColor.b,
+                                                     darkMode ? 0.07 : 0.035))
+                secondary.addColorStop(1.0, Qt.rgba(secondaryColor.r,
+                                                    secondaryColor.g,
+                                                    secondaryColor.b, 0))
+                ctx.fillStyle = secondary
+                ctx.fillRect(0, 0, width, height)
+
+                ctx.globalCompositeOperation = "destination-in"
+                var bottomFade = ctx.createLinearGradient(0, 0, 0, height)
+                bottomFade.addColorStop(0.0, "rgba(0, 0, 0, 1)")
+                if (fadeRatio > 0.001)
+                    bottomFade.addColorStop(fadeRatio, "rgba(0, 0, 0, 1)")
+                bottomFade.addColorStop(1.0, "rgba(0, 0, 0, 0)")
+                ctx.fillStyle = bottomFade
+                ctx.fillRect(0, 0, width, height)
+
+                var horizontalFade = ctx.createLinearGradient(0, 0, width, 0)
+                horizontalFade.addColorStop(0.0, "rgba(0, 0, 0, 1)")
+                horizontalFade.addColorStop(0.38, "rgba(0, 0, 0, 1)")
+                horizontalFade.addColorStop(0.66, "rgba(0, 0, 0, 0)")
+                ctx.fillStyle = horizontalFade
+                ctx.fillRect(0, 0, width, height)
+                ctx.restore()
             }
+        }
 
-            Shape {
-                anchors.fill: parent
-
-                ShapePath {
-                    fillColor: "transparent"
-                    strokeWidth: 0
-                    fillGradient: RadialGradient {
-                        id: continueSecondaryGlow
-
-                        centerX: sidebar.railWidth + libraryPage.ambientSecondaryX
-                        centerY: libraryPage.ambientSecondaryY
-                        centerRadius: libraryPage.ambientSecondaryRadius
-                        focalX: continueSecondaryGlow.centerX
-                        focalY: continueSecondaryGlow.centerY
-
-                        GradientStop {
-                            position: 0.0
-                            color: Qt.rgba(libraryPage.heroGlowSecondary.r,
-                                           libraryPage.heroGlowSecondary.g,
-                                           libraryPage.heroGlowSecondary.b,
-                                           theme.darkMode ? 0.26 : 0.13)
-                        }
-                        GradientStop {
-                            position: 0.55
-                            color: Qt.rgba(libraryPage.heroGlowSecondary.r,
-                                           libraryPage.heroGlowSecondary.g,
-                                           libraryPage.heroGlowSecondary.b,
-                                           theme.darkMode ? 0.11 : 0.055)
-                        }
-                        GradientStop {
-                            position: 1.0
-                            color: Qt.rgba(libraryPage.heroGlowSecondary.r,
-                                           libraryPage.heroGlowSecondary.g,
-                                           libraryPage.heroGlowSecondary.b, 0)
-                        }
-                    }
-
-                    startX: 0
-                    startY: 0
-                    PathLine { x: continueAmbience.width; y: 0 }
-                    PathLine { x: continueAmbience.width; y: continueAmbience.height }
-                    PathLine { x: 0; y: continueAmbience.height }
-                    PathLine { x: 0; y: 0 }
+        // 顶部固定过渡层：起点与标题栏共用同一颜色，再向下融入滚动氛围。
+        Rectangle {
+            id: continueTopBlend
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: Math.min(parent.height, theme.gapXl * 2 + theme.gapLg)
+            visible: root.route === 0 && libraryPage.hasCoverColor
+                && libraryPage.heroInView
+            color: "transparent"
+            gradient: Gradient {
+                GradientStop {
+                    position: 0.0
+                    color: libraryPage.titleBarBackground
                 }
-            }
-
-            Rectangle {
-                width: parent.width
-                height: Math.min(parent.height, 96)
-                gradient: Gradient {
-                    GradientStop { position: 0.0; color: libraryPage.pageBgTop }
-                    GradientStop {
-                        position: 1.0
-                        color: Qt.rgba(libraryPage.pageBgTop.r,
-                                       libraryPage.pageBgTop.g,
-                                       libraryPage.pageBgTop.b, 0)
-                    }
+                GradientStop {
+                    position: 1.0
+                    color: Qt.rgba(libraryPage.titleBarBackground.r,
+                                   libraryPage.titleBarBackground.g,
+                                   libraryPage.titleBarBackground.b, 0)
                 }
             }
         }
