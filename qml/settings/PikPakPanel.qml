@@ -13,6 +13,7 @@ Item {
     property bool passwordMasked: false
     property bool wasLoggedIn: false
     property bool draftDirty: false
+    property bool restoreAfterClearCancel: false
 
     readonly property string passwordMask: "••••••••••"
 
@@ -121,6 +122,31 @@ Item {
             root.pikpak.logout()
     }
 
+    function requestClearCredentials(restoreOnCancel) {
+        if (!root.pikpak)
+            return
+        autoSaveTimer.stop()
+        if (!root.pikpak.loggedIn && !root.pikpak.credentialsSaved) {
+            root.clearCredentials()
+            return
+        }
+        if (clearCredentialsDialog.opened)
+            return
+        root.restoreAfterClearCancel = restoreOnCancel
+        clearCredentialsDialog.open()
+    }
+
+    function cancelClearCredentials() {
+        if (root.restoreAfterClearCancel) {
+            root.draftDirty = false
+            root.syncAccount()
+            root.syncPasswordMask()
+        } else if (root.draftDirty) {
+            autoSaveTimer.restart()
+        }
+        root.restoreAfterClearCancel = false
+    }
+
     function autoSave() {
         if (!root.pikpak || root.pikpak.busy)
             return
@@ -173,7 +199,7 @@ Item {
                     }
                     onEditingFinished: {
                         if (pikpakUserField.text.length === 0)
-                            root.clearCredentials()
+                            root.requestClearCredentials(true)
                         else
                             autoSaveTimer.restart()
                     }
@@ -237,7 +263,8 @@ Item {
                 variant: "flat"
                 focusPolicy: Qt.NoFocus
                 enabled: root.pikpak && !root.pikpak.busy
-                onClicked: root.clearCredentials()
+                onClicked: root.requestClearCredentials(
+                    pikpakUserField.text.length === 0)
             }
 
             KFlatButton {
@@ -343,6 +370,28 @@ Item {
         }
     }
 
+    ConfirmDialog {
+        id: clearCredentialsDialog
+
+        theme: root.theme
+        title: root.pikpak && root.pikpak.loggedIn
+            ? "退出登录" : "清除凭据"
+        message: root.pikpak && root.pikpak.loggedIn
+            ? "确定要退出 PikPak 登录吗？"
+            : "确定要清除已保存的 PikPak 凭据吗？"
+        detail: root.pikpak && root.pikpak.loggedIn
+            ? "退出后会清除本机登录会话以及系统钥匙串中保存的账号和密码。"
+            : "系统钥匙串中保存的账号和密码将被删除，下次播放需要重新登录。"
+        confirmText: root.pikpak && root.pikpak.loggedIn
+            ? "退出登录" : "清除凭据"
+
+        onConfirmed: {
+            root.restoreAfterClearCancel = false
+            root.clearCredentials()
+        }
+        onCanceled: root.cancelClearCredentials()
+    }
+
     Connections {
         target: root.pikpak
         function onChanged() {
@@ -392,7 +441,7 @@ Item {
         if (!root.draftDirty || !root.pikpak)
             return
         if (pikpakUserField.text.trim().length === 0)
-            root.clearCredentials()
+            return
         else
             root.autoSave()
     }

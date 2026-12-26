@@ -174,11 +174,26 @@ Item {
                     && !root.bangumi.busy && !root.bangumi.restoring
                 onClicked: {
                     if (root.loggedIn)
-                        root.logoutRequested()
+                        logoutDialog.open()
                     else
                         root.loginRequested()
                 }
             }
         }
+    }
+
+    ConfirmDialog {
+        id: logoutDialog
+
+        theme: root.theme
+        title: "退出登录"
+        message: "确定要退出 Bangumi 登录吗？"
+        detail: root.accountId.length > 0
+            ? "账号 @" + root.accountId
+              + " 的登录会话和本地缓存将从本机清除；已同步的收藏与观看记录不受影响。"
+            : "登录会话和本地缓存将从本机清除；已同步的收藏与观看记录不受影响。"
+        confirmText: "退出登录"
+
+        onConfirmed: root.logoutRequested()
     }
 }
