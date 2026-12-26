@@ -10,6 +10,7 @@ Item {
     property var backend
     property var theme
     property bool active: false
+    property bool windowActive: true
     property var items: []
     property var browseItems: []
     property var history: []
@@ -31,6 +32,11 @@ Item {
     property string browseSort: "heat"
     property bool browsePending: false
     property bool lastShowNsfw: true
+    property var feedLoaded: ({})
+    property var feedPending: ({})
+    property var feedRequestedAt: ({})
+    property var feedSectionRefs: ({})
+    property bool feedScanForce: false
 
     signal openSubject(int id)
 
@@ -120,6 +126,23 @@ Item {
     readonly property bool resultHasMore: searchMode ? bangumi.searchHasMore : bangumi.browseHasMore
     readonly property bool singleYearSelected: filterYearFrom > 0
         && filterYearFrom === filterYearTo
+    readonly property real feedGridWidth: Math.max(0, page.width - page.theme.gapLg)
+    readonly property int feedColumns: Math.max(1, Math.floor(
+        (feedGridWidth + page.theme.gapLg) / (190 + page.theme.gapLg)))
+    readonly property real feedItemWidth: feedColumns > 0
+        ? Math.max(0, (feedGridWidth - page.theme.gapLg * (feedColumns - 1))
+            / feedColumns - 0.01)
+        : feedGridWidth
+    readonly property real feedRowHeight: Math.max(1,
+        feedItemWidth * 1.42
+        + page.theme.gapSm * 2
+        + Math.ceil(page.theme.fontBody * 2.4)
+        + page.theme.fontMeta
+        + page.theme.gapLg)
+    readonly property int feedVisibleRows: Math.max(1, Math.ceil(
+        feedFlick.height / feedRowHeight))
+    readonly property int feedSectionLimit: Math.min(24,
+        Math.max(1, feedColumns * feedVisibleRows))
 
     readonly property int activeFilterCount: {
         var count = 0
@@ -184,6 +207,115 @@ Item {
     function feedSectionItems(key) {
         var value = page.feed ? page.feed[key] : null
         return Array.isArray(value) ? value : []
+    }
+
+    function feedSectionVisibleItems(key) {
+        return page.feedSectionItems(key).slice(0, page.feedSectionLimit)
+    }
+
+    function feedSectionLoaded(key) {
+        return page.feedSectionItems(key).length > 0 || page.feedLoaded[key] === true
+    }
+
+    function feedAllLoaded() {
+        for (var i = 0; i < page.feedSections.length; i++) {
+            if (!page.feedSectionLoaded(page.feedSections[i].key))
+                return false
+        }
+        return true
+    }
+
+    function feedEmptyState() {
+        return page.feedTotal() === 0 && page.feedAllLoaded()
+    }
+
+    function feedExploreVisible() {
+        return page.active && page.windowActive && !!page.bangumi
+            && !page.searchMode && !page.browseMode
+    }
+
+    function feedVisibleKeys() {
+        var keys = []
+        if (!page.feedExploreVisible())
+            return keys
+        var top = feedFlick.contentY
+        var bottom = top + feedFlick.height
+        for (var i = 0; i < page.feedSections.length; i++) {
+            var key = page.feedSections[i].key
+            var item = page.feedSectionRefs[key]
+            if (!item || !item.visible || item.height <= 0)
+                continue
+            if (item.y < bottom && item.y + item.height > top)
+                keys.push(key)
+        }
+        if (keys.length === 0 && page.feedTotal() === 0)
+            keys.push("recent")
+        return keys
+    }
+
+    function cloneFeedMap(source) {
+        var copy = {}
+        for (var key in source)
+            copy[key] = source[key]
+        return copy
+    }
+
+    function scheduleFeedScan(force) {
+        if (!page.feedExploreVisible())
+            return
+        if (force)
+            page.feedScanForce = true
+        if (!feedScanTimer.running)
+            feedScanTimer.start()
+    }
+
+    function requestVisibleFeed(force) {
+        if (!page.feedExploreVisible())
+            return
+        var keys = page.feedVisibleKeys()
+        if (keys.length === 0)
+            return
+        var now = Date.now()
+        var due = []
+        for (var i = 0; i < keys.length; i++) {
+            var key = keys[i]
+            if (force || now - (page.feedRequestedAt[key] || 0) >= 10 * 60 * 1000)
+                due.push(key)
+        }
+        if (due.length === 0)
+            return
+        var requested = page.cloneFeedMap(page.feedRequestedAt)
+        var pending = page.cloneFeedMap(page.feedPending)
+        for (var j = 0; j < due.length; j++) {
+            requested[due[j]] = now
+            pending[due[j]] = true
+        }
+        page.feedRequestedAt = requested
+        page.feedPending = pending
+        page.bangumi.explore(due.join(","))
+    }
+
+    function completeFeedRequests() {
+        if (Object.keys(page.feedPending).length === 0)
+            return false
+        var loaded = page.cloneFeedMap(page.feedLoaded)
+        for (var key in page.feedPending)
+            loaded[key] = true
+        page.feedLoaded = loaded
+        page.feedPending = {}
+        return true
+    }
+
+    function resetFeedRequests() {
+        page.feedRequestedAt = ({})
+        page.feedPending = ({})
+        var loaded = ({})
+        for (var i = 0; i < page.feedSections.length; i++) {
+            var key = page.feedSections[i].key
+            if (page.feedSectionItems(key).length > 0)
+                loaded[key] = true
+        }
+        page.feedLoaded = loaded
     }
 
     function feedTotal() {
@@ -420,6 +552,7 @@ Item {
     }
 
     function syncFromBackend() {
+        var feedChanged = false
         if (bangumi.searchJson !== lastSearchJson) {
             lastSearchJson = bangumi.searchJson
             items = parseItems(lastSearchJson)
@@ -431,16 +564,32 @@ Item {
         if (bangumi.exploreJson !== lastExploreJson) {
             lastExploreJson = bangumi.exploreJson
             feed = parseFeed(lastExploreJson)
+            feedChanged = true
+            var loaded = page.cloneFeedMap(page.feedLoaded)
+            for (var i = 0; i < page.feedSections.length; i++) {
+                var key = page.feedSections[i].key
+                if (page.feedSectionItems(key).length > 0)
+                    loaded[key] = true
+            }
+            page.feedLoaded = loaded
         }
         if (bangumi.browseJson !== lastBrowseJson) {
             lastBrowseJson = bangumi.browseJson
             browseItems = parseItems(lastBrowseJson)
         }
+        var completed = false
+        if (!bangumi.exploreBusy)
+            completed = page.completeFeedRequests()
+        if (completed || feedChanged)
+            page.scheduleFeedScan(false)
     }
 
     function ensureFeed() {
-        if (active && bangumi && !bangumi.exploreLoaded && !bangumi.exploreBusy)
-            bangumi.explore()
+        page.scheduleFeedScan(false)
+    }
+
+    function requestFeedRefresh(force) {
+        page.scheduleFeedScan(force)
     }
 
     function openHistory() {
@@ -455,18 +604,39 @@ Item {
     onActiveChanged: {
         if (active && bangumi && bangumi.loggedIn)
             bangumi.ensureSession()
+        var nsfwChanged = false
         if (active && backend && backend.showNsfw !== lastShowNsfw) {
             lastShowNsfw = backend.showNsfw
+            nsfwChanged = true
+            page.resetFeedRequests()
             if (page.searchMode && field.text.trim().length > 0)
                 doSearch(false)
             else if (page.browseMode)
                 reloadBrowse()
         }
-        ensureFeed()
+        if (nsfwChanged)
+            requestFeedRefresh(true)
+        else
+            ensureFeed()
         if (!active) {
             historyPopup.close()
             field.focus = false
         }
+    }
+
+    onWindowActiveChanged: {
+        if (active && windowActive)
+            page.scheduleFeedScan(false)
+    }
+
+    onSearchModeChanged: {
+        if (!searchMode)
+            page.scheduleFeedScan(false)
+    }
+
+    onBrowseModeChanged: {
+        if (!browseMode)
+            page.scheduleFeedScan(false)
     }
 
     Connections {
@@ -474,6 +644,25 @@ Item {
         function onChanged() {
             page.syncFromBackend()
         }
+    }
+
+    Timer {
+        id: feedScanTimer
+        interval: 60
+        repeat: false
+        onTriggered: {
+            var force = page.feedScanForce
+            page.feedScanForce = false
+            page.requestVisibleFeed(force)
+        }
+    }
+
+    Timer {
+        id: exploreRefreshTimer
+        interval: 10 * 60 * 1000
+        repeat: true
+        running: page.active && page.windowActive && !!page.bangumi
+        onTriggered: page.requestFeedRefresh(true)
     }
 
     Timer {
@@ -1153,13 +1342,19 @@ Item {
 
         // —— 探索推荐 ——
         Flickable {
+            id: feedFlick
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: !page.searchMode && !page.browseMode && page.feedTotal() > 0
+            visible: !page.searchMode && !page.browseMode && !page.feedEmptyState()
             clip: true
             contentWidth: width
             contentHeight: feedColumn.height + theme.gapSm
             ScrollBar.vertical: KScrollBar { theme: page.theme }
+
+            onContentYChanged: page.scheduleFeedScan(false)
+            onHeightChanged: page.scheduleFeedScan(false)
+            onWidthChanged: page.scheduleFeedScan(false)
+            onContentHeightChanged: page.scheduleFeedScan(false)
 
             Column {
                 id: feedColumn
@@ -1172,10 +1367,26 @@ Item {
                     delegate: Column {
                         id: feedSection
 
-                        readonly property var sectionItems: page.feedSectionItems(modelData.key)
-                        visible: sectionItems.length > 0
+                        readonly property string sectionKey: modelData.key
+                        readonly property bool loaded: page.feedSectionLoaded(sectionKey)
+                        readonly property var sectionItems:
+                            page.feedSectionVisibleItems(sectionKey)
+                        visible: loaded ? sectionItems.length > 0 : true
                         width: feedColumn.width
                         spacing: page.theme.gapSm
+
+                        Component.onCompleted: {
+                            page.feedSectionRefs[sectionKey] = feedSection
+                            page.scheduleFeedScan(false)
+                        }
+
+                        Component.onDestruction: {
+                            if (page.feedSectionRefs[sectionKey] === feedSection)
+                                page.feedSectionRefs[sectionKey] = null
+                        }
+
+                        onYChanged: page.scheduleFeedScan(false)
+                        onHeightChanged: page.scheduleFeedScan(false)
 
                         RowLayout {
                             width: parent.width
@@ -1191,7 +1402,7 @@ Item {
                             Item { Layout.fillWidth: true }
 
                             KFlatButton {
-                                visible: modelData.action.length > 0
+                                visible: feedSection.loaded && modelData.action.length > 0
                                 text: "查看全部"
                                 theme: page.theme
                                 focusPolicy: Qt.NoFocus
@@ -1217,6 +1428,19 @@ Item {
                                 }
                             }
                         }
+
+                        Item {
+                            visible: !feedSection.loaded
+                            width: parent.width
+                            height: Math.max(page.feedRowHeight, feedFlick.height)
+
+                            SubjectSkeletonGrid {
+                                anchors.fill: parent
+                                theme: page.theme
+                                minItemWidth: 190
+                                gap: page.theme.gapLg
+                            }
+                        }
                     }
                 }
             }
@@ -1238,7 +1462,7 @@ Item {
             Layout.fillHeight: true
             Layout.rightMargin: theme.gapLg
             visible: !page.searchMode && !page.browseMode
-                && page.feedTotal() === 0 && bangumi.exploreBusy
+                && page.feedEmptyState() && bangumi.exploreBusy
             theme: page.theme
             minItemWidth: 190
             gap: theme.gapLg
@@ -1249,12 +1473,12 @@ Item {
             Layout.fillHeight: true
             theme: page.theme
             visible: !page.searchMode && !page.browseMode
-                && page.feedTotal() === 0 && !bangumi.exploreBusy
+                && page.feedEmptyState() && !bangumi.exploreBusy
                 && bangumi.exploreError.length > 0
             title: "加载失败"
             detail: bangumi.exploreError
             actionText: "重试"
-            onAction: bangumi.explore()
+            onAction: page.requestFeedRefresh(true)
         }
 
         StatusView {
@@ -1262,7 +1486,7 @@ Item {
             Layout.fillHeight: true
             theme: page.theme
             visible: !page.searchMode && !page.browseMode
-                && page.feedTotal() === 0 && !bangumi.exploreBusy
+                && page.feedEmptyState() && !bangumi.exploreBusy
                 && bangumi.exploreError.length === 0
             title: "暂无内容"
             detail: "用筛选查看全部番剧，或直接搜索。"

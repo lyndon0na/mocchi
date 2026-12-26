@@ -4,8 +4,6 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
-
 use crate::bangumi::airtime::{AirtimeRequest, AirtimeResolver};
 use crate::bangumi::api::{ApiError, BangumiClient, BrowseQuery};
 use crate::bangumi::auth::{AuthError, SessionManager, SessionView};
@@ -19,16 +17,16 @@ use crate::bangumi::on_deck::{
     build_backlog, build_on_deck_at, main_episodes, BacklogItem, OnDeckItem,
 };
 use crate::bangumi::snapshot::{
-    subject_characters_key, subject_relations_key, subject_recs_key, CollectionSnapshot,
-    PendingEpisodeWatch, SnapshotStore,
+    subject_characters_key, subject_recs_key, subject_relations_key, CollectionSnapshot,
+    ExploreFeed, ExploreSection, PendingEpisodeWatch, SnapshotStore, EXPLORE_MAX_STALE_SECS,
 };
 use crate::bangumi::thumbnails::ThumbnailResolver;
 
 const SEARCH_LIMIT: i32 = 24;
 const BROWSE_LIMIT: i32 = 24;
 const EXPLORE_RECENT_LIMIT: i32 = 40;
-const EXPLORE_SECTION_LIMIT: usize = 12;
-const EXPLORE_FINISHED_FETCH_LIMIT: i32 = 18;
+const EXPLORE_SECTION_LIMIT: usize = 24;
+const EXPLORE_FINISHED_FETCH_LIMIT: i32 = 30;
 // 最近约四个月（夏 + 秋两季），既包含当季新番也留住刚完结的话题作。
 const EXPLORE_RECENT_DAYS: i64 = 120;
 const COLLECTION_LIMIT: i32 = 24;
@@ -43,9 +41,6 @@ const COMMENT_TTL: Duration = Duration::from_secs(30 * 60);
 const SUBJECT_EXTRAS_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const ON_DECK_EPISODE_TTL: Duration = Duration::from_secs(60 * 60);
 const CALENDAR_TTL: Duration = Duration::from_secs(6 * 60 * 60);
-/// 探索页首屏变化很慢，20 分钟内直接复用；更旧的缓存先展示再后台刷新。
-const EXPLORE_TTL: Duration = Duration::from_secs(20 * 60);
-const EXPLORE_MAX_STALE: u64 = 24 * 60 * 60;
 const API_RETRY_ATTEMPTS: u32 = 3;
 const API_RETRY_BASE_DELAY: Duration = Duration::from_millis(800);
 
@@ -73,14 +68,6 @@ fn jitter(base: Duration) -> Duration {
         .unwrap_or_default()
         .subsec_nanos();
     Duration::from_millis(u64::from(nanos) % (base.as_millis().max(1) as u64 / 2 + 1))
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ExploreFeed {
-    recent: Vec<SubjectCard>,
-    season_top: Vec<SubjectCard>,
-    recent_finished: Vec<SubjectCard>,
 }
 
 fn season_for_date(date: &str) -> Option<(i32, i32)> {
@@ -118,6 +105,7 @@ pub enum Command {
     },
     Explore {
         generation: u64,
+        sections: Vec<ExploreSection>,
     },
     Collections {
         collection_type: i32,
@@ -585,28 +573,41 @@ impl Worker {
         }
     }
 
-    /// 探索页首屏：近期注目 + 本季高分 + 最近完结。20 分钟内复用缓存；
-    /// 过期时先展示旧内容再到后台刷新。部分请求失败就保留对应那一块旧数据，
-    /// 避免首屏因为一个接口抖动整块消失。
-    fn explore(&mut self, generation: u64) {
+    /// 只刷新调用方指定、当前可见的分区。每个分区独立缓存，20 分钟内复用；
+    /// 过期时先展示旧内容再到后台刷新。部分请求失败就保留对应那一块旧数据。
+    fn explore(&mut self, generation: u64, sections: Vec<ExploreSection>) {
+        let mut requested = sections;
+        requested.sort_unstable();
+        requested.dedup();
+        if requested.is_empty() {
+            return;
+        }
+
         let show_nsfw = crate::settings::show_nsfw();
-        // 缓存按 NSFW 开关分桶，避免切换后继续展示上一次的筛选结果。
-        let cache_key = if show_nsfw {
-            "explore-v4-nsfw"
-        } else {
-            "explore-v4-sfw"
-        };
-        let cached = self.cache.load::<ExploreFeed>(cache_key, EXPLORE_TTL);
-        if let Some(cached) = &cached {
-            if cached.fresh {
-                self.emit_explore(generation, cached.data.clone(), None, true);
-                return;
+        let mut feed = self.snapshot.load_explore(show_nsfw);
+        let mut to_fetch = Vec::new();
+        let mut has_cached = false;
+        for &section in &requested {
+            match self
+                .snapshot
+                .load_explore_section(show_nsfw, section)
+                .filter(|cached| cached.age_secs <= EXPLORE_MAX_STALE_SECS)
+            {
+                Some(cached) => {
+                    has_cached = true;
+                    set_explore_section(&mut feed, section, cached.data);
+                    if !cached.fresh {
+                        to_fetch.push(section);
+                    }
+                }
+                None => to_fetch.push(section),
             }
         }
-        let stale = cached
-            .filter(|cached| cached.age_secs <= EXPLORE_MAX_STALE)
-            .map(|cached| cached.data);
-        if let Some(feed) = &stale {
+        if to_fetch.is_empty() {
+            self.emit_explore(generation, feed, None, true);
+            return;
+        }
+        if has_cached {
             self.emit_explore(generation, feed.clone(), None, false);
         }
         let token = if show_nsfw {
@@ -616,126 +617,120 @@ impl Worker {
         };
 
         let mut errors = Vec::new();
-        let mut recent = None;
-        match local_date_days_ago(EXPLORE_RECENT_DAYS) {
-            None => errors.push("近期注目：无法读取本机日期".to_owned()),
-            Some(since) => {
-                match retry_api(|| {
-                    self.api.recent_subjects(
-                        &since,
-                        EXPLORE_RECENT_LIMIT,
-                        0,
-                        token.as_deref(),
-                        show_nsfw,
-                    )
-                }) {
-                    Ok(page) => {
-                        recent = Some(page.data.iter().map(SubjectCard::from).collect());
+        for section in to_fetch {
+            match section {
+                ExploreSection::Recent => match local_date_days_ago(EXPLORE_RECENT_DAYS) {
+                    None => errors.push("近期注目：无法读取本机日期".to_owned()),
+                    Some(since) => {
+                        match retry_api(|| {
+                            self.api.recent_subjects(
+                                &since,
+                                EXPLORE_RECENT_LIMIT,
+                                0,
+                                token.as_deref(),
+                                show_nsfw,
+                            )
+                        }) {
+                            Ok(page) => {
+                                let items =
+                                    page.data.iter().map(SubjectCard::from).collect::<Vec<_>>();
+                                let _ = self
+                                    .snapshot
+                                    .save_explore_section(show_nsfw, section, &items);
+                                set_explore_section(&mut feed, section, items);
+                            }
+                            Err(error) => {
+                                errors.push(format!("近期注目：{}", error.message));
+                            }
+                        }
                     }
-                    Err(error) => {
-                        errors.push(format!("近期注目：{}", error.message));
+                },
+                ExploreSection::SeasonTop => {
+                    let season = local_today().and_then(|today| season_for_date(&today));
+                    let Some((year, quarter)) = season else {
+                        errors.push("本季高分：无法读取本机日期".to_owned());
+                        continue;
+                    };
+                    let query = BrowseQuery {
+                        region: "日本".to_owned(),
+                        kind: "TV".to_owned(),
+                        tag: String::new(),
+                        year_from: year,
+                        year_to: year,
+                        season: quarter,
+                        sort: "score".to_owned(),
+                    };
+                    match retry_api(|| {
+                        self.api.browse_subjects(
+                            &query,
+                            EXPLORE_SECTION_LIMIT as i32,
+                            0,
+                            token.as_deref(),
+                            show_nsfw,
+                        )
+                    }) {
+                        Ok(page) => {
+                            let items = page.data.iter().map(SubjectCard::from).collect::<Vec<_>>();
+                            let _ = self
+                                .snapshot
+                                .save_explore_section(show_nsfw, section, &items);
+                            set_explore_section(&mut feed, section, items);
+                        }
+                        Err(error) => errors.push(format!("本季高分：{}", error.message)),
                     }
                 }
-            }
-        }
-
-        let season = local_today().and_then(|today| season_for_date(&today));
-        let mut season_top = None;
-        let mut recent_finished = None;
-        match season {
-            None => {
-                errors.push("本季高分：无法读取本机日期".to_owned());
-                errors.push("最近完结：无法读取本机日期".to_owned());
-            }
-            Some((year, quarter)) => {
-                let query = BrowseQuery {
-                    region: "日本".to_owned(),
-                    kind: "TV".to_owned(),
-                    tag: String::new(),
-                    year_from: year,
-                    year_to: year,
-                    season: quarter,
-                    sort: "score".to_owned(),
-                };
-                match retry_api(|| {
-                    self.api.browse_subjects(
-                        &query,
-                        EXPLORE_SECTION_LIMIT as i32,
-                        0,
-                        token.as_deref(),
-                        show_nsfw,
-                    )
-                }) {
-                    Ok(page) => {
-                        season_top = Some(page.data.iter().map(SubjectCard::from).collect());
-                    }
-                    Err(error) => errors.push(format!("本季高分：{}", error.message)),
-                }
-
-                let (prev_year, prev_quarter) = previous_season(year, quarter);
-                let query = BrowseQuery {
-                    region: "日本".to_owned(),
-                    kind: "TV".to_owned(),
-                    tag: String::new(),
-                    year_from: prev_year,
-                    year_to: prev_year,
-                    season: prev_quarter,
-                    sort: "heat".to_owned(),
-                };
-                match retry_api(|| {
-                    self.api.browse_subjects(
-                        &query,
-                        EXPLORE_FINISHED_FETCH_LIMIT,
-                        0,
-                        token.as_deref(),
-                        show_nsfw,
-                    )
-                }) {
-                    Ok(page) => {
-                        let airing = self.calendar_ids();
-                        recent_finished = Some(
-                            page.data
+                ExploreSection::RecentFinished => {
+                    let season = local_today().and_then(|today| season_for_date(&today));
+                    let Some((year, quarter)) = season else {
+                        errors.push("最近完结：无法读取本机日期".to_owned());
+                        continue;
+                    };
+                    let (prev_year, prev_quarter) = previous_season(year, quarter);
+                    let query = BrowseQuery {
+                        region: "日本".to_owned(),
+                        kind: "TV".to_owned(),
+                        tag: String::new(),
+                        year_from: prev_year,
+                        year_to: prev_year,
+                        season: prev_quarter,
+                        sort: "heat".to_owned(),
+                    };
+                    match retry_api(|| {
+                        self.api.browse_subjects(
+                            &query,
+                            EXPLORE_FINISHED_FETCH_LIMIT,
+                            0,
+                            token.as_deref(),
+                            show_nsfw,
+                        )
+                    }) {
+                        Ok(page) => {
+                            let airing = self.calendar_ids();
+                            let items = page
+                                .data
                                 .iter()
                                 .filter(|item| {
                                     airing.as_ref().is_none_or(|ids| !ids.contains(&item.id))
                                 })
                                 .take(EXPLORE_SECTION_LIMIT)
                                 .map(SubjectCard::from)
-                                .collect(),
-                        );
+                                .collect::<Vec<_>>();
+                            let _ = self
+                                .snapshot
+                                .save_explore_section(show_nsfw, section, &items);
+                            set_explore_section(&mut feed, section, items);
+                        }
+                        Err(error) => errors.push(format!("最近完结：{}", error.message)),
                     }
-                    Err(error) => errors.push(format!("最近完结：{}", error.message)),
                 }
             }
         }
 
-        let feed = ExploreFeed {
-            recent: recent
-                .or_else(|| stale.as_ref().map(|feed| feed.recent.clone()))
-                .unwrap_or_default(),
-            season_top: season_top
-                .or_else(|| stale.as_ref().map(|feed| feed.season_top.clone()))
-                .unwrap_or_default(),
-            recent_finished: recent_finished
-                .or_else(|| stale.as_ref().map(|feed| feed.recent_finished.clone()))
-                .unwrap_or_default(),
-        };
-        if feed.recent.is_empty()
-            && feed.season_top.is_empty()
-            && feed.recent_finished.is_empty()
-            && !errors.is_empty()
-        {
+        if explore_feed_is_empty(&feed) && !errors.is_empty() {
             let error = Some(errors.join("；"));
-            let has_stale = stale.is_some();
-            self.emit_explore(
-                generation,
-                stale.unwrap_or_default(),
-                if has_stale { None } else { error },
-                true,
-            );
+            self.emit_explore(generation, feed, error, true);
             return;
         }
-        let _ = self.cache.store(cache_key, &feed);
         self.emit_explore(generation, feed, None, true);
     }
 
@@ -2028,7 +2023,10 @@ fn run(receiver: Receiver<Command>, events: Arc<Mutex<Vec<Event>>>) {
                 offset,
                 generation,
             } => worker.browse(query, offset, generation),
-            Command::Explore { generation } => worker.explore(generation),
+            Command::Explore {
+                generation,
+                sections,
+            } => worker.explore(generation, sections),
             Command::Collections {
                 collection_type,
                 offset,
@@ -2108,6 +2106,18 @@ fn calendar_id_set(days: &[CalendarDay]) -> Option<HashSet<i32>> {
     (!ids.is_empty()).then_some(ids)
 }
 
+fn set_explore_section(feed: &mut ExploreFeed, section: ExploreSection, items: Vec<SubjectCard>) {
+    match section {
+        ExploreSection::Recent => feed.recent = items,
+        ExploreSection::SeasonTop => feed.season_top = items,
+        ExploreSection::RecentFinished => feed.recent_finished = items,
+    }
+}
+
+fn explore_feed_is_empty(feed: &ExploreFeed) -> bool {
+    feed.recent.is_empty() && feed.season_top.is_empty() && feed.recent_finished.is_empty()
+}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2153,8 +2163,7 @@ mod tests {
     use crate::bangumi::api::{BangumiClient, BrowseQuery};
     use crate::bangumi::auth::{SessionManager, StoredSession};
     use crate::bangumi::cache::Cache;
-    use crate::bangumi::snapshot::PendingEpisodeWatch;
-    use crate::bangumi::snapshot::SnapshotStore;
+    use crate::bangumi::snapshot::{ExploreSection, PendingEpisodeWatch, SnapshotStore};
     use crate::bangumi::thumbnails::ThumbnailResolver;
     use crate::secret::MemoryStore;
 
@@ -2192,7 +2201,7 @@ mod tests {
         let season_top = server.mock(|when, then| {
             when.method(POST)
                 .path("/v0/search/subjects")
-                .query_param("limit", "12")
+                .query_param("limit", "24")
                 .json_body_includes(r#"{"sort":"score"}"#);
             then.status(200).json_body(serde_json::json!({
                 "total": 0,
@@ -2202,7 +2211,7 @@ mod tests {
         let recent_finished = server.mock(|when, then| {
             when.method(POST)
                 .path("/v0/search/subjects")
-                .query_param("limit", "18")
+                .query_param("limit", "30")
                 .json_body_includes(r#"{"sort":"heat"}"#);
             then.status(200).json_body(serde_json::json!({
                 "total": 0,
@@ -2215,19 +2224,36 @@ mod tests {
         });
         let (mut worker, events) = replay_worker(&server);
 
-        worker.explore(1);
+        worker.explore(1, vec![ExploreSection::Recent]);
         assert_eq!(trending.calls(), 1);
-        assert_eq!(season_top.calls(), 1);
-        assert_eq!(recent_finished.calls(), 1);
-        assert_eq!(calendar.calls(), 1);
+        assert_eq!(season_top.calls(), 0);
+        assert_eq!(recent_finished.calls(), 0);
+        assert_eq!(calendar.calls(), 0);
         assert_eq!(events.lock().expect("events").len(), 1);
 
-        worker.explore(2);
+        worker.explore(2, vec![ExploreSection::Recent]);
         assert_eq!(trending.calls(), 1);
+        assert_eq!(events.lock().expect("events").len(), 2);
+
+        worker.explore(3, vec![ExploreSection::SeasonTop]);
         assert_eq!(season_top.calls(), 1);
+        assert_eq!(recent_finished.calls(), 0);
+        assert_eq!(calendar.calls(), 0);
+        assert_eq!(events.lock().expect("events").len(), 3);
+
+        worker.explore(4, vec![ExploreSection::SeasonTop]);
+        assert_eq!(season_top.calls(), 1);
+        assert_eq!(events.lock().expect("events").len(), 4);
+
+        worker.explore(5, vec![ExploreSection::RecentFinished]);
         assert_eq!(recent_finished.calls(), 1);
         assert_eq!(calendar.calls(), 1);
-        assert_eq!(events.lock().expect("events").len(), 2);
+        assert_eq!(events.lock().expect("events").len(), 5);
+
+        worker.explore(6, vec![ExploreSection::RecentFinished]);
+        assert_eq!(recent_finished.calls(), 1);
+        assert_eq!(calendar.calls(), 1);
+        assert_eq!(events.lock().expect("events").len(), 6);
     }
 
     #[test]
@@ -2259,7 +2285,7 @@ mod tests {
         let season_top = server.mock(|when, then| {
             when.method(POST)
                 .path("/v0/search/subjects")
-                .query_param("limit", "12")
+                .query_param("limit", "24")
                 .json_body_includes(r#"{"sort":"score"}"#);
             then.status(200).json_body(serde_json::json!({
                 "total": 1,
@@ -2279,7 +2305,7 @@ mod tests {
         let recent_finished = server.mock(|when, then| {
             when.method(POST)
                 .path("/v0/search/subjects")
-                .query_param("limit", "18")
+                .query_param("limit", "30")
                 .json_body_includes(r#"{"sort":"heat"}"#);
             then.status(200).json_body(serde_json::json!({
                 "total": 2,
@@ -2321,7 +2347,14 @@ mod tests {
         });
         let (mut worker, events) = replay_worker(&server);
 
-        worker.explore(1);
+        worker.explore(
+            1,
+            vec![
+                ExploreSection::Recent,
+                ExploreSection::SeasonTop,
+                ExploreSection::RecentFinished,
+            ],
+        );
 
         trending.assert();
         season_top.assert();

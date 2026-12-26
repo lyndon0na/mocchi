@@ -474,6 +474,7 @@ ApplicationWindow {
                         backend: backend
                         theme: theme
                         active: root.route === 1
+                        windowActive: root.active
                         onOpenSubject: function (id) { root.openSubject(id) }
                     }
 

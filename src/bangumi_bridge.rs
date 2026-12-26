@@ -16,8 +16,8 @@ use crate::bangumi::on_deck::{BacklogItem, OnDeckItem};
 use crate::bangumi::page::merge_page;
 use crate::bangumi::snapshot::{
     remove_local_watch, upsert_local_watch, upsert_pending_watch, watch_progress_delta,
-    CollectionSnapshot, EpisodeStatesSnapshot, LocalEpisodeWatch, PendingEpisodeWatch,
-    SessionSnapshot, SnapshotStore,
+    CollectionSnapshot, EpisodeStatesSnapshot, ExploreFeed, ExploreSection, LocalEpisodeWatch,
+    PendingEpisodeWatch, SessionSnapshot, SnapshotStore,
 };
 use crate::bangumi::worker::{self, Command, Event, PendingWatchOutcome, PendingWatchResult};
 
@@ -138,7 +138,7 @@ pub mod qobject {
         fn clear_search_history(self: Pin<&mut Self>);
 
         #[qinvokable]
-        fn explore(self: Pin<&mut Self>);
+        fn explore(self: Pin<&mut Self>, sections: QString);
 
         #[qinvokable]
         #[cxx_name = "browse"]
@@ -303,6 +303,7 @@ pub struct BangumiRust {
     explore_busy: bool,
     explore_loaded: bool,
     explore_error: QString,
+    explore_pending_sections: Vec<ExploreSection>,
     show_nsfw: bool,
     collections_json: QString,
     collections_total: i32,
@@ -433,6 +434,8 @@ impl Default for BangumiRust {
         } else {
             None
         };
+        let show_nsfw = crate::settings::show_nsfw();
+        let explore_json = explore_snapshot_json(&snapshot_store, show_nsfw);
         let (on_deck_json, on_deck_updated_at) = cached_on_deck
             .map(|snapshot| (snapshot.items_json, snapshot.updated_at as f64))
             .unwrap_or_else(|| ("[]".to_owned(), 0.0));
@@ -493,11 +496,12 @@ impl Default for BangumiRust {
             browse_has_more: false,
             browse_busy: false,
             browse_error: QString::default(),
-            explore_json: QString::from(r#"{"recent":[],"seasonTop":[],"recentFinished":[]}"#),
+            explore_json,
             explore_busy: false,
             explore_loaded: false,
             explore_error: QString::default(),
-            show_nsfw: crate::settings::show_nsfw(),
+            explore_pending_sections: Vec::new(),
+            show_nsfw,
             collections_json: QString::from(collections_json.as_str()),
             collections_total,
             collections_offset: 0,
@@ -594,6 +598,20 @@ impl BangumiRust {
     fn finish_one(&mut self) {
         self.busy_count = self.busy_count.saturating_sub(1);
         self.busy = self.busy_count > 0;
+    }
+
+    fn start_next_explore(&mut self) {
+        if self.explore_pending_sections.is_empty() {
+            self.explore_busy = false;
+            return;
+        }
+        let sections = std::mem::take(&mut self.explore_pending_sections);
+        self.explore_busy = true;
+        self.explore_error = QString::default();
+        self.enqueue(Command::Explore {
+            generation: self.explore_generation,
+            sections,
+        });
     }
 
     /// 切到条目时先用本地缓存填充角色 / 关联 / 推荐，避免等待网络回包。
@@ -1555,12 +1573,15 @@ fn json_object_qstring<T: Serialize>(value: &T) -> QString {
     QString::from(text.as_str())
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ExplorePayload {
-    recent: Vec<SubjectCard>,
-    season_top: Vec<SubjectCard>,
-    recent_finished: Vec<SubjectCard>,
+fn explore_snapshot_json(store: &SnapshotStore, show_nsfw: bool) -> QString {
+    json_object_qstring(&store.load_explore(show_nsfw))
+}
+
+fn parse_explore_sections(value: &str) -> Vec<ExploreSection> {
+    value
+        .split(',')
+        .filter_map(|key| ExploreSection::from_key(key.trim()))
+        .collect()
 }
 
 impl qobject::Bangumi {
@@ -1695,18 +1716,21 @@ impl qobject::Bangumi {
         self.as_mut().notify();
     }
 
-    /// 探索页首屏只加载一次；失败或想换一批时由界面再调一次。
-    pub fn explore(mut self: Pin<&mut Self>) {
-        let mut rust = self.as_mut().rust_mut();
-        if rust.explore_busy {
-            drop(rust);
+    /// 只请求当前进入视口的分区；连续滚动时合并排队，不并发发请求。
+    pub fn explore(mut self: Pin<&mut Self>, sections: QString) {
+        let requested = parse_explore_sections(&sections.to_string());
+        if requested.is_empty() {
             return;
         }
-        rust.explore_generation = rust.explore_generation.wrapping_add(1);
-        let generation = rust.explore_generation;
-        rust.explore_busy = true;
-        rust.explore_error = QString::default();
-        rust.enqueue(Command::Explore { generation });
+        let mut rust = self.as_mut().rust_mut();
+        for section in requested {
+            if !rust.explore_pending_sections.contains(&section) {
+                rust.explore_pending_sections.push(section);
+            }
+        }
+        if !rust.explore_busy {
+            rust.start_next_explore();
+        }
         drop(rust);
         self.as_mut().notify();
     }
@@ -2489,8 +2513,8 @@ impl qobject::Bangumi {
                 rust.explore_loaded = false;
                 rust.explore_busy = false;
                 rust.explore_error = QString::default();
-                rust.explore_json =
-                    QString::from(r#"{"recent":[],"seasonTop":[],"recentFinished":[]}"#);
+                rust.explore_pending_sections.clear();
+                rust.explore_json = explore_snapshot_json(&rust.snapshot, show_nsfw);
                 rust.explore_generation = rust.explore_generation.wrapping_add(1);
                 show_nsfw_changed = true;
             }
@@ -2639,9 +2663,8 @@ impl qobject::Bangumi {
                     final_event,
                 } => {
                     if generation == rust.explore_generation {
-                        rust.explore_busy = false;
                         rust.explore_loaded = true;
-                        rust.explore_json = json_object_qstring(&ExplorePayload {
+                        rust.explore_json = json_object_qstring(&ExploreFeed {
                             recent,
                             season_top,
                             recent_finished,
@@ -2649,6 +2672,10 @@ impl qobject::Bangumi {
                         rust.explore_error = error
                             .map(|message| QString::from(message.as_str()))
                             .unwrap_or_default();
+                        if final_event {
+                            rust.explore_busy = false;
+                            rust.start_next_explore();
+                        }
                     }
                     if final_event {
                         rust.finish_one();

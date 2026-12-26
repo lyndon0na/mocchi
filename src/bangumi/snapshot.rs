@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::bangumi::auth::SessionView;
 use crate::bangumi::cache::{Cache, Cached};
 use crate::bangumi::model::{
-    Episode, EpisodeItem, Page, SubjectCharacter, SubjectDetail, SubjectRecItem,
+    Episode, EpisodeItem, Page, SubjectCard, SubjectCharacter, SubjectDetail, SubjectRecItem,
     SubjectRelationItem, SubjectView,
 };
 
@@ -20,11 +20,15 @@ const ON_DECK_KEY: &str = "on-deck";
 const BACKLOG_KEY: &str = "on-deck-backlog";
 const PENDING_WATCHES_KEY: &str = "pending-episode-watches";
 const LOCAL_WATCHES_KEY: &str = "local-episode-watches";
+const EXPLORE_KEY_PREFIX: &str = "explore-v6";
 const SNAPSHOT_TTL: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 /// 超过这个时长的已看快照只标记为不新鲜，仍然用于首屏展示；
 /// 进详情一定会重新校验，服务不可用时保留旧快照而不是清空。
 const EPISODE_STATES_TTL: Duration = Duration::from_secs(10 * 60);
 const ON_DECK_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// 探索页首屏变化很慢，20 分钟内直接复用；更旧的缓存先展示再后台刷新。
+const EXPLORE_TTL: Duration = Duration::from_secs(20 * 60);
+pub(crate) const EXPLORE_MAX_STALE_SECS: u64 = 24 * 60 * 60;
 const DEFAULT_COLLECTION_TYPE: i32 = 3;
 const COLLECTION_TYPES: std::ops::RangeInclusive<i32> = 0..=5;
 
@@ -65,6 +69,45 @@ pub struct CollectionSnapshot {
     pub collection_type: i32,
     pub collections_json: String,
     pub collections_total: i32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExploreFeed {
+    pub recent: Vec<SubjectCard>,
+    pub season_top: Vec<SubjectCard>,
+    pub recent_finished: Vec<SubjectCard>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ExploreSection {
+    Recent,
+    SeasonTop,
+    RecentFinished,
+}
+
+impl ExploreSection {
+    pub const ALL: [Self; 3] = [Self::Recent, Self::SeasonTop, Self::RecentFinished];
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Recent => "recent",
+            Self::SeasonTop => "seasonTop",
+            Self::RecentFinished => "recentFinished",
+        }
+    }
+
+    pub fn from_key(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|section| section.key() == value)
+    }
+
+    fn cache_key(self, show_nsfw: bool) -> String {
+        format!(
+            "{EXPLORE_KEY_PREFIX}-{}-{}",
+            if show_nsfw { "nsfw" } else { "sfw" },
+            self.key()
+        )
+    }
 }
 
 /// 按账号缓存的已看状态，只用于详情页首屏，不代替网络校验。
@@ -364,6 +407,43 @@ impl SnapshotStore {
             .store(&collection_key(snapshot.collection_type), snapshot)
     }
 
+    /// 注意按 NSFW 开关分桶，切换设置后不能继续显示上一次的推荐快照。
+    pub fn load_explore_section(
+        &self,
+        show_nsfw: bool,
+        section: ExploreSection,
+    ) -> Option<Cached<Vec<SubjectCard>>> {
+        self.cache.load(&section.cache_key(show_nsfw), EXPLORE_TTL)
+    }
+
+    pub fn save_explore_section(
+        &self,
+        show_nsfw: bool,
+        section: ExploreSection,
+        items: &[SubjectCard],
+    ) -> Result<(), String> {
+        self.cache
+            .store(&section.cache_key(show_nsfw), &items.to_vec())
+    }
+
+    pub fn load_explore(&self, show_nsfw: bool) -> ExploreFeed {
+        let mut feed = ExploreFeed::default();
+        for section in ExploreSection::ALL {
+            let Some(cached) = self
+                .load_explore_section(show_nsfw, section)
+                .filter(|cached| cached.age_secs <= EXPLORE_MAX_STALE_SECS)
+            else {
+                continue;
+            };
+            match section {
+                ExploreSection::Recent => feed.recent = cached.data,
+                ExploreSection::SeasonTop => feed.season_top = cached.data,
+                ExploreSection::RecentFinished => feed.recent_finished = cached.data,
+            }
+        }
+        feed
+    }
+
     pub fn load_on_deck(&self) -> Option<OnDeckSnapshot> {
         self.cache
             .load::<OnDeckSnapshot>(ON_DECK_KEY, ON_DECK_TTL)
@@ -576,6 +656,73 @@ mod tests {
         let snapshot = store.load_backlog().expect("backlog");
         assert_eq!(snapshot.items_json, r#"[{"subject_id":2}]"#);
         assert!(snapshot.updated_at > 0);
+    }
+
+    #[test]
+    fn explore_snapshot_roundtrips_sections_per_nsfw_bucket() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SnapshotStore::at(Cache::at(dir.path()));
+        let recent = vec![SubjectCard {
+            id: 1,
+            title: "近期".to_owned(),
+            ..SubjectCard::default()
+        }];
+        let season_top = vec![SubjectCard {
+            id: 2,
+            title: "本季".to_owned(),
+            ..SubjectCard::default()
+        }];
+        let recent_finished = vec![SubjectCard {
+            id: 3,
+            title: "完结".to_owned(),
+            ..SubjectCard::default()
+        }];
+        store
+            .save_explore_section(true, ExploreSection::Recent, &recent)
+            .expect("save recent");
+        store
+            .save_explore_section(true, ExploreSection::SeasonTop, &season_top)
+            .expect("save season top");
+        store
+            .save_explore_section(true, ExploreSection::RecentFinished, &recent_finished)
+            .expect("save recent finished");
+
+        let loaded_recent = store
+            .load_explore_section(true, ExploreSection::Recent)
+            .expect("recent snapshot");
+        assert!(loaded_recent.fresh);
+        assert_eq!(loaded_recent.data[0].id, 1);
+        assert!(store
+            .load_explore_section(false, ExploreSection::Recent)
+            .is_none());
+
+        let loaded = store.load_explore(true);
+        assert_eq!(loaded.recent[0].id, 1);
+        assert_eq!(loaded.season_top[0].id, 2);
+        assert_eq!(loaded.recent_finished[0].id, 3);
+
+        let empty = store.load_explore(false);
+        assert!(empty.recent.is_empty());
+        assert!(empty.season_top.is_empty());
+        assert!(empty.recent_finished.is_empty());
+    }
+
+    #[test]
+    fn explore_sections_are_cached_independently() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SnapshotStore::at(Cache::at(dir.path()));
+        let recent = vec![SubjectCard {
+            id: 1,
+            title: "近期".to_owned(),
+            ..SubjectCard::default()
+        }];
+        store
+            .save_explore_section(true, ExploreSection::Recent, &recent)
+            .expect("save recent");
+        assert!(store
+            .load_explore_section(true, ExploreSection::SeasonTop)
+            .is_none());
+        assert!(store.load_explore(true).season_top.is_empty());
     }
 
     #[test]
