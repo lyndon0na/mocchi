@@ -21,9 +21,6 @@ Item {
     /// NSFW 封面默认模糊，避免在列表或弹窗中直接露出敏感图片。
     property bool blur: false
 
-    implicitWidth: image.implicitWidth
-    implicitHeight: image.implicitHeight
-
     Rectangle {
         anchors.fill: parent
         radius: root.radius
@@ -40,7 +37,7 @@ Item {
         visible: false
         smooth: true
         mipmap: true
-        // 按实际物理像素解码，避免 4K 下调好的固定尺寸在 1080p 上被过度缩小。
+        // 按实际物理像素解码，避免高分屏下按逻辑像素解码后放大发虚。
         sourceSize.width: image.width > 0
             ? Math.ceil(image.width * Screen.devicePixelRatio) : 0
         sourceSize.height: 0
