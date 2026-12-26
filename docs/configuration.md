@@ -6,11 +6,16 @@
 ## Fedora 依赖
 
 ```sh
-sudo dnf install rust cargo gcc gcc-c++ cmake mpv-devel wayland-devel \
+sudo dnf install rust cargo gcc gcc-c++ cmake mold mpv-devel wayland-devel \
     pkgconf-pkg-config qt6-qtbase-devel qt6-qtdeclarative-devel \
     kf6-qqc2-desktop-style
 cargo build
 ```
+
+`mold`（或 `lld`）是链接 Qt / cxx-qt 程序所必需的。缺少时 `qt-build-utils` 会退回
+GNU `ld.bfd`，链接阶段会因 `--as-needed` 丢弃 `libwayland-client` 而报
+`undefined reference to symbol 'wl_event_queue_destroy'` 与
+`DSO missing from command line`。
 
 Fedora 45 起 QQC2 Desktop Style 的包名是 `kf6-qqc2-desktop-style`（旧名
 `qqc2-desktop-style` 是 Qt5 版，装了会在运行时报

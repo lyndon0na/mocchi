@@ -116,10 +116,14 @@ ani-qt 是一个面向 Linux / Wayland 的桌面番剧客户端。它用 Bangumi
 ### Fedora 依赖
 
 ```sh
-sudo dnf install rust cargo gcc gcc-c++ cmake mpv-devel wayland-devel \
+sudo dnf install rust cargo gcc gcc-c++ cmake mold mpv-devel wayland-devel \
     pkgconf-pkg-config qt6-qtbase-devel qt6-qtdeclarative-devel \
     kf6-qqc2-desktop-style
 ```
+
+`mold`（也可用 `lld` 代替）是链接 Qt / cxx-qt 程序所必需的：缺少它时构建会退回
+GNU `ld.bfd`，并因 `--as-needed` 丢弃 `libwayland-client` 而报
+`undefined reference to symbol 'wl_event_queue_destroy'`。
 
 Fedora 自带的 `ffmpeg-free` 不含 H.264 / HEVC 等解码器，播放部分视频需要额外
 安装完整编解码器。
