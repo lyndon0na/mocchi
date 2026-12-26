@@ -61,7 +61,7 @@ Switch {
 
             Behavior on color {
                 ColorAnimation {
-                    duration: 120
+                    duration: control.theme ? control.theme.motionFast : 120
                     easing.type: Easing.OutCubic
                 }
             }
@@ -78,9 +78,16 @@ Switch {
                     ? (control.theme ? control.theme.accentForeground : control.palette.highlightedText)
                     : (control.theme ? control.theme.switchKnob : control.palette.base)
 
+                Behavior on color {
+                    ColorAnimation {
+                        duration: control.theme ? control.theme.motionFast : 120
+                        easing.type: Easing.OutCubic
+                    }
+                }
+
                 Behavior on x {
                     NumberAnimation {
-                        duration: 140
+                        duration: control.theme ? control.theme.motionSelection : 140
                         easing.type: Easing.OutCubic
                     }
                 }

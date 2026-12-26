@@ -39,6 +39,20 @@ Button {
         }
         border.width: control.variant === "outline" ? 1 : 0
         border.color: control.theme ? control.theme.hairline : control.palette.mid
+
+        Behavior on color {
+            ColorAnimation {
+                duration: control.theme ? control.theme.motionFast : 120
+                easing.type: Easing.OutCubic
+            }
+        }
+
+        Behavior on border.color {
+            ColorAnimation {
+                duration: control.theme ? control.theme.motionFast : 120
+                easing.type: Easing.OutCubic
+            }
+        }
     }
 
     contentItem: Text {

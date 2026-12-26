@@ -45,6 +45,13 @@ T.ComboBox {
                : control.palette.highlight)
             : (control.theme ? control.theme.hairline : control.palette.mid)
         opacity: control.enabled ? 1.0 : 0.55
+
+        Behavior on border.color {
+            ColorAnimation {
+                duration: control.theme ? control.theme.motionFast : 120
+                easing.type: Easing.OutCubic
+            }
+        }
     }
 
     popup: Popup {
@@ -98,6 +105,13 @@ T.ComboBox {
             font.bold: control.currentIndex === option.index
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
+
+            Behavior on color {
+                ColorAnimation {
+                    duration: control.theme ? control.theme.motionFast : 120
+                    easing.type: Easing.OutCubic
+                }
+            }
         }
 
         background: Rectangle {
@@ -107,6 +121,13 @@ T.ComboBox {
                 : option.hovered
                   ? (control.theme ? control.theme.hover : control.palette.window)
                   : "transparent"
+
+            Behavior on color {
+                ColorAnimation {
+                    duration: control.theme ? control.theme.motionFast : 120
+                    easing.type: Easing.OutCubic
+                }
+            }
         }
     }
 }

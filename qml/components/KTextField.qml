@@ -49,5 +49,12 @@ T.TextField {
                : control.palette.highlight)
             : (control.theme ? control.theme.hairline : control.palette.mid)
         opacity: control.enabled ? 1.0 : 0.55
+
+        Behavior on border.color {
+            ColorAnimation {
+                duration: control.theme ? control.theme.motionFast : 120
+                easing.type: Easing.OutCubic
+            }
+        }
     }
 }

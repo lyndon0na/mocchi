@@ -60,6 +60,7 @@ Item {
         anchors.fill: parent
         catalog: settingsCatalog
         theme: page.theme
+        active: page.active
         activeCategory: page.activeCategory
         onCategoryRequested: function (id) {
             page.activeCategory = id
