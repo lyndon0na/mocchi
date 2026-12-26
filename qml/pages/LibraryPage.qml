@@ -162,6 +162,11 @@ Item {
 
     readonly property bool contentLoading: page.bangumi
         && (page.bangumi.restoring || page.bangumi.onDeckLoading)
+    readonly property bool hasContent: page.previewItems.length > 0
+        || page.continueItems.length > 0
+        || page.completedItems.length > 0
+        || page.localItems.length > 0
+    readonly property bool showSkeleton: page.contentLoading && !page.hasContent
 
     function parseItems(text) {
         try {
@@ -1320,16 +1325,9 @@ Item {
                 anchors.leftMargin: pageTheme.gapLg
                 anchors.rightMargin: pageTheme.gapLg
                 theme: pageTheme
-                visible: page.previewItems.length === 0
-                         && page.continueItems.length === 0
-                         && page.completedItems.length === 0
-                         && page.localItems.length === 0
-                busy: page.contentLoading
-                detail: page.contentLoading
-                    ? (bangumi && bangumi.loggedIn
-                        ? "正在加载观看记录…" : "正在恢复登录…") : ""
-                title: page.contentLoading ? "" : (bangumi && bangumi.loggedIn
-                    ? "还没有在看的番剧" : "还没有观看记录")
+                visible: !page.hasContent && !page.contentLoading
+                title: bangumi && bangumi.loggedIn
+                    ? "还没有在看的番剧" : "还没有观看记录"
                 actionText: bangumi && !page.contentLoading
                     ? (bangumi.loggedIn ? "去探索" : "登录 Bangumi") : ""
                 onAction: {
@@ -1340,12 +1338,15 @@ Item {
                 }
             }
 
+            ContinueSkeleton {
+                anchors.fill: parent
+                visible: page.showSkeleton
+                theme: pageTheme
+            }
+
             Flickable {
                 anchors.fill: parent
-                visible: page.previewItems.length > 0
-                         || page.continueItems.length > 0
-                         || page.completedItems.length > 0
-                         || page.localItems.length > 0
+                visible: page.hasContent
                 clip: true
                 contentWidth: width
                 contentHeight: homeColumn.height + pageTheme.gapLg

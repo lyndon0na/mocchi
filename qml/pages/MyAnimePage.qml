@@ -36,6 +36,10 @@ Item {
         { type: 5, label: "抛弃" },
         { type: 0, label: "全部" }
     ]
+    readonly property bool loadingCollections: page.items.length === 0
+        && page.bangumi
+        && (page.bangumi.restoring
+            || (page.bangumi.loggedIn && page.bangumi.busy))
 
     readonly property var sortOptions: [
         { key: "updated", label: "最近更新" },
@@ -642,27 +646,19 @@ Item {
             StatusView {
                 anchors.fill: parent
                 theme: page.theme
-                visible: bangumi.restoring && !bangumi.loggedIn
-                detail: "正在恢复登录…"
-                busy: true
-            }
-
-            StatusView {
-                anchors.fill: parent
-                theme: page.theme
                 visible: !bangumi.loggedIn && !bangumi.restoring
                 title: "登录后查看收藏"
                 actionText: "登录 Bangumi"
                 onAction: page.loginRequested()
             }
 
-            StatusView {
+            SubjectSkeletonGrid {
                 anchors.fill: parent
+                anchors.rightMargin: theme.gapLg
                 theme: page.theme
-                visible: bangumi.loggedIn && page.items.length === 0 && bangumi.busy
-                title: ""
-                detail: "正在读取收藏…"
-                busy: true
+                visible: page.loadingCollections
+                minItemWidth: 190
+                gap: theme.gapLg
             }
 
             StatusView {

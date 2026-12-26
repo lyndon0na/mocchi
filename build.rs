@@ -19,6 +19,7 @@ const QML_FILES: &[&str] = &[
     "qml/components/AirStatusBadge.qml",
     "qml/components/ChipTab.qml",
     "qml/components/ChipTabBar.qml",
+    "qml/components/ContinueSkeleton.qml",
     "qml/components/DetailSkeleton.qml",
     "qml/components/ErrorBanner.qml",
     "qml/components/FilterChip.qml",
