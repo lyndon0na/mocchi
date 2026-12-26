@@ -630,14 +630,11 @@ Item {
         return ""
     }
 
-    /// 继续列表把剩余集数并进副标题，多列时右侧不再单独占一列。
-    function continueStatus(watched, total, remaining) {
-        var text = total > 0
+    /// 继续列表只显示已看进度。
+    function continueStatus(watched, total) {
+        return total > 0
             ? "看到 " + watched + " / " + total + " 集"
             : "看到 " + watched + " 集"
-        if (remaining > 0)
-            text += " · 还有 " + remaining + " 集"
-        return text
     }
 
     function playItem(item) {
@@ -863,7 +860,6 @@ Item {
             var status = total > 0
                 ? "已看 " + watchedNow + " / " + total + " 集"
                 : "已看 " + watchedNow + " 集"
-            status += unwatched > 0 ? " · 还有 " + unwatched + " 集" : " · 已追平"
             // 最近 10 天有新集播出、收藏进度更新或本机播放，都算活跃，
             // 即使落后 3 集以上也留在待看；10 天没动静才算积压，移到「继续」。
             var activeRecently = reactivatedAt >= now - 10 * 86400
@@ -1047,8 +1043,7 @@ Item {
                 total_episodes: movedTotal,
                 unwatched: moved.unwatched || 0,
                 progress: moved.progress || 0,
-                status_line: page.continueStatus(movedWatched, movedTotal,
-                    moved.unwatched || 0),
+                status_line: page.continueStatus(movedWatched, movedTotal),
                 wait_line: "",
                 sort_time: moved.sort_time || 0
             })
@@ -1096,8 +1091,7 @@ Item {
                 total_episodes: staleTotal,
                 unwatched: staleTotal - staleWatched,
                 progress: 0,
-                status_line: page.continueStatus(staleWatched, staleTotal,
-                    staleTotal - staleWatched),
+                status_line: page.continueStatus(staleWatched, staleTotal),
                 wait_line: "",
                 sort_time: page.timestampSeconds(stale.updated_at)
             })
