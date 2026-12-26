@@ -110,7 +110,7 @@ Item {
         var current = new Date().getFullYear()
         var options = [{ label: "全部时间", from: 0, to: 0 }]
         var oldest = Math.min(2010, current)
-        for (var year = current; year >= oldest; year--) {
+        for (var year = current + 1; year >= oldest; year--) {
             options.push({ label: year + " 年", from: year, to: year })
         }
         options.push({ label: "2000 年代", from: 2000, to: 2009 })
