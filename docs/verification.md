@@ -21,3 +21,7 @@
   下用本地文件 / BT 资源手动验收。
 - 真实 OAuth、我的收藏和 KDE Wayland 播放仍需本人账号与真机手动验证；mock 结果
   不算真机验收。
+- Flatpak 构建成功只验证离线依赖与安装树，不验证沙箱行为；仍需安装产物后手动
+  检查桌面门户打开本地文件、钥匙串、PulseAudio、Wayland 播放与硬件解码。
+- Flatpak 权限边界需要手动确认：应用数据位于 `~/.var/app/io.ani.AniQt`，未授权
+  的宿主目录不可见；不上架 Flathub，不包含 Flathub 发布验收。

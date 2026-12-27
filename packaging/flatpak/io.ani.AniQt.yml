@@ -1,0 +1,162 @@
+app-id: io.ani.AniQt
+runtime: org.kde.Platform
+runtime-version: '6.12'
+sdk: org.kde.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: ani-qt
+
+finish-args:
+  - --share=network
+  - --socket=wayland
+  - --socket=pulseaudio
+  - --device=dri
+  - --talk-name=org.freedesktop.secrets
+  - --talk-name=org.freedesktop.ScreenSaver
+  - --filesystem=xdg-config/kdeglobals:ro
+
+cleanup:
+  - /bin/uchardet
+  - /include
+  - /lib/pkgconfig
+  - /share/doc
+  - /share/man
+  - '*.a'
+  - '*.la'
+
+modules:
+  - name: libunibreak
+    buildsystem: autotools
+    config-opts:
+      - --disable-static
+    sources:
+      - type: git
+        url: https://github.com/adah1972/libunibreak.git
+        tag: libunibreak_6_1
+        commit: 304585d8e2d63187507368d612c3d5fff1486368
+
+  - name: libass
+    buildsystem: autotools
+    config-opts:
+      - --disable-static
+      - --enable-asm
+      - --enable-fontconfig
+      - --enable-libunibreak
+    sources:
+      - type: git
+        url: https://github.com/libass/libass.git
+        tag: 0.17.5
+        commit: 4a05d8127f525943ebf45fdc6497c9e665947f0d
+
+  - name: uchardet
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBUILD_STATIC=0
+      - -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+    sources:
+      - type: archive
+        url: https://www.freedesktop.org/software/uchardet/releases/uchardet-0.0.8.tar.xz
+        sha256: e97a60cfc00a1c147a674b097bb1422abd9fa78a2d9ce3f3fdcc2e78a34ac5f0
+
+  - name: libplacebo
+    buildsystem: meson
+    config-opts:
+      - -Ddemos=false
+      - -Dtests=false
+      - -Dbench=false
+      - -Dfuzz=false
+      - -Dvulkan=enabled
+      - -Dopengl=enabled
+      - -Dshaderc=enabled
+      - -Dlcms=disabled
+      - -Ddovi=disabled
+      - -Dlibdovi=disabled
+    sources:
+      - type: git
+        url: https://code.videolan.org/videolan/libplacebo.git
+        tag: v7.387.0
+        commit: 275f7dea27924cdd34ab2e6c20e448b6bc4fab65
+
+  - name: mpv
+    buildsystem: meson
+    config-opts:
+      - -Dbuild-date=false
+      - -Dcplayer=false
+      - -Dlibmpv=true
+      - -Dtests=false
+      - -Dmanpage-build=disabled
+      - -Dhtml-build=disabled
+      - -Dpdf-build=disabled
+      - -Dcdda=disabled
+      - -Dcplugins=disabled
+      - -Ddvbin=disabled
+      - -Ddvda=disabled
+      - -Ddvdnav=disabled
+      - -Diconv=enabled
+      - -Djavascript=disabled
+      - -Djpeg=disabled
+      - -Dlcms2=disabled
+      - -Dlibarchive=disabled
+      - -Dlibavdevice=disabled
+      - -Dlibbluray=disabled
+      - -Dlibcurl=disabled
+      - -Dlua=disabled
+      - -Drubberband=disabled
+      - -Duchardet=enabled
+      - -Dvapoursynth=disabled
+      - -Dvector=enabled
+      - -Dzimg=disabled
+      - -Dzlib=enabled
+      - -Dalsa=disabled
+      - -Dpipewire=disabled
+      - -Dpulse=enabled
+      - -Ddmabuf-wayland=disabled
+      - -Ddrm=disabled
+      - -Degl=enabled
+      - -Degl-wayland=enabled
+      - -Dgbm=disabled
+      - -Dgl=enabled
+      - -Dplain-gl=enabled
+      - -Dvdpau=disabled
+      - -Dvaapi=enabled
+      - -Dvaapi-wayland=enabled
+      - -Dvaapi-x11=disabled
+      - -Dvulkan=enabled
+      - -Dwayland=enabled
+      - -Dx11=disabled
+      - -Dxv=disabled
+      - -Dshaderc=disabled
+      - -Dspirv-cross=disabled
+      - -Dcuda-hwaccel=disabled
+      - -Dcuda-interop=disabled
+    sources:
+      - type: git
+        url: https://github.com/mpv-player/mpv.git
+        tag: v0.42.0
+        commit: b0841e8c4d156b8403dc1876c4cbd9011eb583f3
+
+  - name: ani-qt
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/ani-qt/cargo
+        CARGO_NET_OFFLINE: 'true'
+        RUSTFLAGS: -C link-arg=-fuse-ld=lld -L native=/app/lib
+    build-commands:
+      - cargo build --release --locked --offline
+      - install -Dm755 target/release/ani-qt /app/bin/ani-qt
+      - install -Dm644 packaging/io.ani.AniQt.desktop /app/share/applications/io.ani.AniQt.desktop
+      - install -Dm644 packaging/io.ani.AniQt.metainfo.xml /app/share/metainfo/io.ani.AniQt.metainfo.xml
+      - install -Dm644 assets/icon.svg /app/share/icons/hicolor/scalable/apps/io.ani.AniQt.svg
+      - install -Dm644 LICENSE /app/share/licenses/io.ani.AniQt/LICENSE
+      - install -Dm644 THIRD_PARTY_NOTICES.md /app/share/licenses/io.ani.AniQt/THIRD_PARTY_NOTICES.md
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - .git
+          - target
+          - packaging/flatpak/output
+      - cargo-sources.json

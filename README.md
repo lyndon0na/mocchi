@@ -20,7 +20,8 @@ ani-qt 是一个面向 Linux / Wayland 的桌面番剧客户端。它用 Bangumi
 从 AniBT、AnimeGarden、Mikan、动漫花园、Nyaa 聚合资源，优先走 PikPak 秒传，
 失败自动回退 BT，并在同一窗口内用 libmpv 播放。
 
-> 当前为 `0.1.0` 预发布版本，源码构建可用；AppImage 与发行版安装包尚未提供。
+> 当前为 `0.1.0` 预发布版本，源码构建与本地 Flatpak 打包可用；不发布到
+> Flathub，AppImage 与发行版安装包尚未提供。
 
 ## 特点
 
@@ -137,6 +138,24 @@ cargo build
 
 也可以从 Bangumi 首页或搜索进入，不需要在命令行传视频路径。
 
+### Flatpak 本地打包
+
+项目提供不上架 Flathub 的本地 Flatpak 打包流程。在项目 Toolbox 容器中执行：
+
+```sh
+toolbox run -c <项目容器名> -- ./packaging/flatpak/build.sh
+```
+
+产物为 `packaging/flatpak/output/ani-qt-0.1.0.flatpak`，安装命令为：
+
+```sh
+flatpak install --user ./packaging/flatpak/output/ani-qt-0.1.0.flatpak
+flatpak run io.ani.AniQt
+```
+
+构建时会从 Flathub 仓库获取 KDE runtime/SDK，但不会向 Flathub 提交或发布本应用。
+依赖、权限和验收说明见 [`docs/flatpak.md`](docs/flatpak.md)。
+
 ## 项目结构
 
 ```text
@@ -168,7 +187,7 @@ cargo test
 - 仅支持 Wayland；X11 未实现。
 - 内嵌播放依赖合成器的 `linux-dmabuf` / `viewporter` 支持，缺失时回退 shm。
 - PikPak 需要用户自己的账号；人机验证与令牌保存在系统钥匙串。
-- 预发布阶段暂未提供 AppImage 或发行版安装包。
+- 不发布到 Flathub；AppImage 与发行版安装包暂未提供。
 
 ## 许可证
 

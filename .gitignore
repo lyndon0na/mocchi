@@ -1,4 +1,5 @@
 /target
 /.qmlls.ini
 /.dsh/
+/packaging/flatpak/output/
 *.user
