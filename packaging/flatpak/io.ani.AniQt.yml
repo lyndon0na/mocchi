@@ -62,6 +62,7 @@ modules:
   - name: libplacebo
     buildsystem: meson
     config-opts:
+      - -Dlibdir=/app/lib
       - -Ddemos=false
       - -Dtests=false
       - -Dbench=false
@@ -81,6 +82,7 @@ modules:
   - name: mpv
     buildsystem: meson
     config-opts:
+      - -Dlibdir=/app/lib
       - -Dbuild-date=false
       - -Dcplayer=false
       - -Dlibmpv=true
