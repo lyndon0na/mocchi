@@ -1,4 +1,5 @@
 import QtQuick
+import io.ani 1.0
 import QtQuick.Controls
 import QtQuick.Layouts
 
@@ -124,8 +125,12 @@ Dialog {
                 wrapMode: TextEdit.Wrap
             }
 
-            Button {
+            KFlatButton {
+                Layout.alignment: Qt.AlignLeft
+                theme: dialog.theme
+                variant: "outline"
                 text: "打开验证页面"
+                focusPolicy: Qt.NoFocus
                 onClicked: Qt.openUrlExternally(dialog.pikpak.captchaUrl)
             }
 
@@ -178,16 +183,22 @@ Dialog {
 
             Item { Layout.fillWidth: true }
 
-            Button {
+            KFlatButton {
+                theme: dialog.theme
+                variant: "outline"
                 text: "取消"
+                focusPolicy: Qt.NoFocus
                 onClicked: dialog.close()
             }
 
-            Button {
+            KFlatButton {
+                theme: dialog.theme
+                variant: "primary"
                 text: dialog.pikpak.captchaUrl.length > 0 ? "验证后重试" : "登录"
                 enabled: usernameField.text.trim().length > 0
                     && (passwordField.text.length > 0 || dialog.useSavedPassword)
                     && !dialog.pikpak.busy
+                focusPolicy: Qt.NoFocus
                 onClicked: dialog.submit()
             }
         }

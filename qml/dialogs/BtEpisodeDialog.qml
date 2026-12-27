@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import io.ani 1.0
 import QtQuick.Controls
 import QtQuick.Layouts
 
@@ -154,8 +155,11 @@ Dialog {
 
             Item { Layout.fillWidth: true }
 
-            Button {
+            KFlatButton {
+                theme: dialog.theme
+                variant: "outline"
                 text: "取消播放"
+                focusPolicy: Qt.NoFocus
                 onClicked: dialog.backend.stop()
             }
         }

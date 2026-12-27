@@ -1,4 +1,5 @@
 import QtQuick
+import io.ani 1.0
 import QtQuick.Controls
 import QtQuick.Layouts
 
@@ -67,14 +68,20 @@ Dialog {
 
             Item { Layout.fillWidth: true }
 
-            Button {
+            KFlatButton {
+                theme: dialog.theme
+                variant: "outline"
                 text: "取消"
+                focusPolicy: Qt.NoFocus
                 onClicked: dialog.close()
             }
 
-            Button {
+            KFlatButton {
+                theme: dialog.theme
+                variant: "primary"
                 text: "开始播放"
                 enabled: magnetField.text.trim().length > 0
+                focusPolicy: Qt.NoFocus
                 onClicked: dialog.start()
             }
         }

@@ -681,13 +681,19 @@ Rectangle {
 
                 Item { Layout.fillWidth: true }
 
-                Button {
+                KFlatButton {
+                    theme: group.theme
+                    variant: "outline"
                     text: "取消"
+                    focusPolicy: Qt.NoFocus
                     onClicked: deleteDialog.close()
                 }
 
-                Button {
+                KFlatButton {
+                    theme: group.theme
+                    variant: "primary"
                     text: "删除"
+                    focusPolicy: Qt.NoFocus
                     onClicked: {
                         if (group.pendingDelete && group.downloads)
                             group.downloads.removeCached(group.pendingDelete.file_path)
