@@ -65,8 +65,9 @@ Flatpak 远程仓库名。`FLATPAK_RUNTIME_REPO` 可以覆盖写入 bundle 的 r
 
 推送到 `main`、提交 Pull Request 或手动触发 `.github/workflows/flatpak.yml`
 时，GitHub Actions 会在 Ubuntu runner 中安装 KDE runtime/SDK、构建 Flatpak
-bundle，并作为 workflow artifact 上传。该流程只生成本地安装包，不会向 Flathub
-提交或发布应用。
+bundle，并作为 workflow artifact 上传。推送 `v*` tag 时还会自动创建 GitHub
+Release，附加 `.flatpak` 产物和 `SHA256SUMS.txt`。该流程只发布 GitHub Release
+安装包，不会向 Flathub 提交或发布应用。
 
 ## 权限与数据
 
