@@ -12,6 +12,7 @@ Item {
     property var source
     property var backend
     property bool active: false
+    property bool playerMode: false
     property int subjectId: 0
     property var subject: null
     property var episodes: []
@@ -1105,6 +1106,11 @@ Item {
         coverSecondary: page.coverSecondary
     }
 
+    PlayerEpisodeTheme {
+        id: playerDialogTheme
+        baseTheme: theme
+    }
+
     // KDE Wayland 下交给窗口标题栏的配色（主面板底色 + 封面派生色）。
     readonly property var titleBarPalette: ({
         background: pageTheme.pageBgTop,
@@ -1836,7 +1842,7 @@ Item {
         id: episodeDialog
         source: page.source
         backend: page.backend
-        theme: pageTheme
+        theme: page.playerMode ? playerDialogTheme : pageTheme
         onPlayRequested: {
             page.episodeSearchFailed = false
             page.episodeSearchMessage = ""

@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import io.ani 1.0
 import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
@@ -28,250 +29,588 @@ Dialog {
     readonly property string playTitle: subjectTitle.length > 0
         ? subjectTitle + (episodeLabel.length > 0 ? " · " + episodeLabel : "")
         : episodeLabel
+    readonly property bool isMainEpisode: episodeType === 0
+    readonly property bool busy: !!(source && source.busy)
+    readonly property string errorText: source && source.error
+        ? String(source.error) : ""
+    readonly property string noteText: source && source.note
+        ? String(source.note) : ""
+    readonly property string statusText: {
+        if (!source)
+            return ""
+        if (source.busy)
+            return "正在搜索资源…"
+        return String(source.status || "")
+    }
+    readonly property bool hasCandidates: releases.length > 0
+    readonly property bool showBusy: isMainEpisode && !!source && busy
+    readonly property bool showError: isMainEpisode && !!source && !busy
+        && errorText.length > 0
+    readonly property bool showEmpty: isMainEpisode && !!source && !busy
+        && errorText.length === 0 && releases.length === 0
+    readonly property bool showList: isMainEpisode && !!source && !busy
+        && errorText.length === 0 && releases.length > 0
+    readonly property bool showRestricted: !isMainEpisode
+    readonly property string subtitleTitle: playTitle.length > 0
+        ? playTitle : "选择本集要使用的播放资源"
+    readonly property string emptyTitle: noteText.length > 0
+        ? noteText : "没有找到本集资源"
+    readonly property string toolbarHint: {
+        if (!isMainEpisode || !source)
+            return ""
+        if (busy)
+            return "正在查询已启用的资源站"
+        if (errorText.length > 0)
+            return ""
+        if (hasCandidates)
+            return "按当前排序自动选择"
+        return "可从本地文件或磁力继续"
+    }
+    readonly property color statusPillColor: showError
+        ? theme.dangerSurface
+        : (hasCandidates ? theme.selected : theme.chipSurface)
+    readonly property color statusTextColor: showError
+        ? theme.danger
+        : (hasCandidates ? theme.accentText : theme.textSecondary)
 
     title: "选择资源"
     modal: true
-    width: 720
+    width: 760
     height: 600
-    padding: theme.gapLg
+    padding: 0
+    header: null
     standardButtons: Dialog.NoButton
 
     background: Rectangle {
         color: dialog.theme.surfaceRaised
-        radius: dialog.theme.radiusSurface
+        radius: dialog.theme.radiusCard
+        border.width: 1
         border.color: dialog.theme.hairline
     }
 
     contentItem: ColumnLayout {
-        spacing: dialog.theme.gapMd
+        spacing: 0
 
-        Label {
+        RowLayout {
             Layout.fillWidth: true
-            text: dialog.playTitle
-            color: dialog.theme.textPrimary
-            font.pixelSize: dialog.theme.fontHeading
-            font.bold: true
-            elide: Text.ElideRight
-        }
+            Layout.leftMargin: dialog.theme.gapLg + 4
+            Layout.rightMargin: dialog.theme.gapMd
+            Layout.topMargin: dialog.theme.gapMd + 2
+            Layout.bottomMargin: dialog.theme.gapMd
+            spacing: dialog.theme.gapMd
 
-        Label {
-            Layout.fillWidth: true
-            visible: dialog.episodeType !== 0
-            text: "自动搜源仅支持本篇；SP / OP / ED 请用本地文件或磁力。"
-            color: dialog.theme.textMuted
-            font.pixelSize: dialog.theme.fontBody
-            wrapMode: Text.Wrap
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+
+                Label {
+                    Layout.fillWidth: true
+                    text: "选择资源"
+                    color: dialog.theme.textPrimary
+                    font.pixelSize: dialog.theme.fontTitle
+                    font.bold: true
+                    elide: Text.ElideRight
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: dialog.subtitleTitle
+                    color: dialog.theme.textSecondary
+                    font.pixelSize: dialog.theme.fontMeta
+                    elide: Text.ElideRight
+                }
+            }
+
+            KFlatButton {
+                id: closeButton
+                Layout.preferredWidth: 32
+                Layout.preferredHeight: 32
+                padding: 0
+                theme: dialog.theme
+                variant: "flat"
+                focusPolicy: Qt.NoFocus
+
+                Accessible.name: "关闭选择资源窗口"
+                ToolTip.visible: hovered
+                ToolTip.text: "关闭"
+                ToolTip.delay: 500
+                onClicked: dialog.close()
+
+                contentItem: Item {
+                    NavIcon {
+                        anchors.centerIn: parent
+                        width: 17
+                        height: 17
+                        name: "x"
+                        color: closeButton.hovered
+                            ? dialog.theme.textPrimary
+                            : dialog.theme.textMuted
+
+                        Behavior on color {
+                            ColorAnimation { duration: dialog.theme.motionFast }
+                        }
+                    }
+                }
+            }
         }
 
         RowLayout {
             Layout.fillWidth: true
-            visible: dialog.episodeType === 0
+            visible: dialog.isMainEpisode
+            Layout.leftMargin: dialog.theme.gapLg + 4
+            Layout.rightMargin: dialog.theme.gapLg + 4
+            Layout.topMargin: dialog.theme.gapMd
+            Layout.bottomMargin: dialog.theme.gapSm
             spacing: dialog.theme.gapSm
 
-            Button {
+            Rectangle {
+                Layout.preferredHeight: 28
+                Layout.maximumWidth: Math.max(140, dialog.width - 390)
+                implicitWidth: Math.min(statusLabel.implicitWidth + 24,
+                                        Math.max(140, dialog.width - 390))
+                radius: 14
+                color: dialog.statusPillColor
+
+                Label {
+                    id: statusLabel
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 12
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: dialog.statusText.length > 0
+                        ? dialog.statusText : "等待搜索"
+                    color: dialog.statusTextColor
+                    font.pixelSize: dialog.theme.fontMeta
+                    font.bold: dialog.hasCandidates
+                    elide: Text.ElideRight
+                }
+
+                Behavior on color {
+                    ColorAnimation { duration: dialog.theme.motionFast }
+                }
+            }
+
+            Label {
+                visible: dialog.toolbarHint.length > 0
+                text: dialog.toolbarHint
+                color: dialog.theme.textMuted
+                font.pixelSize: dialog.theme.fontCaption
+                elide: Text.ElideRight
+            }
+
+            Item { Layout.fillWidth: true }
+
+            KFlatButton {
+                visible: dialog.hasCandidates
+                theme: dialog.theme
+                variant: "primary"
                 text: "自动播放最佳"
-                highlighted: true
-                enabled: dialog.releases.length > 0
-                    && dialog.source
-                    && !dialog.source.busy
+                enabled: dialog.hasCandidates && dialog.source && !dialog.busy
+                focusPolicy: Qt.NoFocus
                 onClicked: dialog.autoPlay()
             }
 
-            Label {
-                Layout.fillWidth: true
-                text: "按当前排序自动选择"
-                color: dialog.theme.textMuted
-                font.pixelSize: dialog.theme.fontMeta
-                elide: Text.ElideRight
-            }
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-            visible: dialog.episodeType === 0
-            spacing: dialog.theme.gapSm
-
-            Label {
-                text: dialog.source
-                    ? (dialog.source.busy ? "正在搜索资源…" : dialog.source.status)
-                    : ""
-                color: dialog.theme.textMuted
-                font.pixelSize: dialog.theme.fontMeta
-                elide: Text.ElideRight
-                Layout.fillWidth: true
-            }
-
-            BusyIndicator {
-                Layout.preferredWidth: 24
-                Layout.preferredHeight: 24
-                running: dialog.source ? dialog.source.busy : false
-                visible: running
-            }
-
-            Button {
+            KFlatButton {
+                theme: dialog.theme
+                variant: "outline"
                 text: "重新搜索"
-                enabled: dialog.source && !dialog.source.busy
+                enabled: dialog.source && !dialog.busy
                 focusPolicy: Qt.NoFocus
                 onClicked: dialog.search()
             }
         }
 
-        Label {
-            Layout.fillWidth: true
-            visible: dialog.source && dialog.source.note.length > 0
-            text: dialog.source ? dialog.source.note : ""
-            color: dialog.theme.textMuted
-            font.pixelSize: dialog.theme.fontMeta
-            wrapMode: Text.Wrap
-        }
-
-        Rectangle {
+        Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: dialog.source && dialog.source.error.length > 0
-            color: dialog.theme.dangerSurface
-            radius: dialog.theme.radiusControl
+            Layout.leftMargin: dialog.theme.gapLg + 4
+            Layout.rightMargin: dialog.theme.gapLg + 4
+            Layout.bottomMargin: dialog.theme.gapMd
 
-            Label {
+            ListView {
                 anchors.fill: parent
-                anchors.margins: dialog.theme.gapMd
-                text: dialog.source ? dialog.source.error : ""
-                color: dialog.theme.danger
-                font.pixelSize: dialog.theme.fontBody
-                wrapMode: Text.Wrap
-                verticalAlignment: Text.AlignVCenter
-            }
-        }
+                visible: dialog.showList
+                clip: true
+                spacing: 8
+                model: dialog.releases
+                boundsBehavior: Flickable.StopAtBounds
 
-        ListView {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            visible: dialog.episodeType === 0
-                && dialog.source
-                && !dialog.source.busy
-                && dialog.source.error.length === 0
-                && dialog.releases.length > 0
-            clip: true
-            spacing: 2
-            model: dialog.releases
+                ScrollBar.vertical: KScrollBar { theme: dialog.theme }
 
-            delegate: Rectangle {
-                id: row
+                delegate: Rectangle {
+                    id: releaseRow
 
-                required property var modelData
+                    required property var modelData
+                    required property int index
 
-                width: ListView.view.width
-                implicitHeight: 72
-                radius: dialog.theme.radiusControl
-                color: hover.hovered ? dialog.theme.hover : "transparent"
+                    readonly property bool externalSubtitle:
+                        dialog.isExternalSubtitle(modelData)
+                    readonly property bool batch: dialog.isBatch(modelData)
+                    readonly property string resolutionText:
+                        String(modelData.resolution || "").trim()
+                    readonly property string subtitleText:
+                        dialog.subtitleLabel(modelData.subtitle)
 
-                HoverHandler {
-                    id: hover
-                    cursorShape: Qt.PointingHandCursor
-                }
+                    width: ListView.view.width
+                    implicitHeight: 80
+                    radius: dialog.theme.radiusButton
+                    color: hover.hovered
+                        ? dialog.theme.selected : dialog.theme.chipSurface
+                    border.width: 1
+                    border.color: hover.hovered
+                        ? Qt.rgba(dialog.theme.accent.r,
+                                  dialog.theme.accent.g,
+                                  dialog.theme.accent.b, 0.38)
+                        : dialog.theme.hairline
 
-                MouseArea {
-                    anchors.fill: parent
-                    onClicked: dialog.play(row.modelData)
-                }
+                    Behavior on color {
+                        ColorAnimation { duration: dialog.theme.motionFast }
+                    }
 
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: dialog.theme.gapMd
-                    anchors.rightMargin: dialog.theme.gapMd
-                    spacing: dialog.theme.gapMd
+                    Behavior on border.color {
+                        ColorAnimation { duration: dialog.theme.motionFast }
+                    }
 
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 2
+                    HoverHandler {
+                        id: hover
+                        cursorShape: Qt.PointingHandCursor
+                    }
 
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: dialog.theme.gapSm
+                    TapHandler {
+                        onTapped: dialog.play(releaseRow.modelData)
+                    }
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: dialog.theme.gapMd
+                        anchors.rightMargin: dialog.theme.gapMd
+                        spacing: dialog.theme.gapMd
+
+                        Rectangle {
+                            Layout.preferredWidth: 34
+                            Layout.preferredHeight: 34
+                            Layout.alignment: Qt.AlignVCenter
+                            radius: 10
+                            color: releaseRow.index === 0
+                                ? dialog.theme.selected : dialog.theme.chipSurface
+                            border.width: 1
+                            border.color: releaseRow.index === 0
+                                ? Qt.rgba(dialog.theme.accent.r,
+                                          dialog.theme.accent.g,
+                                          dialog.theme.accent.b, 0.32)
+                                : dialog.theme.hairline
 
                             Label {
-                                text: row.modelData.group || "未知字幕组"
-                                color: dialog.theme.textPrimary
+                                anchors.centerIn: parent
+                                text: releaseRow.index + 1
+                                color: releaseRow.index === 0
+                                    ? dialog.theme.accentText
+                                    : dialog.theme.textSecondary
                                 font.pixelSize: dialog.theme.fontBody
                                 font.bold: true
-                                elide: Text.ElideRight
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+
+                                Item {
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+
+                                    Label {
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: releaseRow.modelData.group || "未知字幕组"
+                                        color: dialog.theme.textPrimary
+                                        font.pixelSize: dialog.theme.fontBody
+                                        font.bold: true
+                                        elide: Text.ElideRight
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.alignment: Qt.AlignVCenter
+                                    spacing: 6
+
+                                    Rectangle {
+                                        visible: releaseRow.resolutionText.length > 0
+                                        implicitWidth: resolutionBadgeText.implicitWidth + 14
+                                        implicitHeight: 20
+                                        radius: 6
+                                        color: dialog.theme.chipSurface
+                                        border.width: 1
+                                        border.color: dialog.theme.hairline
+
+                                        Label {
+                                            id: resolutionBadgeText
+                                            anchors.centerIn: parent
+                                            text: releaseRow.resolutionText
+                                            color: dialog.theme.textSecondary
+                                            font.pixelSize: dialog.theme.fontCaption
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        visible: releaseRow.subtitleText.length > 0
+                                        implicitWidth: subtitleBadgeText.implicitWidth + 14
+                                        implicitHeight: 20
+                                        radius: 6
+                                        color: releaseRow.externalSubtitle
+                                            ? dialog.theme.selected : dialog.theme.chipSurface
+                                        border.width: 1
+                                        border.color: releaseRow.externalSubtitle
+                                            ? Qt.rgba(dialog.theme.accent.r,
+                                                      dialog.theme.accent.g,
+                                                      dialog.theme.accent.b, 0.32)
+                                            : dialog.theme.hairline
+
+                                        Label {
+                                            id: subtitleBadgeText
+                                            anchors.centerIn: parent
+                                            text: releaseRow.subtitleText
+                                            color: releaseRow.externalSubtitle
+                                                ? dialog.theme.accentText
+                                                : dialog.theme.textSecondary
+                                            font.pixelSize: dialog.theme.fontCaption
+                                            font.bold: releaseRow.externalSubtitle
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        visible: releaseRow.batch
+                                        implicitWidth: batchBadgeText.implicitWidth + 14
+                                        implicitHeight: 20
+                                        radius: 6
+                                        color: dialog.theme.chipSurface
+                                        border.width: 1
+                                        border.color: dialog.theme.hairline
+
+                                        Label {
+                                            id: batchBadgeText
+                                            anchors.centerIn: parent
+                                            text: dialog.batchLabel(releaseRow.modelData)
+                                            color: dialog.theme.textSecondary
+                                            font.pixelSize: dialog.theme.fontCaption
+                                        }
+                                    }
+                                }
+
+                                Item {
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                }
                             }
 
                             Label {
-                                text: [
-                                    row.modelData.resolution,
-                                    dialog.subtitleLabel(row.modelData.subtitle),
-                                    row.modelData.episode_key.indexOf("-") >= 0
-                                        ? "合集 " + row.modelData.episode_key
-                                        : ""
-                                ].filter(function (item) { return item && item.length > 0 }).join(" · ")
-                                color: dialog.theme.textMuted
+                                Layout.fillWidth: true
+                                text: releaseRow.modelData.title || "未命名资源"
+                                color: dialog.theme.textSecondary
                                 font.pixelSize: dialog.theme.fontMeta
                                 elide: Text.ElideRight
                             }
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: dialog.metaText(releaseRow.modelData)
+                                color: dialog.theme.textMuted
+                                font.pixelSize: dialog.theme.fontCaption
+                                elide: Text.ElideRight
+                            }
                         }
 
-                        Label {
-                            Layout.fillWidth: true
-                            text: row.modelData.title
-                            color: dialog.theme.textSecondary
-                            font.pixelSize: dialog.theme.fontMeta
-                            elide: Text.ElideRight
-                        }
+                        Rectangle {
+                            Layout.preferredWidth: 68
+                            Layout.preferredHeight: 30
+                            Layout.alignment: Qt.AlignVCenter
+                            radius: 8
+                            color: hover.hovered
+                                ? dialog.theme.accent : dialog.theme.selected
+                            border.width: hover.hovered ? 0 : 1
+                            border.color: Qt.rgba(dialog.theme.accent.r,
+                                                  dialog.theme.accent.g,
+                                                  dialog.theme.accent.b, 0.28)
 
-                        Label {
-                            Layout.fillWidth: true
-                            text: [
-                                row.modelData.languages.join("/"),
-                                row.modelData.format,
-                                dialog.formatSize(row.modelData.file_size),
-                                row.modelData.source,
-                                row.modelData.published_at
-                            ].filter(function (item) { return item && item.length > 0 }).join(" · ")
-                            color: dialog.theme.textMuted
-                            font.pixelSize: dialog.theme.fontMeta
-                            elide: Text.ElideRight
-                        }
-                    }
+                            RowLayout {
+                                anchors.centerIn: parent
+                                spacing: 4
 
-                    Label {
-                        text: "播放"
-                        color: dialog.theme.accent
-                        font.pixelSize: dialog.theme.fontBody
+                                NavIcon {
+                                    Layout.preferredWidth: 13
+                                    Layout.preferredHeight: 13
+                                    name: "play"
+                                    filled: true
+                                    color: hover.hovered
+                                        ? dialog.theme.accentForeground
+                                        : dialog.theme.accentText
+                                }
+
+                                Label {
+                                    text: "播放"
+                                    color: hover.hovered
+                                        ? dialog.theme.accentForeground
+                                        : dialog.theme.accentText
+                                    font.pixelSize: dialog.theme.fontMeta
+                                    font.bold: true
+                                }
+                            }
+
+                            Behavior on color {
+                                ColorAnimation { duration: dialog.theme.motionFast }
+                            }
+                        }
                     }
                 }
             }
-        }
 
-        Label {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            visible: dialog.episodeType === 0
-                && dialog.source
-                && !dialog.source.busy
-                && dialog.source.error.length === 0
-                && dialog.releases.length === 0
-            text: dialog.source && dialog.source.note.length > 0
-                ? dialog.source.note
-                : "没有找到本集资源"
-            color: dialog.theme.textMuted
-            font.pixelSize: dialog.theme.fontBody
-            wrapMode: Text.Wrap
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
+            ColumnLayout {
+                anchors.centerIn: parent
+                width: Math.min(parent.width - 32, 420)
+                visible: dialog.showEmpty
+                spacing: dialog.theme.gapSm
+
+                Label {
+                    Layout.fillWidth: true
+                    text: dialog.emptyTitle
+                    color: dialog.theme.textPrimary
+                    font.pixelSize: dialog.theme.fontSectionLarge
+                    font.bold: true
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: "可以重新搜索，或从下方选择本地文件 / 粘贴磁力链接继续播放。"
+                    color: dialog.theme.textMuted
+                    font.pixelSize: dialog.theme.fontBody
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    lineHeight: 1.4
+                }
+            }
+
+            ColumnLayout {
+                anchors.centerIn: parent
+                width: Math.min(parent.width - 32, 460)
+                visible: dialog.showError
+                spacing: dialog.theme.gapSm
+
+                Label {
+                    Layout.fillWidth: true
+                    text: "无法完成搜索"
+                    color: dialog.theme.textPrimary
+                    font.pixelSize: dialog.theme.fontSectionLarge
+                    font.bold: true
+                    horizontalAlignment: Text.AlignHCenter
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: dialog.errorText
+                    color: dialog.theme.textSecondary
+                    font.pixelSize: dialog.theme.fontBody
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    lineHeight: 1.4
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: "可以重新搜索，或使用下方入口手动播放。"
+                    color: dialog.theme.textMuted
+                    font.pixelSize: dialog.theme.fontMeta
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                }
+            }
+
+            ColumnLayout {
+                anchors.centerIn: parent
+                width: Math.min(parent.width - 32, 420)
+                visible: dialog.showBusy
+                spacing: dialog.theme.gapSm
+
+                BusyIndicator {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredWidth: 36
+                    Layout.preferredHeight: 36
+                    running: dialog.showBusy
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: "正在搜索本集资源…"
+                    color: dialog.theme.textPrimary
+                    font.pixelSize: dialog.theme.fontSectionLarge
+                    font.bold: true
+                    horizontalAlignment: Text.AlignHCenter
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: "找到候选后会立刻显示在这里。"
+                    color: dialog.theme.textMuted
+                    font.pixelSize: dialog.theme.fontBody
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                }
+            }
+
+            ColumnLayout {
+                anchors.centerIn: parent
+                width: Math.min(parent.width - 32, 420)
+                visible: dialog.showRestricted
+                spacing: dialog.theme.gapSm
+
+                Label {
+                    Layout.fillWidth: true
+                    text: "当前集数不支持自动搜源"
+                    color: dialog.theme.textPrimary
+                    font.pixelSize: dialog.theme.fontSectionLarge
+                    font.bold: true
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: "SP / OP / ED 请使用本地文件或粘贴磁力播放。"
+                    color: dialog.theme.textMuted
+                    font.pixelSize: dialog.theme.fontBody
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    lineHeight: 1.4
+                }
+            }
         }
 
         RowLayout {
             Layout.fillWidth: true
+            Layout.leftMargin: dialog.theme.gapLg + 4
+            Layout.rightMargin: dialog.theme.gapLg + 4
+            Layout.topMargin: dialog.theme.gapMd
+            Layout.bottomMargin: dialog.theme.gapMd
             spacing: dialog.theme.gapSm
 
-            Button {
+            KFlatButton {
+                theme: dialog.theme
+                variant: "outline"
                 text: "本地文件…"
                 focusPolicy: Qt.NoFocus
                 onClicked: fileDialog.open()
             }
 
-            Button {
+            KFlatButton {
+                theme: dialog.theme
+                variant: "outline"
                 text: "粘贴磁力…"
                 focusPolicy: Qt.NoFocus
                 onClicked: btDialog.open()
@@ -279,7 +618,9 @@ Dialog {
 
             Item { Layout.fillWidth: true }
 
-            Button {
+            KFlatButton {
+                theme: dialog.theme
+                variant: "outline"
                 text: "关闭"
                 focusPolicy: Qt.NoFocus
                 onClicked: dialog.close()
@@ -366,7 +707,6 @@ Dialog {
     function play(release) {
         if (!backend || !release)
             return
-        // 外挂字幕候选继续走 BT，避免 PikPak 直链静默丢掉字幕文件。
         var preferPikPak = release.subtitle !== "EXTERNAL"
         var playEpisode = release.source_episode > 0
             ? release.source_episode : effectiveSourceEpisode()
@@ -399,6 +739,43 @@ Dialog {
         if (kind === "NONE")
             return "无字幕"
         return kind || ""
+    }
+
+    function isExternalSubtitle(release) {
+        return !!release
+            && String(release.subtitle || "").toUpperCase() === "EXTERNAL"
+    }
+
+    function isBatch(release) {
+        if (!release)
+            return false
+        var key = String(release.episode_key || "")
+        return release.full_collection === true
+            || key.indexOf("-") >= 0 || key.indexOf("+") >= 0
+    }
+
+    function batchLabel(release) {
+        var key = release && release.episode_key
+            ? String(release.episode_key).trim() : ""
+        return key.length > 0 ? "合集 " + key : "合集"
+    }
+
+    function metaText(release) {
+        if (!release)
+            return ""
+        var parts = []
+        if (Array.isArray(release.languages) && release.languages.length > 0)
+            parts.push(release.languages.join("/"))
+        if (release.format)
+            parts.push(release.format)
+        var size = formatSize(release.file_size)
+        if (size.length > 0)
+            parts.push(size)
+        if (release.source)
+            parts.push(release.source)
+        if (release.published_at)
+            parts.push(release.published_at)
+        return parts.join(" · ")
     }
 
     function formatSize(bytes) {

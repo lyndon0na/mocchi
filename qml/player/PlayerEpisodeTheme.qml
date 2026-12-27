@@ -32,6 +32,12 @@ QtObject {
                   baseTheme.mediaText.b, 0.36)
         : "#5cffffff"
     readonly property color danger: baseTheme ? baseTheme.chromeDanger : "#ff8078"
+    readonly property color dangerSurface: Qt.rgba(root.danger.r,
+                                                   root.danger.g,
+                                                   root.danger.b, 0.12)
+    readonly property color chipSurface: Qt.rgba(root.textPrimary.r,
+                                                 root.textPrimary.g,
+                                                 root.textPrimary.b, 0.14)
     readonly property color success: baseTheme
         ? Qt.tint(baseTheme.mediaText, Qt.rgba(0.06, 0.52, 0.30, 0.55))
         : "#66d99a"
@@ -47,14 +53,20 @@ QtObject {
 
     readonly property int radiusSmall: baseTheme ? baseTheme.radiusSmall : 4
     readonly property int radiusControl: baseTheme ? baseTheme.radiusControl : 5
+    readonly property int radiusSurface: baseTheme ? baseTheme.radiusSurface : 8
+    readonly property int radiusCard: baseTheme ? baseTheme.radiusCard : 12
     readonly property int radiusButton: baseTheme ? baseTheme.radiusButton : 8
     readonly property int scrollBarThickness: baseTheme
         ? baseTheme.scrollBarThickness : 10
     readonly property int gapXs: baseTheme ? baseTheme.gapXs : 4
     readonly property int gapSm: baseTheme ? baseTheme.gapSm : 8
     readonly property int gapMd: baseTheme ? baseTheme.gapMd : 12
+    readonly property int gapLg: baseTheme ? baseTheme.gapLg : 16
+    readonly property int fontTitle: baseTheme ? baseTheme.fontTitle : 18
     readonly property int fontHeading: baseTheme ? baseTheme.fontHeading : 20
     readonly property int fontSection: baseTheme ? baseTheme.fontSection : 14
+    readonly property int fontSectionLarge: baseTheme
+        ? baseTheme.fontSectionLarge : 16
     readonly property int fontBody: baseTheme ? baseTheme.fontBody : 13
     readonly property int fontMeta: baseTheme ? baseTheme.fontMeta : 12
     readonly property int fontCaption: baseTheme ? baseTheme.fontCaption : 11

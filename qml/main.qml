@@ -493,6 +493,7 @@ ApplicationWindow {
                         source: source
                         backend: backend
                         active: root.route === 2
+                        playerMode: root.playerMode
                         onBack: root.backFromDetail()
                         onPlayRequested: root.enterPlayer()
                         onNextEpisodeReady: function (item) { playerPage.scheduleNext(item) }
