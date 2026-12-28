@@ -29,18 +29,52 @@ QtObject {
             var item = parsed[i] || {}
             var searchMode = String(item.search_mode || "xpath")
             var chapterMode = String(item.chapter_mode || "xpath")
+            var subscriptionId = String(item.subscription_id || "")
             result.push({
                 id: String(item.id || ""),
                 kind: "kazumi",
-                kindLabel: "Kazumi",
+                kindLabel: subscriptionId.length > 0 ? "订阅规则" : "Kazumi",
                 name: String(item.name || "未命名规则"),
                 meta: "v" + String(item.version || "0")
                     + " · API " + String(item.api || "?")
                     + " · 搜索 " + searchMode + " · 选集 " + chapterMode,
                 sourceUrl: String(item.source_url || ""),
+                subscriptionId: subscriptionId,
+                subscriptionName: String(item.subscription_name || ""),
+                subscriptionEnabled: item.subscription_enabled === undefined
+                    ? true : !!item.subscription_enabled,
+                ownEnabled: item.own_enabled === undefined
+                    ? !!item.enabled : !!item.own_enabled,
                 enabled: !!item.enabled,
                 supported: !!item.supported,
                 reason: String(item.reason || ""),
+                error: String(item.error || "")
+            })
+        }
+        return result
+    }
+    readonly property var sourceSubscriptions: {
+        var result = []
+        if (!catalog.source)
+            return result
+        var parsed = []
+        try {
+            parsed = JSON.parse(String(catalog.source.kazumiSubscriptionsJson || "[]"))
+        } catch (error) {
+            parsed = []
+        }
+        if (!parsed || parsed.length === undefined)
+            return result
+        for (var i = 0; i < parsed.length; ++i) {
+            var item = parsed[i] || {}
+            result.push({
+                id: String(item.id || ""),
+                url: String(item.url || ""),
+                name: String(item.name || item.url || "Kazumi 订阅"),
+                enabled: !!item.enabled,
+                ruleCount: Number(item.rule_count || 0),
+                enabledRuleCount: Number(item.enabled_rule_count || 0),
+                updatedAt: Number(item.updated_at || 0),
                 error: String(item.error || "")
             })
         }
@@ -550,6 +584,24 @@ QtObject {
             return
         if (plugin.kind === "kazumi")
             catalog.source.removeKazumiPlugin(plugin.id)
+    }
+
+    function setSourceSubscriptionEnabled(subscription, enabled) {
+        if (!catalog.source || !subscription)
+            return
+        catalog.source.setKazumiSubscriptionEnabled(subscription.id, enabled)
+    }
+
+    function refreshSourceSubscription(subscription) {
+        if (!catalog.source || !subscription)
+            return
+        catalog.source.refreshKazumiSubscription(subscription.id)
+    }
+
+    function removeSourceSubscription(subscription) {
+        if (!catalog.source || !subscription)
+            return
+        catalog.source.removeKazumiSubscription(subscription.id)
     }
 
     function anime4kLabel(mode) {

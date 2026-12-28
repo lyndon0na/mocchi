@@ -3,7 +3,7 @@
 //! 搜源桥接负责网络抓取与 provider 生命周期；播放器只通过这里的全局注册表
 //! 按 `source_ref` 找回插件配置，在后台 resolution 线程里取播放直链。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{OnceLock, RwLock};
 
 use ani_source::{resolve_stream, SourceError, StreamRelease, StreamTarget};
@@ -11,13 +11,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::store;
 
-const KAZUMI_STORE_VERSION: u32 = 1;
+const KAZUMI_LEGACY_STORE_VERSION: u32 = 1;
+const KAZUMI_STORE_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct KazumiPluginRecord {
     pub id: String,
     #[serde(default)]
     pub source_url: String,
+    #[serde(default)]
+    pub subscription_id: String,
     pub name: String,
     #[serde(default)]
     pub version: String,
@@ -37,11 +40,33 @@ pub struct KazumiPluginRecord {
     pub error: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KazumiSubscriptionRecord {
+    pub id: String,
+    pub url: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub updated_at: u64,
+    #[serde(default)]
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct KazumiState {
+    pub plugins: Vec<KazumiPluginRecord>,
+    pub subscriptions: Vec<KazumiSubscriptionRecord>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct KazumiStoreFile {
     version: u32,
     #[serde(default)]
     plugins: Vec<KazumiPluginRecord>,
+    #[serde(default)]
+    subscriptions: Vec<KazumiSubscriptionRecord>,
 }
 
 #[derive(Debug, Clone)]
@@ -62,19 +87,40 @@ fn kazumi_store_path() -> std::path::PathBuf {
     )
 }
 
-pub fn load_kazumi_records() -> Vec<KazumiPluginRecord> {
+pub fn load_kazumi_state() -> KazumiState {
     store::read_json::<KazumiStoreFile>(&kazumi_store_path())
-        .filter(|file| file.version == KAZUMI_STORE_VERSION)
-        .map(|file| file.plugins)
+        .filter(|file| {
+            file.version == KAZUMI_STORE_VERSION || file.version == KAZUMI_LEGACY_STORE_VERSION
+        })
+        .map(|file| {
+            let subscription_ids = file
+                .subscriptions
+                .iter()
+                .map(|subscription| subscription.id.clone())
+                .collect::<HashSet<_>>();
+            let mut plugins = file.plugins;
+            for plugin in &mut plugins {
+                if !plugin.subscription_id.trim().is_empty()
+                    && !subscription_ids.contains(&plugin.subscription_id)
+                {
+                    plugin.subscription_id.clear();
+                }
+            }
+            KazumiState {
+                plugins,
+                subscriptions: file.subscriptions,
+            }
+        })
         .unwrap_or_default()
 }
 
-pub fn save_kazumi_records(records: &[KazumiPluginRecord]) -> Result<(), String> {
+pub fn save_kazumi_state(state: &KazumiState) -> Result<(), String> {
     store::write_json_atomic(
         &kazumi_store_path(),
         &KazumiStoreFile {
             version: KAZUMI_STORE_VERSION,
-            plugins: records.to_vec(),
+            plugins: state.plugins.clone(),
+            subscriptions: state.subscriptions.clone(),
         },
     )
 }
@@ -90,6 +136,10 @@ fn fnv1a_hex(value: &str) -> String {
 
 pub fn kazumi_plugin_id(name: &str) -> String {
     fnv1a_hex(&name.trim().to_ascii_lowercase())
+}
+
+pub fn kazumi_subscription_id(url: &str) -> String {
+    fnv1a_hex(&format!("subscription:{}", url.trim()))
 }
 
 #[derive(Default)]
@@ -120,7 +170,7 @@ where
 
 fn disk_registered_sources() -> Vec<RegisteredSource> {
     let mut sources = Vec::new();
-    for record in load_kazumi_records() {
+    for record in load_kazumi_state().plugins {
         let Ok(arguments) = serde_json::from_str::<serde_json::Value>(&record.rule_json) else {
             continue;
         };
@@ -267,6 +317,7 @@ mod tests {
             plugins: vec![KazumiPluginRecord {
                 id: "plugin".to_owned(),
                 source_url: "https://example.test/rule.json".to_owned(),
+                subscription_id: "subscription".to_owned(),
                 name: "Synthetic Plugin".to_owned(),
                 version: "1.0".to_owned(),
                 api: "10".to_owned(),
@@ -277,12 +328,23 @@ mod tests {
                 updated_at: 7,
                 error: String::new(),
             }],
+            subscriptions: vec![KazumiSubscriptionRecord {
+                id: "subscription".to_owned(),
+                url: "https://example.test/repo/".to_owned(),
+                name: "example.test/repo".to_owned(),
+                enabled: true,
+                updated_at: 8,
+                error: String::new(),
+            }],
         };
         store::write_json_atomic(&path, &store_file).expect("write");
         let read: KazumiStoreFile = store::read_json(&path).expect("read");
         assert_eq!(read.version, KAZUMI_STORE_VERSION);
         assert_eq!(read.plugins[0].name, "Synthetic Plugin");
+        assert_eq!(read.plugins[0].subscription_id, "subscription");
         assert!(read.plugins[0].enabled);
+        assert_eq!(read.subscriptions[0].url, "https://example.test/repo/");
+        assert!(read.subscriptions[0].enabled);
         let _ = std::fs::remove_file(&path);
     }
 

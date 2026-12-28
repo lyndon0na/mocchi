@@ -7,11 +7,14 @@ Item {
     id: root
 
     property var plugins: []
+    property var subscriptions: []
     property var theme
     property bool busy: false
     property string errorText: ""
 
     readonly property int pluginCount: plugins ? plugins.length : 0
+    readonly property int subscriptionCount: subscriptions
+        ? subscriptions.length : 0
     readonly property int gridGap: 12
     readonly property int gridColumns: {
         if (pluginCount <= 1)
@@ -27,9 +30,11 @@ Item {
             (root.width - (count - 1) * gridGap) / count))
     }
     readonly property int refreshableCount: {
-        var count = 0
+        var count = subscriptionCount
         for (var i = 0; i < pluginCount; ++i) {
-            if (root.plugins[i] && String(root.plugins[i].sourceUrl || "").length > 0)
+            if (root.plugins[i]
+                    && String(root.plugins[i].subscriptionId || "").length === 0
+                    && String(root.plugins[i].sourceUrl || "").length > 0)
                 ++count
         }
         return count
@@ -40,6 +45,9 @@ Item {
     signal pluginToggleRequested(var plugin, bool enabled)
     signal pluginRefreshRequested(var plugin)
     signal pluginRemoveRequested(var plugin)
+    signal subscriptionToggleRequested(var subscription, bool enabled)
+    signal subscriptionRefreshRequested(var subscription)
+    signal subscriptionRemoveRequested(var subscription)
 
     implicitHeight: layout.implicitHeight
 
@@ -64,7 +72,7 @@ Item {
                 id: pluginInput
                 Layout.fillWidth: true
                 theme: root.theme
-                placeholderText: "输入 Kazumi 规则 JSON、kazumi:// 链接或规则地址"
+                placeholderText: "输入 Kazumi 规则、kazumi:// 链接、规则地址或仓库地址"
                 onAccepted: root.addPlugin()
             }
 
@@ -87,7 +95,7 @@ Item {
 
         Label {
             Layout.fillWidth: true
-            text: "支持 Kazumi 规则 JSON（API ≤ 10）、kazumi:// 链接和规则地址；播放前静态解析 m3u8 / mp4，找不到时回退无头 WebView 嗅探，不执行规则脚本。"
+            text: "支持 Kazumi 规则 JSON（API ≤ 10）、kazumi:// 链接、单条规则地址和规则仓库地址。仓库会保存为订阅，可整体开关、刷新或删除。"
             color: root.theme ? root.theme.textMuted : palette.windowText
             font.pixelSize: root.theme ? root.theme.fontMeta : 12
             wrapMode: Text.Wrap
@@ -105,11 +113,197 @@ Item {
 
         Label {
             Layout.fillWidth: true
-            visible: root.pluginCount === 0 && !root.busy
-            text: "还没有插件。导入规则后会保存在本机，可在这里单独启用、刷新或删除。"
+            visible: root.subscriptionCount === 0
+                && root.pluginCount === 0 && !root.busy
+            text: "还没有订阅或规则。导入后会保存在本机，可在这里启用、刷新或删除。"
             color: root.theme ? root.theme.textMuted : palette.windowText
             font.pixelSize: root.theme ? root.theme.fontMeta : 12
             wrapMode: Text.Wrap
+        }
+
+        Label {
+            Layout.fillWidth: true
+            visible: root.subscriptionCount > 0
+            text: "订阅"
+            color: root.theme ? root.theme.textPrimary : palette.windowText
+            font.pixelSize: root.theme ? root.theme.fontBody : 13
+            font.bold: true
+        }
+
+        ColumnLayout {
+            visible: root.subscriptionCount > 0
+            Layout.fillWidth: true
+            spacing: 8
+
+            Repeater {
+                model: root.subscriptions
+
+                delegate: Rectangle {
+                    id: subscriptionCard
+
+                    required property var modelData
+                    readonly property string urlText: String(
+                        modelData.url || "")
+                    readonly property string metaText: String(
+                        Number(modelData.ruleCount || 0))
+                        + " 条规则 · "
+                        + String(Number(modelData.enabledRuleCount || 0))
+                        + " 启用"
+
+                    Layout.fillWidth: true
+                    implicitHeight: subscriptionContent.implicitHeight + 16
+                    radius: root.theme ? root.theme.radiusButton : 8
+                    color: root.theme ? root.theme.chipSurface : palette.base
+                    border.width: 1
+                    border.color: root.theme
+                        ? root.theme.hairline : palette.mid
+
+                    ColumnLayout {
+                        id: subscriptionContent
+                        x: 10
+                        y: 8
+                        width: parent.width - 20
+                        spacing: 4
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Rectangle {
+                                Layout.alignment: Qt.AlignVCenter
+                                implicitWidth: subscriptionBadge.implicitWidth + 10
+                                implicitHeight: 18
+                                radius: 4
+                                color: root.theme
+                                    ? root.theme.selected : palette.highlight
+
+                                Label {
+                                    id: subscriptionBadge
+                                    anchors.centerIn: parent
+                                    text: "订阅"
+                                    color: root.theme
+                                        ? root.theme.accentText
+                                        : palette.highlightedText
+                                    font.pixelSize: root.theme
+                                        ? root.theme.fontCaption : 11
+                                    font.bold: true
+                                }
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                Layout.alignment: Qt.AlignVCenter
+                                text: String(modelData.name || "Kazumi 订阅")
+                                color: root.theme
+                                    ? root.theme.textPrimary : palette.windowText
+                                font.pixelSize: root.theme
+                                    ? root.theme.fontBody : 13
+                                font.bold: true
+                                elide: Text.ElideRight
+                            }
+
+                            KSwitch {
+                                id: subscriptionSwitch
+
+                                Layout.preferredWidth: 40
+                                Layout.preferredHeight: 22
+                                Layout.alignment: Qt.AlignVCenter
+                                theme: root.theme
+                                text: ""
+                                enabled: !root.busy
+                                Accessible.name: "启用订阅 "
+                                    + String(modelData.name || "")
+                                onToggled: root.subscriptionToggleRequested(
+                                    subscriptionCard.modelData, checked)
+                            }
+                        }
+
+                        Binding {
+                            target: subscriptionSwitch
+                            property: "checked"
+                            value: !!subscriptionCard.modelData.enabled
+                            restoreMode: Binding.RestoreNone
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: subscriptionCard.metaText
+                            color: root.theme
+                                ? root.theme.textSecondary : palette.windowText
+                            font.pixelSize: root.theme
+                                ? root.theme.fontCaption : 11
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+
+                            Label {
+                                Layout.fillWidth: true
+                                Layout.alignment: Qt.AlignVCenter
+                                text: subscriptionCard.urlText
+                                color: root.theme
+                                    ? root.theme.textMuted : palette.windowText
+                                font.pixelSize: root.theme
+                                    ? root.theme.fontCaption : 11
+                                elide: Text.ElideMiddle
+
+                                HoverHandler {
+                                    id: subscriptionUrlHover
+                                }
+
+                                ToolTip.visible: subscriptionUrlHover.hovered
+                                    && subscriptionCard.urlText.length > 0
+                                ToolTip.text: subscriptionCard.urlText
+                            }
+
+                            KFlatButton {
+                                compact: true
+                                text: "刷新"
+                                theme: root.theme
+                                font.pixelSize: root.theme
+                                    ? root.theme.fontMeta : 12
+                                enabled: !root.busy
+                                onClicked: root.subscriptionRefreshRequested(
+                                    subscriptionCard.modelData)
+                            }
+
+                            KFlatButton {
+                                compact: true
+                                text: "删除"
+                                theme: root.theme
+                                font.pixelSize: root.theme
+                                    ? root.theme.fontMeta : 12
+                                enabled: !root.busy
+                                onClicked: root.subscriptionRemoveRequested(
+                                    subscriptionCard.modelData)
+                            }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            visible: String(
+                                subscriptionCard.modelData.error || "").length > 0
+                            text: String(
+                                subscriptionCard.modelData.error || "")
+                            color: root.theme
+                                ? root.theme.danger : palette.windowText
+                            font.pixelSize: root.theme
+                                ? root.theme.fontCaption : 11
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+            }
+        }
+
+        Label {
+            Layout.fillWidth: true
+            visible: root.pluginCount > 0
+            text: "规则"
+            color: root.theme ? root.theme.textPrimary : palette.windowText
+            font.pixelSize: root.theme ? root.theme.fontBody : 13
+            font.bold: true
         }
 
         Item {
@@ -132,6 +326,14 @@ Item {
                         required property var modelData
                         readonly property string urlText: String(modelData.sourceUrl || "")
                         readonly property string metaText: String(modelData.meta || "")
+                        readonly property bool managed: String(
+                            modelData.subscriptionId || "").length > 0
+                        readonly property bool subscriptionEnabled:
+                            modelData.subscriptionEnabled !== false
+                        readonly property string originText: managed
+                            ? "订阅 · " + String(
+                                modelData.subscriptionName || "Kazumi")
+                            : (urlText.length > 0 ? urlText : "本地导入")
                         readonly property string issueText: !modelData.supported
                             ? "不可用：" + String(modelData.reason || "未知原因")
                             : String(modelData.error || "")
@@ -142,6 +344,7 @@ Item {
                         color: root.theme ? root.theme.chipSurface : palette.base
                         border.width: 1
                         border.color: root.theme ? root.theme.hairline : palette.mid
+                        opacity: subscriptionEnabled ? 1 : 0.62
 
                         ColumnLayout {
                             id: content
@@ -196,6 +399,7 @@ Item {
                                     theme: root.theme
                                     text: ""
                                     enabled: !!pluginCard.modelData.supported
+                                        && pluginCard.subscriptionEnabled
                                         && !root.busy
                                     Accessible.name: "启用 "
                                         + String(pluginCard.modelData.name || "插件")
@@ -207,7 +411,7 @@ Item {
                             Binding {
                                 target: pluginSwitch
                                 property: "checked"
-                                value: !!pluginCard.modelData.enabled
+                                value: !!pluginCard.modelData.ownEnabled
                                 restoreMode: Binding.RestoreNone
                             }
 
@@ -230,7 +434,7 @@ Item {
                                     id: urlLabel
                                     Layout.fillWidth: true
                                     Layout.alignment: Qt.AlignVCenter
-                                    text: urlText.length > 0 ? urlText : "本地导入"
+                                    text: pluginCard.originText
                                     color: root.theme
                                         ? root.theme.textMuted : palette.windowText
                                     font.pixelSize: root.theme
@@ -248,6 +452,7 @@ Item {
 
                                 KFlatButton {
                                     visible: urlText.length > 0
+                                        && !pluginCard.managed
                                     compact: true
                                     text: "刷新"
                                     theme: root.theme
@@ -259,6 +464,7 @@ Item {
                                 }
 
                                 KFlatButton {
+                                    visible: !pluginCard.managed
                                     compact: true
                                     text: "删除"
                                     theme: root.theme
@@ -288,7 +494,7 @@ Item {
         Label {
             Layout.fillWidth: true
             visible: root.busy
-            text: "正在获取插件…"
+            text: "正在获取订阅与规则…"
             color: root.theme ? root.theme.textMuted : palette.windowText
             font.pixelSize: root.theme ? root.theme.fontMeta : 12
         }

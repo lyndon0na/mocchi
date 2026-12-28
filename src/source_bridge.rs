@@ -1,6 +1,6 @@
 //! 资源搜索 QML 桥接：网络在后台线程，GUI 线程只排空事件。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::pin::Pin;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
@@ -23,8 +23,9 @@ use serde::Serialize;
 use crate::bangumi::airtime;
 use crate::source_plan;
 use crate::kazumi_plugins::{
-    kazumi_plugin_id, load_kazumi_records, publish_registry, save_kazumi_records,
-    KazumiPluginRecord, RegisteredSource,
+    kazumi_plugin_id, kazumi_subscription_id, load_kazumi_state, publish_registry,
+    save_kazumi_state, KazumiPluginRecord, KazumiState, KazumiSubscriptionRecord,
+    RegisteredSource,
 };
 
 const CACHE_TTL: Duration = Duration::from_secs(10 * 60);
@@ -54,6 +55,7 @@ pub mod qobject {
         #[qproperty(QString, status, READ, NOTIFY = changed)]
         #[qproperty(bool, busy, READ, NOTIFY = changed)]
         #[qproperty(QString, kazumi_plugins_json, cxx_name = "kazumiPluginsJson", READ, NOTIFY = changed)]
+        #[qproperty(QString, kazumi_subscriptions_json, cxx_name = "kazumiSubscriptionsJson", READ, NOTIFY = changed)]
         #[qproperty(QString, kazumi_plugin_error, cxx_name = "kazumiPluginError", READ, NOTIFY = changed)]
         #[qproperty(bool, kazumi_plugin_busy, cxx_name = "kazumiPluginBusy", READ, NOTIFY = changed)]
         #[qproperty(i32, subject_id, cxx_name = "subjectId", READ, NOTIFY = changed)]
@@ -127,6 +129,22 @@ pub mod qobject {
         fn set_kazumi_plugin_enabled(self: Pin<&mut Self>, id: QString, enabled: bool);
 
         #[qinvokable]
+        #[cxx_name = "refreshKazumiSubscription"]
+        fn refresh_kazumi_subscription(self: Pin<&mut Self>, id: QString);
+
+        #[qinvokable]
+        #[cxx_name = "removeKazumiSubscription"]
+        fn remove_kazumi_subscription(self: Pin<&mut Self>, id: QString);
+
+        #[qinvokable]
+        #[cxx_name = "setKazumiSubscriptionEnabled"]
+        fn set_kazumi_subscription_enabled(
+            self: Pin<&mut Self>,
+            id: QString,
+            enabled: bool,
+        );
+
+        #[qinvokable]
         fn tick(self: Pin<&mut Self>);
 
         #[qinvokable]
@@ -142,6 +160,7 @@ pub struct SourceRust {
     status: QString,
     busy: bool,
     kazumi_plugins_json: QString,
+    kazumi_subscriptions_json: QString,
     kazumi_plugin_error: QString,
     kazumi_plugin_busy: bool,
     kazumi_plugin_pending: usize,
@@ -184,6 +203,16 @@ enum Command {
         id: String,
         enabled: bool,
     },
+    RefreshKazumiSubscription {
+        id: String,
+    },
+    RemoveKazumiSubscription {
+        id: String,
+    },
+    SetKazumiSubscriptionEnabled {
+        id: String,
+        enabled: bool,
+    },
     Shutdown,
 }
 
@@ -202,6 +231,7 @@ enum Event {
     },
     KazumiPlugins {
         snapshot_json: String,
+        subscriptions_json: String,
         finished: bool,
         error: Option<String>,
     },
@@ -219,9 +249,10 @@ enum SourceSwitch {
 impl Default for SourceRust {
     fn default() -> Self {
         let events = Arc::new(Mutex::new(Vec::new()));
-        let worker = KazumiWorker::from_state(load_kazumi_records());
+        let worker = KazumiWorker::from_state(load_kazumi_state());
         worker.publish();
-        let kazumi_plugins_json = worker.kazumi_snapshot_json();
+        let kazumi_plugins_json = worker.kazumi_plugins_json();
+        let kazumi_subscriptions_json = worker.kazumi_subscriptions_json();
         let sender = spawn(Arc::clone(&events), worker);
         let prefs = crate::source_prefs::SourcePrefsStore::new();
         let enabled = prefs.prefs().providers();
@@ -233,6 +264,7 @@ impl Default for SourceRust {
             status: QString::from("选择集数后搜索资源"),
             busy: false,
             kazumi_plugins_json: QString::from(kazumi_plugins_json.as_str()),
+            kazumi_subscriptions_json: QString::from(kazumi_subscriptions_json.as_str()),
             kazumi_plugin_error: QString::default(),
             kazumi_plugin_busy: false,
             kazumi_plugin_pending: 0,
@@ -432,6 +464,28 @@ impl qobject::Source {
             });
     }
 
+    pub fn refresh_kazumi_subscription(mut self: Pin<&mut Self>, id: QString) {
+        self.as_mut()
+            .begin_kazumi_request(Command::RefreshKazumiSubscription { id: id.to_string() });
+    }
+
+    pub fn remove_kazumi_subscription(mut self: Pin<&mut Self>, id: QString) {
+        self.as_mut()
+            .begin_kazumi_request(Command::RemoveKazumiSubscription { id: id.to_string() });
+    }
+
+    pub fn set_kazumi_subscription_enabled(
+        mut self: Pin<&mut Self>,
+        id: QString,
+        enabled: bool,
+    ) {
+        self.as_mut()
+            .begin_kazumi_request(Command::SetKazumiSubscriptionEnabled {
+                id: id.to_string(),
+                enabled,
+            });
+    }
+
     pub fn tick(mut self: Pin<&mut Self>) {
         let events = {
             let queue = {
@@ -496,10 +550,13 @@ impl qobject::Source {
                     }
                     Event::KazumiPlugins {
                         snapshot_json,
+                        subscriptions_json,
                         finished,
                         error,
                     } => {
                         rust.kazumi_plugins_json = QString::from(snapshot_json.as_str());
+                        rust.kazumi_subscriptions_json =
+                            QString::from(subscriptions_json.as_str());
                         rust.kazumi_plugin_error =
                             QString::from(error.unwrap_or_default().as_str());
                         if finished {
@@ -608,10 +665,34 @@ fn manage_kazumi_plugin(record: KazumiPluginRecord) -> ManagedKazumiPlugin {
     }
 }
 
-fn kazumi_plugins_snapshot_json(plugins: &[ManagedKazumiPlugin]) -> String {
+fn subscription_is_enabled(
+    subscriptions: &[KazumiSubscriptionRecord],
+    subscription_id: &str,
+) -> bool {
+    if subscription_id.trim().is_empty() {
+        return true;
+    }
+    subscriptions
+        .iter()
+        .find(|subscription| subscription.id == subscription_id)
+        .map(|subscription| subscription.enabled)
+        .unwrap_or(true)
+}
+
+fn kazumi_plugins_snapshot_json(
+    plugins: &[ManagedKazumiPlugin],
+    subscriptions: &[KazumiSubscriptionRecord],
+) -> String {
     let items = plugins
         .iter()
         .map(|plugin| {
+            let subscription_enabled =
+                subscription_is_enabled(subscriptions, &plugin.record.subscription_id);
+            let subscription_name = subscriptions
+                .iter()
+                .find(|subscription| subscription.id == plugin.record.subscription_id)
+                .map(|subscription| subscription.name.clone())
+                .unwrap_or_default();
             serde_json::json!({
                 "id": plugin.record.id,
                 "name": plugin.record.name,
@@ -620,11 +701,48 @@ fn kazumi_plugins_snapshot_json(plugins: &[ManagedKazumiPlugin]) -> String {
                 "search_mode": plugin.record.search_mode,
                 "chapter_mode": plugin.record.chapter_mode,
                 "source_url": plugin.record.source_url,
-                "enabled": plugin.record.enabled,
+                "subscription_id": plugin.record.subscription_id,
+                "subscription_name": subscription_name,
+                "subscription_enabled": subscription_enabled,
+                "own_enabled": plugin.record.enabled,
+                "enabled": plugin.record.enabled && subscription_enabled,
                 "supported": plugin.supported,
                 "reason": plugin.reason,
                 "updated_at": plugin.record.updated_at,
                 "error": plugin.record.error,
+            })
+        })
+        .collect::<Vec<_>>();
+    serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_owned())
+}
+
+fn kazumi_subscriptions_snapshot_json(
+    plugins: &[ManagedKazumiPlugin],
+    subscriptions: &[KazumiSubscriptionRecord],
+) -> String {
+    let items = subscriptions
+        .iter()
+        .map(|subscription| {
+            let mut rule_count = 0usize;
+            let mut enabled_rule_count = 0usize;
+            for plugin in plugins {
+                if plugin.record.subscription_id != subscription.id {
+                    continue;
+                }
+                rule_count += 1;
+                if plugin.record.enabled && plugin.supported {
+                    enabled_rule_count += 1;
+                }
+            }
+            serde_json::json!({
+                "id": subscription.id,
+                "url": subscription.url,
+                "name": subscription.name,
+                "enabled": subscription.enabled,
+                "rule_count": rule_count,
+                "enabled_rule_count": enabled_rule_count,
+                "updated_at": subscription.updated_at,
+                "error": subscription.error,
             })
         })
         .collect::<Vec<_>>();
@@ -647,9 +765,23 @@ fn kazumi_mode(value: &serde_json::Value, key: &str) -> String {
     }
 }
 
+fn kazumi_subscription_name(repository: &str) -> String {
+    let Ok(url) = url::Url::parse(repository) else {
+        return repository.to_owned();
+    };
+    let host = url.host_str().unwrap_or_default();
+    let path = url.path().trim_matches('/');
+    if path.is_empty() {
+        host.to_owned()
+    } else {
+        format!("{host}/{path}")
+    }
+}
+
 fn build_kazumi_record(
     value: &serde_json::Value,
     source_url: Option<String>,
+    subscription_id: String,
     existing: Option<&KazumiPluginRecord>,
 ) -> Result<KazumiPluginRecord, String> {
     if !value.is_object() {
@@ -677,6 +809,7 @@ fn build_kazumi_record(
         source_url: source_url
             .or_else(|| existing.map(|record| record.source_url.clone()))
             .unwrap_or_default(),
+        subscription_id,
         name,
         version: json_field_string(value, "version"),
         api,
@@ -774,22 +907,29 @@ fn looks_like_kazumi_catalog(items: &[serde_json::Value]) -> bool {
 
 struct KazumiWorker {
     kazumi_plugins: Vec<ManagedKazumiPlugin>,
+    kazumi_subscriptions: Vec<KazumiSubscriptionRecord>,
     revision: u64,
 }
 
 impl KazumiWorker {
-    fn from_state(kazumi_records: Vec<KazumiPluginRecord>) -> Self {
+    fn from_state(state: KazumiState) -> Self {
         Self {
-            kazumi_plugins: kazumi_records
+            kazumi_plugins: state
+                .plugins
                 .into_iter()
                 .map(manage_kazumi_plugin)
                 .collect(),
+            kazumi_subscriptions: state.subscriptions,
             revision: 0,
         }
     }
 
-    fn kazumi_snapshot_json(&self) -> String {
-        kazumi_plugins_snapshot_json(&self.kazumi_plugins)
+    fn kazumi_plugins_json(&self) -> String {
+        kazumi_plugins_snapshot_json(&self.kazumi_plugins, &self.kazumi_subscriptions)
+    }
+
+    fn kazumi_subscriptions_json(&self) -> String {
+        kazumi_subscriptions_snapshot_json(&self.kazumi_plugins, &self.kazumi_subscriptions)
     }
 
     fn publish(&self) {
@@ -816,18 +956,27 @@ impl KazumiWorker {
     }
 
     fn persist_kazumi(&self) -> Result<(), String> {
-        let records = self
-            .kazumi_plugins
-            .iter()
-            .map(|plugin| plugin.record.clone())
-            .collect::<Vec<_>>();
-        save_kazumi_records(&records)
+        save_kazumi_state(&KazumiState {
+            plugins: self
+                .kazumi_plugins
+                .iter()
+                .map(|plugin| plugin.record.clone())
+                .collect(),
+            subscriptions: self.kazumi_subscriptions.clone(),
+        })
+    }
+
+    fn subscription_enabled(&self, subscription_id: &str) -> bool {
+        subscription_is_enabled(&self.kazumi_subscriptions, subscription_id)
     }
 
     fn collect_providers(&self, enabled: SourceProviders) -> Vec<(String, Box<dyn Provider>)> {
         let mut providers = builtin_providers(enabled);
         for plugin in &self.kazumi_plugins {
-            if !plugin.record.enabled || !plugin.supported {
+            if !plugin.record.enabled
+                || !self.subscription_enabled(&plugin.record.subscription_id)
+                || !plugin.supported
+            {
                 continue;
             }
             let Some(provider) = &plugin.provider else {
@@ -893,6 +1042,7 @@ impl KazumiWorker {
         &mut self,
         values: Vec<serde_json::Value>,
         source_url: Option<&str>,
+        subscription_id: &str,
         failures: &mut Vec<String>,
     ) -> usize {
         let mut applied = 0usize;
@@ -910,6 +1060,7 @@ impl KazumiWorker {
             match build_kazumi_record(
                 &value,
                 source_url.map(str::to_owned),
+                subscription_id.to_owned(),
                 existing.as_ref(),
             ) {
                 Ok(record) => {
@@ -963,51 +1114,248 @@ impl KazumiWorker {
         source_url: Option<&str>,
     ) -> Result<(), String> {
         let mut failures = failures;
-        let applied = self.apply_kazumi_values(values, source_url, &mut failures);
+        let applied = self.apply_kazumi_values(values, source_url, "", &mut failures);
         self.finish_kazumi_import(applied, failures)
     }
 
-    fn import_kazumi_catalog_items(
+    fn mark_subscription_error(&mut self, repository: &str, error: String) -> String {
+        let subscription_id = kazumi_subscription_id(repository);
+        let changed = if let Some(subscription) = self
+            .kazumi_subscriptions
+            .iter_mut()
+            .find(|subscription| subscription.id == subscription_id)
+        {
+            subscription.error = error.clone();
+            true
+        } else {
+            false
+        };
+        if changed {
+            let _ = self.persist_kazumi();
+        }
+        error
+    }
+
+    fn mark_subscription_plugin_error(
+        &mut self,
+        subscription_id: &str,
+        plugin_id: &str,
+        error: &str,
+    ) {
+        if let Some(plugin) = self.kazumi_plugins.iter_mut().find(|plugin| {
+            plugin.record.subscription_id == subscription_id && plugin.record.id == plugin_id
+        }) {
+            plugin.record.error = error.to_owned();
+        }
+    }
+
+    fn record_subscription_failure(
+        &mut self,
+        subscription_id: &str,
+        plugin_id: &str,
+        message: String,
+        failures: &mut Vec<String>,
+        retained_ids: &mut HashSet<String>,
+    ) {
+        failures.push(message.clone());
+        if self.kazumi_plugins.iter().any(|plugin| {
+            plugin.record.subscription_id == subscription_id && plugin.record.id == plugin_id
+        }) {
+            retained_ids.insert(plugin_id.to_owned());
+        }
+        self.mark_subscription_plugin_error(subscription_id, plugin_id, &message);
+    }
+
+    fn sync_kazumi_subscription_items(
         &mut self,
         repository: &str,
         items: &[KazumiCatalogItem],
     ) -> Result<(), String> {
+        let subscription_id = kazumi_subscription_id(repository);
+        let subscription_name = kazumi_subscription_name(repository);
+        if let Some(subscription) = self
+            .kazumi_subscriptions
+            .iter_mut()
+            .find(|subscription| subscription.id == subscription_id)
+        {
+            subscription.url = repository.to_owned();
+            subscription.name = subscription_name;
+        } else {
+            self.kazumi_subscriptions.push(KazumiSubscriptionRecord {
+                id: subscription_id.clone(),
+                url: repository.to_owned(),
+                name: subscription_name,
+                enabled: true,
+                updated_at: 0,
+                error: String::new(),
+            });
+        }
+
+        let mut retained_ids = HashSet::new();
         let mut failures = Vec::new();
         let mut applied_total = 0usize;
         for item in items {
+            let item_id = kazumi_plugin_id(&item.name);
             let rule_address = match rule_url(repository, &item.name) {
                 Ok(url) => url,
                 Err(error) => {
-                    failures.push(format!("{}：{error}", item.name));
+                    self.record_subscription_failure(
+                        &subscription_id,
+                        &item_id,
+                        format!("{}：{error}", item.name),
+                        &mut failures,
+                        &mut retained_ids,
+                    );
                     continue;
                 }
             };
             let text = match fetch_kazumi_text(&rule_address, KAZUMI_FETCH_TIMEOUT) {
                 Ok(text) => text,
                 Err(error) => {
-                    failures.push(format!("{}：{error}", item.name));
+                    self.record_subscription_failure(
+                        &subscription_id,
+                        &item_id,
+                        format!("{}：{error}", item.name),
+                        &mut failures,
+                        &mut retained_ids,
+                    );
                     continue;
                 }
             };
             let imported = parse_import(&text);
             let mut item_failures = imported.failures;
-            let applied =
-                self.apply_kazumi_values(imported.rules, Some(&rule_address), &mut item_failures);
-            applied_total += applied;
-            failures.extend(item_failures);
+            let matched = imported
+                .rules
+                .iter()
+                .find(|value| {
+                    let name = json_field_string(value, "name");
+                    !name.is_empty() && kazumi_plugin_id(&name) == item_id
+                })
+                .cloned()
+                .or_else(|| {
+                    (imported.rules.len() == 1).then(|| imported.rules[0].clone())
+                });
+            let Some(value) = matched else {
+                let message = if item_failures.is_empty() {
+                    format!("{}：规则地址中没有找到当前规则", item.name)
+                } else {
+                    format!("{}：{}", item.name, item_failures.join("；"))
+                };
+                self.record_subscription_failure(
+                    &subscription_id,
+                    &item_id,
+                    message,
+                    &mut failures,
+                    &mut retained_ids,
+                );
+                continue;
+            };
+            let actual_name = json_field_string(&value, "name");
+            let actual_id = kazumi_plugin_id(&actual_name);
+            let existing = self
+                .kazumi_plugins
+                .iter()
+                .find(|plugin| plugin.record.id == actual_id)
+                .map(|plugin| plugin.record.clone());
+            match build_kazumi_record(
+                &value,
+                Some(rule_address),
+                subscription_id.clone(),
+                existing.as_ref(),
+            ) {
+                Ok(record) => {
+                    retained_ids.insert(record.id.clone());
+                    let index = self.find_kazumi_plugin_index(&record.id);
+                    self.replace_kazumi_record_at(index, record);
+                    applied_total += 1;
+                }
+                Err(error) => {
+                    self.record_subscription_failure(
+                        &subscription_id,
+                        &item_id,
+                        format!("{}：{error}", item.name),
+                        &mut failures,
+                        &mut retained_ids,
+                    );
+                }
+            }
+            if !item_failures.is_empty() {
+                failures.extend(
+                    item_failures
+                        .drain(..)
+                        .map(|error| format!("{}：{error}", item.name)),
+                );
+            }
         }
-        self.finish_kazumi_import(applied_total, failures)
+
+        let previous_len = self.kazumi_plugins.len();
+        self.kazumi_plugins.retain(|plugin| {
+            plugin.record.subscription_id != subscription_id
+                || retained_ids.contains(&plugin.record.id)
+        });
+        if self.kazumi_plugins.len() != previous_len {
+            self.revision = self.revision.wrapping_add(1);
+        }
+
+        let subscription_error = if failures.is_empty() {
+            String::new()
+        } else {
+            failures.join("；")
+        };
+        if let Some(subscription) = self
+            .kazumi_subscriptions
+            .iter_mut()
+            .find(|subscription| subscription.id == subscription_id)
+        {
+            subscription.updated_at = crate::store::now_secs();
+            subscription.error = subscription_error;
+        }
+
+        self.publish();
+        if let Err(error) = self.persist_kazumi() {
+            let mut messages = failures;
+            messages.push(format!("保存失败：{error}"));
+            return Err(messages.join("；"));
+        }
+        if failures.is_empty() {
+            return Ok(());
+        }
+        if applied_total > 0 {
+            Err(format!(
+                "已更新 {} 条，部分失败：{}",
+                applied_total,
+                failures.join("；")
+            ))
+        } else {
+            Err(failures.join("；"))
+        }
     }
 
     fn import_kazumi_repository(&mut self, raw: &str) -> Result<(), String> {
         let repository = normalize_repository_url(raw)?;
         let address = catalog_url(&repository)?;
-        let text = fetch_kazumi_text(&address, KAZUMI_FETCH_TIMEOUT)?;
-        let items = parse_catalog(&text)?;
+        let text = match fetch_kazumi_text(&address, KAZUMI_FETCH_TIMEOUT) {
+            Ok(text) => text,
+            Err(error) => {
+                let error = self.mark_subscription_error(&repository, error);
+                return Err(error);
+            }
+        };
+        let items = match parse_catalog(&text) {
+            Ok(items) => items,
+            Err(error) => {
+                let error = self.mark_subscription_error(&repository, error);
+                return Err(error);
+            }
+        };
         if items.is_empty() {
-            return Err("规则仓库目录为空".to_owned());
+            let error = self.mark_subscription_error(
+                &repository,
+                "规则仓库目录为空".to_owned(),
+            );
+            return Err(error);
         }
-        self.import_kazumi_catalog_items(&repository, &items)
+        self.sync_kazumi_subscription_items(&repository, &items)
     }
 
     fn add_kazumi_url(&mut self, raw: &str, url: &url::Url) -> Result<(), String> {
@@ -1022,7 +1370,7 @@ impl KazumiWorker {
             if looks_like_kazumi_catalog(&items) {
                 let repository = kazumi_repository_from_url(url)?;
                 let catalog = parse_catalog(&text)?;
-                return self.import_kazumi_catalog_items(&repository, &catalog);
+                return self.sync_kazumi_subscription_items(&repository, &catalog);
             }
         }
         let imported = parse_import(&text);
@@ -1083,6 +1431,7 @@ impl KazumiWorker {
             let mut record = build_kazumi_record(
                 &value,
                 Some(current.source_url.clone()),
+                current.subscription_id.clone(),
                 Some(&current),
             )?;
             if record.id != current.id {
@@ -1107,15 +1456,28 @@ impl KazumiWorker {
     }
 
     fn refresh_all_kazumi_plugins(&mut self) -> Result<(), String> {
-        let ids = self
+        let subscription_ids = self
+            .kazumi_subscriptions
+            .iter()
+            .map(|subscription| subscription.id.clone())
+            .collect::<Vec<_>>();
+        let plugin_ids = self
             .kazumi_plugins
             .iter()
-            .filter(|plugin| !plugin.record.source_url.trim().is_empty())
+            .filter(|plugin| {
+                plugin.record.subscription_id.is_empty()
+                    && !plugin.record.source_url.trim().is_empty()
+            })
             .map(|plugin| plugin.record.id.clone())
             .collect::<Vec<_>>();
         let mut errors = Vec::new();
-        for id in ids {
+        for id in plugin_ids {
             if let Err(error) = self.refresh_kazumi_plugin(&id) {
+                errors.push(error);
+            }
+        }
+        for id in subscription_ids {
+            if let Err(error) = self.refresh_kazumi_subscription(&id) {
                 errors.push(error);
             }
         }
@@ -1124,6 +1486,75 @@ impl KazumiWorker {
         } else {
             Err(errors.join("；"))
         }
+    }
+
+    fn refresh_kazumi_subscription(&mut self, id: &str) -> Result<(), String> {
+        let Some(current) = self
+            .kazumi_subscriptions
+            .iter()
+            .find(|subscription| subscription.id == id)
+            .cloned()
+        else {
+            return Err("这个 Kazumi 订阅已经不存在".to_owned());
+        };
+        let result = self.import_kazumi_repository(&current.url);
+        if let Err(error) = &result {
+            let changed = if let Some(subscription) = self
+                .kazumi_subscriptions
+                .iter_mut()
+                .find(|subscription| subscription.id == id)
+            {
+                if subscription.error.as_str() != error.as_str() {
+                    subscription.error = error.clone();
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if changed {
+                let _ = self.persist_kazumi();
+            }
+        }
+        result
+    }
+
+    fn remove_kazumi_subscription(&mut self, id: &str) -> Result<(), String> {
+        let Some(index) = self
+            .kazumi_subscriptions
+            .iter()
+            .position(|subscription| subscription.id == id)
+        else {
+            return Err("这个 Kazumi 订阅已经不存在".to_owned());
+        };
+        let subscription = self.kazumi_subscriptions.remove(index);
+        self.kazumi_plugins
+            .retain(|plugin| plugin.record.subscription_id != subscription.id);
+        self.revision = self.revision.wrapping_add(1);
+        self.publish();
+        self.persist_kazumi()
+    }
+
+    fn set_kazumi_subscription_enabled(
+        &mut self,
+        id: &str,
+        enabled: bool,
+    ) -> Result<(), String> {
+        let Some(subscription) = self
+            .kazumi_subscriptions
+            .iter_mut()
+            .find(|subscription| subscription.id == id)
+        else {
+            return Err("这个 Kazumi 订阅已经不存在".to_owned());
+        };
+        if subscription.enabled == enabled {
+            return Ok(());
+        }
+        subscription.enabled = enabled;
+        self.revision = self.revision.wrapping_add(1);
+        self.publish();
+        self.persist_kazumi()
     }
 
     fn remove_kazumi_plugin(&mut self, id: &str) -> Result<(), String> {
@@ -1272,58 +1703,36 @@ fn spawn(events: Arc<Mutex<Vec<Event>>>, mut worker: KazumiWorker) -> Sender<Com
                     }
                     Command::AddKazumiPlugin { input } => {
                         let result = worker.add_kazumi_input(&input);
-                        push(
-                            &events,
-                            Event::KazumiPlugins {
-                                snapshot_json: worker.kazumi_snapshot_json(),
-                                finished: true,
-                                error: result.err(),
-                            },
-                        );
+                        push(&events, kazumi_event(&worker, result));
                     }
                     Command::RefreshKazumiPlugin { id } => {
                         let result = worker.refresh_kazumi_plugin(&id);
-                        push(
-                            &events,
-                            Event::KazumiPlugins {
-                                snapshot_json: worker.kazumi_snapshot_json(),
-                                finished: true,
-                                error: result.err(),
-                            },
-                        );
+                        push(&events, kazumi_event(&worker, result));
                     }
                     Command::RefreshAllKazumiPlugins => {
                         let result = worker.refresh_all_kazumi_plugins();
-                        push(
-                            &events,
-                            Event::KazumiPlugins {
-                                snapshot_json: worker.kazumi_snapshot_json(),
-                                finished: true,
-                                error: result.err(),
-                            },
-                        );
+                        push(&events, kazumi_event(&worker, result));
                     }
                     Command::RemoveKazumiPlugin { id } => {
                         let result = worker.remove_kazumi_plugin(&id);
-                        push(
-                            &events,
-                            Event::KazumiPlugins {
-                                snapshot_json: worker.kazumi_snapshot_json(),
-                                finished: true,
-                                error: result.err(),
-                            },
-                        );
+                        push(&events, kazumi_event(&worker, result));
                     }
                     Command::SetKazumiPluginEnabled { id, enabled } => {
                         let result = worker.set_kazumi_plugin_enabled(&id, enabled);
-                        push(
-                            &events,
-                            Event::KazumiPlugins {
-                                snapshot_json: worker.kazumi_snapshot_json(),
-                                finished: true,
-                                error: result.err(),
-                            },
-                        );
+                        push(&events, kazumi_event(&worker, result));
+                    }
+                    Command::RefreshKazumiSubscription { id } => {
+                        let result = worker.refresh_kazumi_subscription(&id);
+                        push(&events, kazumi_event(&worker, result));
+                    }
+                    Command::RemoveKazumiSubscription { id } => {
+                        let result = worker.remove_kazumi_subscription(&id);
+                        push(&events, kazumi_event(&worker, result));
+                    }
+                    Command::SetKazumiSubscriptionEnabled { id, enabled } => {
+                        let result =
+                            worker.set_kazumi_subscription_enabled(&id, enabled);
+                        push(&events, kazumi_event(&worker, result));
                     }
                     Command::Shutdown => break,
                 }
@@ -1336,6 +1745,15 @@ fn spawn(events: Arc<Mutex<Vec<Event>>>, mut worker: KazumiWorker) -> Sender<Com
 fn push(events: &Arc<Mutex<Vec<Event>>>, event: Event) {
     if let Ok(mut queue) = events.lock() {
         queue.push(event);
+    }
+}
+
+fn kazumi_event(worker: &KazumiWorker, result: Result<(), String>) -> Event {
+    Event::KazumiPlugins {
+        snapshot_json: worker.kazumi_plugins_json(),
+        subscriptions_json: worker.kazumi_subscriptions_json(),
+        finished: true,
+        error: result.err(),
     }
 }
 
@@ -1362,6 +1780,7 @@ fn normalize_titles(titles: Vec<String>) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::kazumi_plugins;
+    use httpmock::prelude::*;
 
     struct KazumiStoreEnv {
         _guard: std::sync::MutexGuard<'static, ()>,
@@ -1430,7 +1849,7 @@ mod tests {
     fn kazumi_import_registers_source_without_leaking_rule_json() {
         let _registry = kazumi_plugins::registry_test_guard();
         let _env = kazumi_test_env();
-        let mut worker = KazumiWorker::from_state(Vec::new());
+        let mut worker = KazumiWorker::from_state(KazumiState::default());
         worker
             .add_kazumi_input(&synthetic_kazumi_rule("Synthetic Plugin").to_string())
             .expect("import rule");
@@ -1449,7 +1868,7 @@ mod tests {
         assert_eq!(registered.factory_id, "kazumi");
         assert_eq!(registered.arguments["name"], "Synthetic Plugin");
 
-        let snapshot = worker.kazumi_snapshot_json();
+        let snapshot = worker.kazumi_plugins_json();
         let parsed: serde_json::Value =
             serde_json::from_str(&snapshot).expect("snapshot should be JSON");
         assert_eq!(parsed[0]["id"], id.as_str());
@@ -1459,7 +1878,7 @@ mod tests {
         assert!(!snapshot.contains("SyntheticSecretAgent"));
         assert!(!snapshot.contains("example.test"));
 
-        let stored = load_kazumi_records();
+        let stored = load_kazumi_state().plugins;
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].id, id);
         assert_eq!(stored[0].name, "Synthetic Plugin");
@@ -1469,7 +1888,7 @@ mod tests {
     fn kazumi_toggle_refresh_error_and_remove_update_state() {
         let _registry = kazumi_plugins::registry_test_guard();
         let _env = kazumi_test_env();
-        let mut worker = KazumiWorker::from_state(Vec::new());
+        let mut worker = KazumiWorker::from_state(KazumiState::default());
         worker
             .add_kazumi_input(&synthetic_kazumi_rule("Toggle Plugin").to_string())
             .expect("import rule");
@@ -1480,7 +1899,7 @@ mod tests {
             .expect("disable plugin");
         let providers = worker.collect_providers(no_builtin_sources());
         assert!(!providers.iter().any(|(name, _)| name == "Toggle Plugin"));
-        assert!(!load_kazumi_records()[0].enabled);
+        assert!(!load_kazumi_state().plugins[0].enabled);
 
         worker
             .set_kazumi_plugin_enabled(&id, true)
@@ -1494,23 +1913,23 @@ mod tests {
             .expect_err("invalid source url should fail");
         assert!(error.contains("规则地址"));
         let snapshot: serde_json::Value =
-            serde_json::from_str(&worker.kazumi_snapshot_json()).expect("snapshot");
+            serde_json::from_str(&worker.kazumi_plugins_json()).expect("snapshot");
         assert!(!snapshot[0]["error"]
             .as_str()
             .unwrap_or_default()
             .is_empty());
-        assert!(!load_kazumi_records()[0].error.is_empty());
+        assert!(!load_kazumi_state().plugins[0].error.is_empty());
 
         worker.remove_kazumi_plugin(&id).expect("remove plugin");
         assert!(worker.kazumi_plugins.is_empty());
-        assert!(load_kazumi_records().is_empty());
+        assert!(load_kazumi_state().plugins.is_empty());
     }
 
     #[test]
     fn kazumi_rejects_empty_and_unsupported_rules() {
         let _registry = kazumi_plugins::registry_test_guard();
         let _env = kazumi_test_env();
-        let mut worker = KazumiWorker::from_state(Vec::new());
+        let mut worker = KazumiWorker::from_state(KazumiState::default());
 
         assert!(worker.add_kazumi_input("   ").is_err());
 
@@ -1524,7 +1943,8 @@ mod tests {
 
         let mut unsupported = synthetic_kazumi_rule("Missing Chapter Rule");
         unsupported["chapterMode"] = serde_json::json!("api");
-        let record = build_kazumi_record(&unsupported, None, None).expect("record");
+        let record =
+            build_kazumi_record(&unsupported, None, String::new(), None).expect("record");
         let managed = manage_kazumi_plugin(record);
         assert!(!managed.supported);
         assert!(managed.reason.contains("chapterApiConfig"));
@@ -1532,6 +1952,95 @@ mod tests {
             .collect_providers(no_builtin_sources())
             .iter()
             .all(|(name, _)| name != "Missing Chapter Rule"));
+    }
+
+    #[test]
+    fn kazumi_subscription_manages_master_and_rule_switches() {
+        let _registry = kazumi_plugins::registry_test_guard();
+        let _env = kazumi_test_env();
+        let server = MockServer::start();
+        let catalog = serde_json::json!([
+            {
+                "name": "RuleOne",
+                "version": "1.0",
+                "lastUpdate": 1
+            },
+            {
+                "name": "RuleTwo",
+                "version": "1.0",
+                "lastUpdate": 1
+            }
+        ])
+        .to_string();
+        server.mock(|when, then| {
+            when.method(GET).path("/repo/index.json");
+            then.status(200).body(catalog);
+        });
+        for name in ["RuleOne", "RuleTwo"] {
+            let body = synthetic_kazumi_rule(name).to_string();
+            let path = format!("/repo/{name}.json");
+            server.mock(|when, then| {
+                when.method(GET).path(path.as_str());
+                then.status(200).body(body.as_str());
+            });
+        }
+
+        let repository = format!("{}/repo/", server.base_url());
+        let mut worker = KazumiWorker::from_state(KazumiState::default());
+        worker
+            .add_kazumi_input(&repository)
+            .expect("import subscription");
+
+        assert_eq!(worker.kazumi_subscriptions.len(), 1);
+        let subscription_id = worker.kazumi_subscriptions[0].id.clone();
+        assert_eq!(worker.kazumi_plugins.len(), 2);
+        assert!(worker
+            .kazumi_plugins
+            .iter()
+            .all(|plugin| plugin.record.subscription_id == subscription_id));
+
+        let first_id = kazumi_plugin_id("RuleOne");
+        worker
+            .set_kazumi_plugin_enabled(&first_id, false)
+            .expect("disable one rule");
+        worker
+            .set_kazumi_subscription_enabled(&subscription_id, false)
+            .expect("disable subscription");
+        assert!(worker
+            .collect_providers(no_builtin_sources())
+            .iter()
+            .all(|(name, _)| name != "RuleOne" && name != "RuleTwo"));
+
+        let snapshot: serde_json::Value =
+            serde_json::from_str(&worker.kazumi_plugins_json()).expect("plugin snapshot");
+        for plugin in snapshot.as_array().expect("plugin array") {
+            assert_eq!(plugin["subscription_enabled"], false);
+            assert_eq!(plugin["enabled"], false);
+        }
+
+        worker
+            .refresh_kazumi_subscription(&subscription_id)
+            .expect("refresh subscription");
+        worker
+            .set_kazumi_subscription_enabled(&subscription_id, true)
+            .expect("enable subscription");
+        let providers = worker.collect_providers(no_builtin_sources());
+        assert!(!providers.iter().any(|(name, _)| name == "RuleOne"));
+        assert!(providers.iter().any(|(name, _)| name == "RuleTwo"));
+
+        let stored = load_kazumi_state();
+        assert_eq!(stored.subscriptions.len(), 1);
+        assert!(stored.subscriptions[0].enabled);
+        assert_eq!(stored.plugins.len(), 2);
+
+        worker
+            .remove_kazumi_subscription(&subscription_id)
+            .expect("remove subscription");
+        assert!(worker.kazumi_subscriptions.is_empty());
+        assert!(worker.kazumi_plugins.is_empty());
+        let stored = load_kazumi_state();
+        assert!(stored.subscriptions.is_empty());
+        assert!(stored.plugins.is_empty());
     }
 
     #[test]

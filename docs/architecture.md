@@ -172,8 +172,9 @@ SubjectPage 选定集数
 Kazumi 规则由 `ani-source/src/kazumi.rs` 按规则 JSON 的 `searchMode` /
 `chapterMode` 走 XPath 或 API 路径；`ani-source/src/kazumi_import.rs` 只负责
 规则 JSON / `kazumi://` 链接 / 规则仓库目录的解析与抓取，不内置站点或默认
-仓库。插件记录写入 `source-kazumi-plugins.json`，启动时注册到全局
-`source_ref` 表（`kz:<id>`，`factory_id = "kazumi"`）。
+仓库。规则插件和仓库订阅记录写入 `source-kazumi-plugins.json`，启动时注册到
+全局 `source_ref` 表（`kz:<id>`，`factory_id = "kazumi"`）；订阅总开关与规则
+开关共同决定规则是否参与搜索。
 
 ### 5.3 从选集到开播
 
@@ -336,7 +337,7 @@ QML 只画控制条、标题、加载环等 2D 内容；窗口背景透明，视
 | `home-hidden.json` | 首页手动移除的条目与隐藏时间 |
 | `pikpak/device-id` | PikPak 设备 id（权限 0600） |
 | `pikpak/file-ids.json` | 临时文件 id 缓存 |
-| `source-kazumi-plugins.json` | Kazumi 规则插件、启用状态与最近错误 |
+| `source-kazumi-plugins.json` | Kazumi 规则插件、仓库订阅、启用状态与最近错误 |
 
 ### 6.3 cache 目录
 

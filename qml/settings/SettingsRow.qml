@@ -276,6 +276,8 @@ Loader {
                 theme: pluginsWrapper.theme
                 plugins: pluginsWrapper.catalog
                     ? pluginsWrapper.catalog.sourcePlugins : []
+                subscriptions: pluginsWrapper.catalog
+                    ? pluginsWrapper.catalog.sourceSubscriptions : []
                 busy: !!(pluginsWrapper.catalog
                     && pluginsWrapper.catalog.sourcePluginBusy)
                 errorText: pluginsWrapper.catalog
@@ -299,6 +301,21 @@ Loader {
                 onPluginRemoveRequested: function (plugin) {
                     if (pluginsWrapper.catalog)
                         pluginsWrapper.catalog.removeSourcePlugin(plugin)
+                }
+                onSubscriptionToggleRequested: function (subscription, enabled) {
+                    if (pluginsWrapper.catalog)
+                        pluginsWrapper.catalog.setSourceSubscriptionEnabled(
+                            subscription, enabled)
+                }
+                onSubscriptionRefreshRequested: function (subscription) {
+                    if (pluginsWrapper.catalog)
+                        pluginsWrapper.catalog.refreshSourceSubscription(
+                            subscription)
+                }
+                onSubscriptionRemoveRequested: function (subscription) {
+                    if (pluginsWrapper.catalog)
+                        pluginsWrapper.catalog.removeSourceSubscription(
+                            subscription)
                 }
             }
         }
