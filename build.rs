@@ -81,6 +81,7 @@ const QML_FILES: &[&str] = &[
 
 const CPP_FILES: &[&str] = &[
     "cpp/image_cache.cpp",
+    "cpp/source_icon_provider.cpp",
     "cpp/cover_palette.cpp",
     "cpp/window_palette.cpp",
     "cpp/mpv_video_item.h",
@@ -99,6 +100,7 @@ const CPP_FILES: &[&str] = &[
 
 const CPP_HEADERS: &[&str] = &[
     "cpp/image_cache.h",
+    "cpp/source_icon_provider.h",
     "cpp/cover_palette.h",
     "cpp/embed_ffi.h",
     "cpp/kazumi_webview.h",

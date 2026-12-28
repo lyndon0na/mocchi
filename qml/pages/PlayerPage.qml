@@ -357,6 +357,12 @@ Item {
         page.backend.playSource(index)
     }
 
+    function sourceIconUrl(url) {
+        var text = String(url || "").trim()
+        return text.length > 0
+            ? "image://sourceicon/" + encodeURIComponent(text) : ""
+    }
+
     function candidateKey(item) {
         var key = (item.key || "").trim()
         if (key.length > 0)
@@ -3044,14 +3050,16 @@ Item {
                 required property var modelData
 
                 readonly property bool isHeader: modelData.rowType === "group"
+                readonly property string providerIconUrl:
+                    page.sourceIconUrl(modelData.iconUrl)
 
                 text: modelData.label
                 elideText: true
                 sectionHeader: isHeader
                 nested: !!modelData.indent
-                icon.source: modelData.iconUrl || ""
-                icon.width: isHeader && String(modelData.iconUrl || "").length > 0 ? 16 : 0
-                icon.height: isHeader && String(modelData.iconUrl || "").length > 0 ? 16 : 0
+                icon.source: providerIconUrl
+                icon.width: isHeader && providerIconUrl.length > 0 ? 16 : 0
+                icon.height: isHeader && providerIconUrl.length > 0 ? 16 : 0
                 enabled: !isHeader
                 checkable: !isHeader
                 checked: !isHeader && !!modelData.active

@@ -222,6 +222,12 @@ Rectangle {
             && item.airdate > Qt.formatDate(new Date(), "yyyy-MM-dd")
     }
 
+    function sourceIconUrl(url) {
+        var text = String(url || "").trim()
+        return text.length > 0
+            ? "image://sourceicon/" + encodeURIComponent(text) : ""
+    }
+
     function ensureCurrentVisible() {
         if (currentIndex < 0 || episodeList.height <= 0)
             return
@@ -904,6 +910,12 @@ Rectangle {
                     spacing: 6
 
                     Rectangle {
+                        id: sourceIconChip
+                        readonly property bool hasIcon:
+                            sourceIcon.status === Image.Ready
+                            && sourceIcon.implicitWidth > 1
+                            && sourceIcon.implicitHeight > 1
+
                         Layout.preferredWidth: 16
                         Layout.preferredHeight: 16
                         Layout.alignment: Qt.AlignVCenter
@@ -914,18 +926,18 @@ Rectangle {
                         Image {
                             id: sourceIcon
                             anchors.fill: parent
-                            source: String(modelData.iconUrl || "")
+                            source: panel.sourceIconUrl(modelData.iconUrl)
                             fillMode: Image.PreserveAspectFit
                             sourceSize.width: 32
                             sourceSize.height: 32
                             asynchronous: true
                             cache: true
-                            visible: status === Image.Ready
+                            visible: sourceIconChip.hasIcon
                         }
 
                         Label {
                             anchors.centerIn: parent
-                            visible: sourceIcon.status !== Image.Ready
+                            visible: !sourceIconChip.hasIcon
                             text: String(modelData.label || "").trim().slice(0, 1).toUpperCase()
                             color: panel.theme ? panel.theme.textSecondary : "transparent"
                             font.pixelSize: panel.theme ? panel.theme.fontCaption : 11

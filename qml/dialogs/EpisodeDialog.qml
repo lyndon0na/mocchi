@@ -304,6 +304,12 @@ Dialog {
                         spacing: 6
 
                         Rectangle {
+                            id: sourceIconChip
+                            readonly property bool hasIcon:
+                                sourceIcon.status === Image.Ready
+                                && sourceIcon.implicitWidth > 1
+                                && sourceIcon.implicitHeight > 1
+
                             Layout.preferredWidth: 16
                             Layout.preferredHeight: 16
                             Layout.alignment: Qt.AlignVCenter
@@ -314,18 +320,18 @@ Dialog {
                             Image {
                                 id: sourceIcon
                                 anchors.fill: parent
-                                source: String(modelData.iconUrl || "")
+                                source: dialog.sourceIconUrl(modelData.iconUrl)
                                 fillMode: Image.PreserveAspectFit
                                 sourceSize.width: 32
                                 sourceSize.height: 32
                                 asynchronous: true
                                 cache: true
-                                visible: status === Image.Ready
+                                visible: sourceIconChip.hasIcon
                             }
 
                             Label {
                                 anchors.centerIn: parent
-                                visible: sourceIcon.status !== Image.Ready
+                                visible: !sourceIconChip.hasIcon
                                 text: String(modelData.label || "").trim().slice(0, 1).toUpperCase()
                                 color: dialog.theme.textSecondary
                                 font.pixelSize: dialog.theme.fontCaption
@@ -822,6 +828,12 @@ Dialog {
         var key = release && release.episode_key
             ? String(release.episode_key).trim() : ""
         return key.length > 0 ? "合集 " + key : "合集"
+    }
+
+    function sourceIconUrl(url) {
+        var text = String(url || "").trim()
+        return text.length > 0
+            ? "image://sourceicon/" + encodeURIComponent(text) : ""
     }
 
     function metaText(release) {
