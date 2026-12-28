@@ -5,6 +5,7 @@ mod cxxqt_object;
 mod downloads;
 mod history;
 mod home_hidden;
+mod kazumi_webview;
 mod media;
 mod pikpak;
 mod pikpak_bridge;
@@ -17,6 +18,7 @@ mod settings;
 mod source_bridge;
 mod source_plan;
 mod source_prefs;
+mod kazumi_plugins;
 mod store;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
@@ -36,6 +38,7 @@ fn main() {
         std::env::set_var("QT_QUICK_CONTROLS_STYLE", "org.kde.desktop");
     }
 
+    kazumi_webview::initialize();
     let mut app = QGuiApplication::new();
 
     QGuiApplication::set_desktop_file_name(&QString::from("io.ani.AniQt"));

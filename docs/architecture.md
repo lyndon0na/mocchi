@@ -20,7 +20,8 @@
 - **Linux + Wayland**：内嵌播放依赖 `linux-dmabuf` / `viewporter` 等协议，
   当前只在 KDE Plasma Wayland（KWin）真机验证过；X11 不支持。
 
-非目标：插件系统、多窗口播放器、网盘文件管理、离线任务队列、跨设备同步。
+非目标：任意可执行插件系统、多窗口播放器、网盘文件管理、离线任务队列、
+跨设备同步。数据源扩展走声明式 Kazumi 规则兼容层，而不是加载任意代码。
 
 ## 2. 分层与依赖方向
 
@@ -51,6 +52,8 @@ QML 或根 crate。`ani-bt` / `ani-pikpak` / `ani-source` 内部不启动 mpv，
 | `src/cxxqt_object.rs` | `Player` QObject：播放状态、选源计划、BT/PikPak 编排、历史与偏好 |
 | `src/bangumi_bridge.rs` | `Bangumi` QObject：登录、搜索、探索、收藏、详情、剧集、详情扩展模块、首页待看 |
 | `src/source_bridge.rs` | `Source` QObject：按番剧 ID / 集数 / 标题搜索资源 |
+| `src/kazumi_plugins.rs` | Kazumi 插件持久化、源注册表与播放前流媒体解析 |
+| `src/kazumi_webview.rs` | 后台解析线程到 QtWebEngine 嗅探器的 FFI 桥接与超时结果解析 |
 | `src/pikpak_bridge.rs` | `PikPak` QObject：账号、验证码、保存的凭据 |
 | `src/downloads.rs` | `Downloads` QObject + 进程内任务管理器：后台 BT 下载与缓存库 |
 | `src/history.rs` | 观看历史：进度、续播来源与本地持久化 |
@@ -63,7 +66,7 @@ QML 或根 crate。`ani-bt` / `ani-pikpak` / `ani-source` 内部不启动 mpv，
 | `src/pikpak/worker.rs` | 单线程 PikPak 服务：账号会话、播放取链、刷新直链 |
 | `src/pikpak/stream.rs` | PikPak 本地多连接 Range 代理 |
 | `src/player/embed/` | 进程内 libmpv、Wayland 代理、视频帧、字幕与 Anime4K |
-| `cpp/` | Wayland presenter、视频 sub-surface、图片缓存、平台适配 |
+| `cpp/` | Wayland presenter、视频 sub-surface、图片缓存、平台适配、Kazumi 无头 WebView 嗅探 |
 | `qml/` | 页面、通用控件与播放器控制层 |
 
 ### 2.2 资源边界
@@ -80,7 +83,8 @@ QML 或根 crate。`ani-bt` / `ani-pikpak` / `ani-source` 内部不启动 mpv，
 | --- | --- | --- | --- |
 | Qt GUI 线程 | 进程 | QML、桥接属性、C++ presenter、`tick` 排空事件、历史/偏好落盘 | 网络、BT、PikPak 取链 |
 | Bangumi worker | 进程 | Bangumi API、OAuth、钥匙串、缓存与快照、写回重试 | 播放与 UI |
-| Source worker | 进程 | 并行查询 RSS、合并排序、内存缓存 | 下载与解析视频 |
+| Source worker | 进程 | 并行查询内置 / Kazumi 插件源、规则拉取、合并排序、内存缓存 | 下载与解析视频 |
+| 流媒体解析线程 | 每次解析 | 按插件配置换取直链与请求头 | UI、BT、PikPak |
 | PikPak worker | 进程（单例） | 账号会话、磁力解析、秒传、取链、刷新直链 | UI、BT |
 | BT 共享运行时 | 进程（单例） | 所有播放与下载任务共享的 2 线程 tokio runtime | 界面 |
 | BT 共享 Session | 进程（单例） | 单一 librqbit Session、DHT、listener 与 BT 总限速 | 各 torrent 的选片与生命周期 |
@@ -153,7 +157,8 @@ QML 搜索 / 探索 / 详情 / 追番
 ```text
 SubjectPage 选定集数
   → Source.search(subjectId, episode, titlesJson)
-  → ani-source 并行查询 AniBT / AnimeGarden / Mikan by-id / 动漫花园 / Mikan / Nyaa
+  → ani-source 并行查询 AniBT / AnimeGarden / Mikan by-id / 动漫花园 / Mikan / Nyaa，
+    以及已启用的 Kazumi 规则插件
   → 每站尝试全部标题别名并合并单集与合集；按信息哈希去重
   → 按集数、字幕、分辨率、大小、片源、发布时间排序
   → releasesJson 回投 QML
@@ -163,6 +168,12 @@ SubjectPage 选定集数
 别名与 AniList 缓存标题，但最多尝试 6 个标题。`ani-source` 会给整轮搜索
 20 秒预算，超时返回其它站点已拿到的结果；候选标题会剔除字幕组 / 元数据后做
 完整别名匹配。
+
+Kazumi 规则由 `ani-source/src/kazumi.rs` 按规则 JSON 的 `searchMode` /
+`chapterMode` 走 XPath 或 API 路径；`ani-source/src/kazumi_import.rs` 只负责
+规则 JSON / `kazumi://` 链接 / 规则仓库目录的解析与抓取，不内置站点或默认
+仓库。插件记录写入 `source-kazumi-plugins.json`，启动时注册到全局
+`source_ref` 表（`kz:<id>`，`factory_id = "kazumi"`）。
 
 ### 5.3 从选集到开播
 
@@ -177,6 +188,15 @@ SubjectPage 选定集数
        其他 / PikPak 不可用            → BT
   → 内嵌 mpv 播放
 ```
+
+流媒体候选（Kazumi 规则）在 `Release::torrent_url` 中携带稳定的
+`anistream:v1:` 引用；播放前由解析线程按 `source_ref` 取回插件配置，通过
+`resolve_stream` 换成直链与请求头。播放页解析
+（`ani-source/src/kazumi_media.rs`）先做静态 HTTP 与通用媒体地址提取；静态页面
+找不到媒体地址时，应用层经 `src/kazumi_webview.rs` 调用 `cpp/kazumi_webview.cpp`
+里的临时无头 QtWebEngine 页面：脚本只做通用 hook（fetch / XHR 的 `#EXTM3U`
+响应、`video` / `source` / `iframe` 扫描、媒体请求拦截），不内置站点规则；嗅探在
+GUI 线程串行执行，后台解析线程带超时等待结果。
 
 自动选源的状态机在 `PlayerRust::AutoPlan`：
 
@@ -308,6 +328,7 @@ QML 只画控制条、标题、加载环等 2D 内容；窗口背景透明，视
 | `home-hidden.json` | 首页手动移除的条目与隐藏时间 |
 | `pikpak/device-id` | PikPak 设备 id（权限 0600） |
 | `pikpak/file-ids.json` | 临时文件 id 缓存 |
+| `source-kazumi-plugins.json` | Kazumi 规则插件、启用状态与最近错误 |
 
 ### 6.3 cache 目录
 
@@ -354,6 +375,7 @@ PikPak 本地串流使用预分配临时文件，打开后立即 unlink，退出
 | `AUTO_PIKPAK_TIMEOUT` | 25 秒 | 自动选源的 PikPak 取链 |
 | `PIKPAK_RESOLVE_TIMEOUT` | 75 秒 | 手动播放的 PikPak 取链 |
 | `AUTO_BT_START_TIMEOUT` | 20 秒 | 自动选源的 BT 起播 |
+| `STREAM_RESOLVE_TIMEOUT` | 45 秒 | 自动选源的流媒体取链与起播 |
 | `AUTO_PLAN_LIMIT` | 6 | 自动选源候选上限 |
 
 ## 8. 构建与资源清单

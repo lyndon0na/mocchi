@@ -223,6 +223,8 @@ pub struct SessionSettings {
     pub demuxer_max_bytes: Option<u64>,
     /// mpv `demuxer-max-back-bytes`；`None` = 使用 mpv 默认值（50 MiB）。
     pub demuxer_max_back_bytes: Option<u64>,
+    /// 交给 mpv 的 HTTP 请求头；`User-Agent` / `Referer` 会映射到对应选项。
+    pub http_headers: Vec<(String, String)>,
 }
 
 impl SessionSettings {
@@ -250,6 +252,7 @@ impl SessionSettings {
             cache_pause_wait: None,
             demuxer_max_bytes: None,
             demuxer_max_back_bytes: None,
+            http_headers: Vec::new(),
         }
     }
 }

@@ -304,7 +304,20 @@ QtObject {
                     if (catalog.source && catalog.source[keys[i]])
                         ++total
                 }
+                var kazumiTotal = 0
+                var kazumiPlugins = []
+                try {
+                    kazumiPlugins = JSON.parse((catalog.source
+                        && catalog.source.kazumiPluginsJson) || "[]")
+                } catch (error) {
+                    kazumiPlugins = []
+                }
+                for (var m = 0; m < kazumiPlugins.length; ++m) {
+                    if (kazumiPlugins[m].enabled && kazumiPlugins[m].supported)
+                        ++kazumiTotal
+                }
                 return total + " / 6"
+                    + (kazumiTotal > 0 ? " · 插件 " + kazumiTotal : "")
             },
             groups: [
                 {
@@ -384,6 +397,13 @@ QtObject {
                                     catalog.source.setNyaaEnabled(value)
                             }
                         }
+                    ]
+                },
+                {
+                    title: "Kazumi 插件",
+                    hint: "规则 JSON · XPath / API",
+                    rows: [
+                        { kind: "kazumiPlugins" }
                     ]
                 }
             ]

@@ -39,6 +39,7 @@ const QML_FILES: &[&str] = &[
     "qml/settings/PikPakPanel.qml",
     "qml/settings/SettingsCatalog.qml",
     "qml/settings/SettingsGroupContent.qml",
+    "qml/settings/SettingsKazumiPanel.qml",
     "qml/settings/SettingsNote.qml",
     "qml/settings/SettingsRow.qml",
     "qml/settings/SettingsRows.qml",
@@ -87,6 +88,7 @@ const CPP_FILES: &[&str] = &[
     "cpp/wayland_video_surface.cpp",
     "cpp/app_platform.h",
     "cpp/app_platform.cpp",
+    "cpp/kazumi_webview.cpp",
     "cpp/protocol/color-management-v1-protocol.cpp",
     "cpp/protocol/content-type-v1-protocol.cpp",
     "cpp/protocol/linux-dmabuf-v1-protocol.cpp",
@@ -98,6 +100,7 @@ const CPP_HEADERS: &[&str] = &[
     "cpp/image_cache.h",
     "cpp/cover_palette.h",
     "cpp/embed_ffi.h",
+    "cpp/kazumi_webview.h",
     "cpp/protocol/color-management-v1-client-protocol.h",
     "cpp/protocol/content-type-v1-client-protocol.h",
     "cpp/protocol/linux-dmabuf-v1-client-protocol.h",
@@ -153,7 +156,9 @@ fn main() {
         ])
         .qt_module("Quick")
         .qt_module("Qml")
-        .qt_module("Network");
+        .qt_module("Network")
+        .qt_module("WebEngineQuick")
+        .qt_module("WebEngineCore");
     for file in CPP_FILES {
         builder = builder.cpp_file(*file);
     }

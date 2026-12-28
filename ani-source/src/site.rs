@@ -421,6 +421,7 @@ pub(crate) fn release_from_item(site: Site, item: RawItem) -> Option<Release> {
         file_size,
         published_at,
         tags: title::tags(&item.title),
+        stream: None,
         score: 0,
     })
 }

@@ -33,11 +33,18 @@ pub fn from_releases(releases: &[Release], limit: usize) -> Vec<PlannedSource> {
         .iter()
         .filter_map(|release| {
             let magnet = release.magnet_url.trim();
-            let source = if magnet.starts_with("magnet:") {
+            let stream_url = release.torrent_url.trim();
+            let source = if let Some(stream) = &release.stream {
+                if ani_source::is_stream_uri(stream_url) {
+                    Some(stream_url.to_owned())
+                } else {
+                    Some(ani_source::encode_stream_uri(stream))
+                }
+            } else if magnet.starts_with("magnet:") {
                 Some(magnet.to_owned())
             } else {
                 magnet_for_infohash(&release.infohash).or_else(|| {
-                    let url = release.torrent_url.trim();
+                    let url = stream_url;
                     (!url.is_empty()).then(|| url.to_owned())
                 })
             }?;
@@ -47,7 +54,9 @@ pub fn from_releases(releases: &[Release], limit: usize) -> Vec<PlannedSource> {
             }
             let external = release.subtitle.eq_ignore_ascii_case("EXTERNAL");
             Some(PlannedSource {
-                prefer_pikpak: source.starts_with("magnet:") && !external,
+                prefer_pikpak: release.stream.is_none()
+                    && source.starts_with("magnet:")
+                    && !external,
                 source,
                 key,
                 label: label(release),
@@ -85,6 +94,9 @@ fn label(release: &Release) -> String {
     if !release.source.trim().is_empty() {
         parts.push(release.source.trim().to_owned());
     }
+    if release.stream.is_some() {
+        parts.push("流媒体".to_owned());
+    }
     if release.is_batch() && !release.episode_key.trim().is_empty() {
         parts.push(format!("合集 {}", release.episode_key.trim()));
     }
@@ -92,6 +104,9 @@ fn label(release: &Release) -> String {
 }
 
 fn candidate_key(release: &Release, source: &str) -> String {
+    if release.stream.is_some() {
+        return format!("stream:{source}");
+    }
     let hash = release.infohash.trim();
     if hash.len() == 40 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return format!("hash:{}", hash.to_ascii_lowercase());
@@ -247,5 +262,36 @@ mod tests {
         assert_eq!(sources.len(), 1);
         assert!(sources[0].source.contains("0123456789abcdef"));
         assert_eq!(sources[0].episode, Some(3));
+    }
+
+    #[test]
+    fn stream_releases_become_non_pikpak_candidates_with_stable_keys() {
+        let mut release = ani_source::stream_release(
+            "测试插件",
+            "Show",
+            Some(2),
+            "线路 A",
+            ani_source::StreamRelease {
+                source_ref: "kz:abc".to_owned(),
+                factory_id: "kazumi".to_owned(),
+                channel: "线路 A".to_owned(),
+                resolution: "1080P".to_owned(),
+                languages: vec!["CHS".to_owned()],
+                ..ani_source::StreamRelease::default()
+            },
+        );
+        release.source_episode = Some(2);
+
+        let sources = from_releases(&[release.clone()], 10);
+
+        assert_eq!(sources.len(), 1);
+        assert!(ani_source::is_stream_uri(&sources[0].source));
+        assert!(!sources[0].prefer_pikpak);
+        assert!(sources[0].label.contains("流媒体"), "{}", sources[0].label);
+        assert!(sources[0].key.starts_with("stream:"));
+        assert_eq!(sources[0].episode, Some(2));
+
+        let duplicate = from_releases(&[release.clone(), release], 10);
+        assert_eq!(duplicate.len(), 1);
     }
 }

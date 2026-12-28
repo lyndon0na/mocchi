@@ -199,6 +199,17 @@ Item {
             names.push("Mikan RSS")
         if (source.nyaaEnabled)
             names.push("Nyaa")
+        var kazumiPlugins = []
+        try {
+            kazumiPlugins = JSON.parse(source.kazumiPluginsJson || "[]")
+        } catch (error) {
+            kazumiPlugins = []
+        }
+        for (var k = 0; k < kazumiPlugins.length; ++k) {
+            var kazumiPlugin = kazumiPlugins[k]
+            if (kazumiPlugin.enabled && kazumiPlugin.supported)
+                names.push(String(kazumiPlugin.name || "Kazumi 插件"))
+        }
         return names
     }
     readonly property string enabledSourceSummary: enabledSourceNames.length > 0

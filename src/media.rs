@@ -16,11 +16,14 @@ pub enum SourceKind {
     #[serde(rename = "pikpak")]
     PikPak,
     Torrent,
+    Stream,
 }
 
 impl SourceKind {
     pub fn from_source(source: &str) -> Self {
-        if source.starts_with("magnet:") {
+        if ani_source::is_stream_uri(source) {
+            Self::Stream
+        } else if source.starts_with("magnet:") {
             Self::Magnet
         } else if source.starts_with("http://") || source.starts_with("https://") {
             Self::Torrent
@@ -45,18 +48,18 @@ pub enum PlaybackRoute {
     Local,
     Bt,
     PikPak,
+    Stream,
 }
 
 impl PlaybackRoute {
     /// 根据资源地址和用户是否偏好 PikPak 选择路线；非磁力永远不走 PikPak。
     pub fn choose(source: &str, prefer_pikpak: bool) -> Self {
         let source = source.trim();
-        if SourceKind::from_source(source) == SourceKind::Local {
-            Self::Local
-        } else if prefer_pikpak && is_magnet(source) {
-            Self::PikPak
-        } else {
-            Self::Bt
+        match SourceKind::from_source(source) {
+            SourceKind::Local => Self::Local,
+            SourceKind::Stream => Self::Stream,
+            _ if prefer_pikpak && is_magnet(source) => Self::PikPak,
+            _ => Self::Bt,
         }
     }
 
@@ -74,6 +77,7 @@ impl PlaybackRoute {
         match self {
             Self::Local => SourceKind::Local,
             Self::PikPak => SourceKind::PikPak,
+            Self::Stream => SourceKind::Stream,
             Self::Bt => SourceKind::from_source(source.trim()),
         }
     }
@@ -198,6 +202,9 @@ pub fn resource_display_name(source: &str) -> String {
     if source.is_empty() {
         return String::new();
     }
+    if ani_source::is_stream_uri(source) {
+        return "流媒体".to_owned();
+    }
     let lower = source.to_ascii_lowercase();
     if lower.starts_with("magnet:") {
         if let Some((_, query)) = source.split_once('?') {
@@ -289,6 +296,7 @@ fn source_key(kind: SourceKind, source: &str) -> String {
         // 磁力的本地 BT 与 PikPak 秒传共用一条记录，换播放方式仍能续播。
         SourceKind::Magnet | SourceKind::PikPak => "magnet",
         SourceKind::Torrent => "torrent",
+        SourceKind::Stream => "stream",
         SourceKind::Local => "local",
     };
     format!("{prefix}:{:016x}", fnv1a(source.as_bytes()))
@@ -372,6 +380,13 @@ mod tests {
         assert_eq!(
             PlaybackRoute::choose("  magnet:?xt=urn:btih:abc", false),
             PlaybackRoute::Bt
+        );
+        let stream = ani_source::encode_stream_uri(&ani_source::StreamRelease::default());
+        assert_eq!(PlaybackRoute::choose(&stream, true), PlaybackRoute::Stream);
+        assert_eq!(SourceKind::from_source(&stream), SourceKind::Stream);
+        assert_eq!(
+            PlaybackRoute::Stream.source_kind(&stream),
+            SourceKind::Stream
         );
     }
 

@@ -67,3 +67,43 @@
 条，切换按钮不会隐藏，点开时先补搜本集候选再展示，搜索本身不会打断正在播放的
 画面；没有剧集上下文的本地文件 / 磁力播放仍用顶栏弹出菜单列出候选。自动选源
 不会把 BT 候选当在线镜像逐个试，避免多个死种串行等待。
+
+## Kazumi 规则插件
+
+设置页「资源源 → Kazumi 插件」可以导入：
+
+- 单条 Kazumi 规则 JSON 对象，或规则对象数组；
+- `kazumi://` / `kazumi:` 分享链接（可含多条，支持 base64 与百分号编码）；
+- 规则 JSON 地址，或规则仓库目录 / `index.json` 地址。仓库地址必须由用户
+  显式提供，应用不内置任何默认仓库、站点规则或域名。
+
+插件保存在 `$XDG_STATE_HOME/ani-qt/source-kazumi-plugins.json`，可以单独启用、
+停用、删除；从地址导入的插件可以单条或批量刷新，刷新失败保留已加载的规则并在
+卡片上显示原因。
+
+规则按 Kazumi 声明式 JSON 解析（API level ≤ 10）：
+
+- 支持 `name` / `version` / `api`、`baseURL`、`searchURL` / `searchList` /
+  `searchName` / `searchResult`、`chapterRoads` / `chapterResult` 等字段，以及
+  `searchApiConfig` / `chapterApiConfig` 的声明式请求配置。
+- 搜索与选集可分别使用 `xpath` 或 `api` 模式。XPath 支持常用的后代、属性、
+  文本、位置 / 包含 / 前后缀谓词与轴；API 的 JSONPath 支持字段、下标和通配符
+  与多键并集子集。
+- API 请求支持 GET / POST、自定义请求头、模板变量（关键词、线路、集数等）与
+  JSON / 表单请求体。
+- 规则启用的 `antiCrawlerConfig` 只做静态文本 / XPath / 正则命中检测；命中时
+  报需要浏览器验证，不自动执行验证码。
+
+限制：
+
+- 播放页优先走静态 HTTP 解析：从 `video` / `source` / `iframe` / `embed` /
+  `object`、脚本中的转义 URL 和通用播放器配置里提取 m3u8 / mp4 等直链，最多
+  跟进 3 层 iframe。
+- 静态页面找不到媒体地址时，回退到临时无头 QtWebEngine 页面加载播放页：脚本只做
+  通用 hook（fetch / XHR 的 `#EXTM3U` 响应、`<video>` / `<source>` / `<iframe>`），
+  同时拦截媒体请求；规则与站点不写死在代码里。不执行规则 JSON 里的任意脚本。
+- 验证码等需要人工交互的反爬挑战仍不支持，会提示浏览器验证或嗅探未找到地址。
+- WebView 嗅探依赖 QtWebEngine 运行时；初始化或事件循环不可用时回退并提示静态
+  解析错误。
+- 搜索 / 选集候选使用稳定的 `anistream:v1:` 引用；播放前才解析直链与请求头，
+  历史不保存过期直链，也不进入 BT / PikPak 下载流程。

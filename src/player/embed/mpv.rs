@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 use libmpv2::events::{Event, PropertyData};
 use libmpv2::{mpv_error, Error, Format, Mpv};
 use libmpv2_sys::{
-    mpv_format_MPV_FORMAT_DOUBLE, mpv_format_MPV_FORMAT_NODE,
-    mpv_format_MPV_FORMAT_NODE_ARRAY, mpv_format_MPV_FORMAT_NODE_MAP, mpv_free_node_contents,
-    mpv_get_property, mpv_node, mpv_node_list,
+    mpv_format_MPV_FORMAT_DOUBLE, mpv_format_MPV_FORMAT_NODE, mpv_format_MPV_FORMAT_NODE_ARRAY,
+    mpv_format_MPV_FORMAT_NODE_MAP, mpv_free_node_contents, mpv_get_property, mpv_node,
+    mpv_node_list,
 };
 use std::ffi::CStr;
 use std::mem::MaybeUninit;
@@ -631,6 +631,11 @@ fn create_mpv(
                 }
             }
         }
+        for (name, value) in http_header_options(&settings.http_headers) {
+            if let Err(err) = init.set_option(name, value.as_str()) {
+                eprintln!("[ani-qt] 内嵌播放器请求头「{name}」设置失败：{err}");
+            }
+        }
         // 内置预设开启时覆盖 embed-mpv.conf 的 glsl-shaders；关闭时保留用户配置。
         match anime4k::option_value(settings.anime4k) {
             Ok(Some(value)) => {
@@ -721,6 +726,44 @@ fn create_mpv(
         mpv.observe_property(name, format, index as u64 + 1)?;
     }
     Ok((mpv, preferred, start_applied))
+}
+
+/// 把流媒体解析出的请求头映射成 mpv 选项；丢弃空名、控制字符和非法字段，
+/// 避免不可信插件配置把 mpv 的参数解析弄坏。
+fn http_header_options(headers: &[(String, String)]) -> Vec<(&'static str, String)> {
+    let mut user_agent = None;
+    let mut referrer = None;
+    let mut extra = Vec::new();
+    for (name, value) in headers {
+        let name = name.trim();
+        let valid_name = !name.is_empty()
+            && name
+                .bytes()
+                .all(|byte| byte > 0x20 && byte != b':' && byte < 0x7f);
+        let value = value.trim();
+        let valid_value = !value.is_empty() && !value.chars().any(char::is_control);
+        if !valid_name || !valid_value {
+            continue;
+        }
+        if name.eq_ignore_ascii_case("user-agent") {
+            user_agent = Some(value.to_owned());
+        } else if name.eq_ignore_ascii_case("referer") {
+            referrer = Some(value.to_owned());
+        } else if !value.contains(',') {
+            extra.push(format!("{name}: {value}"));
+        }
+    }
+    let mut options = Vec::new();
+    if let Some(user_agent) = user_agent {
+        options.push(("user-agent", user_agent));
+    }
+    if let Some(referrer) = referrer {
+        options.push(("referrer", referrer));
+    }
+    if !extra.is_empty() {
+        options.push(("http-header-fields", extra.join(",")));
+    }
+    options
 }
 
 /// 播放中切换 Anime4K：mpv 会重建滤镜链，不需要重新加载文件。
@@ -1056,10 +1099,9 @@ unsafe fn seekable_ranges(node: *const mpv_node) -> Vec<(f64, f64)> {
         }
         for item in 0..unsafe { (*ranges_list).num } as usize {
             let entry = unsafe { (*ranges_list).values.add(item) };
-            let (Some(start), Some(end)) = (
-                unsafe { node_double(entry, "start") },
-                unsafe { node_double(entry, "end") },
-            ) else {
+            let (Some(start), Some(end)) = (unsafe { node_double(entry, "start") }, unsafe {
+                node_double(entry, "end")
+            }) else {
                 continue;
             };
             if end > start {
@@ -1111,8 +1153,9 @@ fn read_cache_ranges(mpv: &Mpv) -> Vec<(f64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::{
-        describe_error, failure_message, failure_reason, hint_from_log, is_retryable_load_error,
-        merge_ranges, parse_gpu_backend, sanitize_log_line, video_resolution,
+        describe_error, failure_message, failure_reason, hint_from_log, http_header_options,
+        is_retryable_load_error, merge_ranges, parse_gpu_backend, sanitize_log_line,
+        video_resolution,
     };
     use libmpv2::{mpv_error, Error};
 
@@ -1189,6 +1232,25 @@ mod tests {
             Some("无法识别文件格式".into()),
         );
         assert_eq!(text, "链接加载失败（HTTP 403 Forbidden）");
+    }
+
+    #[test]
+    fn stream_headers_map_to_mpv_options_and_reject_control_characters() {
+        let options = http_header_options(&[
+            ("User-Agent".to_owned(), "Test UA".to_owned()),
+            ("Referer".to_owned(), "https://example.com/".to_owned()),
+            ("Cookie".to_owned(), "a=1".to_owned()),
+            ("X-Bad".to_owned(), "line\r\nbreak".to_owned()),
+            ("Bad:Name".to_owned(), "value".to_owned()),
+        ]);
+        assert_eq!(
+            options,
+            vec![
+                ("user-agent", "Test UA".to_owned()),
+                ("referrer", "https://example.com/".to_owned()),
+                ("http-header-fields", "Cookie: a=1".to_owned()),
+            ]
+        );
     }
 
     #[test]

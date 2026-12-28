@@ -18,7 +18,8 @@
 
 ani-qt 是一个面向 Linux / Wayland 的桌面番剧客户端。它用 Bangumi 管理追番进度，
 从 AniBT、AnimeGarden、Mikan、动漫花园、Nyaa 聚合资源，优先走 PikPak 秒传，
-失败自动回退 BT，并在同一窗口内用 libmpv 播放。
+失败自动回退 BT，并在同一窗口内用 libmpv 播放；也可以导入 Kazumi 声明式规则
+JSON 作为在线播放源。
 
 > 当前为 `0.1.0` 预发布版本，源码构建与本地 Flatpak 打包可用；不发布到
 > Flathub，AppImage 与发行版安装包尚未提供。
@@ -31,6 +32,11 @@ ani-qt 是一个面向 Linux / Wayland 的桌面番剧客户端。它用 Bangumi
   短评可以回写。
 - **多源自动选源**：按集数、字幕、分辨率和资源标签排序，优先探测 PikPak 缓存，
   失败自动回退 BT；启动失败或超时最多自动换一条候选。
+- **Kazumi 规则插件兼容**：设置页可导入 Kazumi 规则 JSON、规则数组、
+  `kazumi://` 分享链接或规则地址，不内置任何站点规则或默认仓库；XPath / API
+  搜索与选集作为额外在线播放源接入，播放前先静态解析 m3u8 / mp4 等直链与请求头，
+  静态页面找不到媒体地址时回退到临时无头 QtWebEngine 页面做通用脚本嗅探。
+  需要人工验证码交互的规则仍会明确提示无法处理。
 - **按需播放与下载**：BT 优先下载当前播放位置及前方窗口，其余数据随后缓存；
   只下当前视频和匹配字幕，退出播放器后可转后台下载；完成后可继续上传已有分片，
   支持续传、补齐和缓存管理。
@@ -61,7 +67,7 @@ ani-qt 是一个面向 Linux / Wayland 的桌面番剧客户端。它用 Bangumi
 
 ### 播放
 
-- 单窗口内嵌 libmpv，支持本地视频、磁力与 PikPak 串流
+- 单窗口内嵌 libmpv，支持本地视频、磁力、PikPak 串流与插件解析的流媒体直链
 - 外挂字幕（ASS / SRT / SSA / VTT）、音轨 / 字幕轨切换、字幕样式实时预览
 - 播放页搜源与取链期间显示搜索资源 / 解析资源 / 准备播放阶段状态，并标明 PikPak 播放或 BT 播放与完整资源名；边搜边展示候选，准备播放时可点选其他候选切换资源
 - 点击新集时立即停止当前播放并进入新集的搜源 / 加载状态，不留在旧视频上等待
@@ -76,6 +82,11 @@ ani-qt 是一个面向 Linux / Wayland 的桌面番剧客户端。它用 Bangumi
 - AniBT、AnimeGarden、Mikan 通过公开 API / RSS 按 Bangumi ID 查询，标题搜索只作兜底
 - 设置页可独立开关全部六个搜源站；三个按 ID 查询的主源默认开启，三个按标题
   搜索的备用源默认关闭
+- 设置页可添加 / 刷新 / 删除 / 单独开关 Kazumi 规则插件；规则只来自用户输入的
+  JSON、`kazumi://` 链接或 http(s) 地址，保存在本机状态目录；搜索与选集支持
+  `xpath` 与 `api` 模式，播放页优先静态解析直链，必要时用临时无头 WebView 嗅探
+- 插件候选通过稳定的 `anistream:v1:` 引用传给播放器，播放前解析直链、Referer、
+  User-Agent 与自定义请求头；同一候选也能续播，历史不保存会过期的签名直链
 - 按番剧 ID / 完整别名匹配候选，先剔除字幕组和元数据方括号；「日常」不会命中
   「女仆小姐的贪吃日常」，`Naruto` 也不会命中字幕组名或 `Naruto Shippuden`
 - 多别名逐个查询并合并结果；整轮搜索约 20 秒预算，超时显示已拿到的候选
@@ -168,7 +179,7 @@ qml/{home,subject,player,downloads}/  各功能域组件
 cpp/                                Wayland subsurface、mpv 嵌入与平台适配
 ani-bt/                             librqbit 按需串流与本地 Range 服务
 ani-pikpak/                         磁力解析、秒传与取链
-ani-source/                         多站 RSS 聚合与排序
+ani-source/                         多站 RSS 聚合、Kazumi 规则与流媒体解析
 ```
 
 根 crate 依赖三个独立 crate，三个 crate 不反向依赖界面或 QML。

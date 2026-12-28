@@ -14,8 +14,13 @@ use crate::{Provider, SearchOutcome, SourceError, SourceQuery};
 const MERGED_LIMIT: usize = 120;
 const SEARCH_BUDGET: Duration = Duration::from_secs(20);
 
+type SearchSlot = Option<(
+    String,
+    std::thread::Result<Result<SearchOutcome, SourceError>>,
+)>;
+
 pub struct Sources {
-    providers: Vec<(&'static str, Box<dyn Provider>)>,
+    providers: Vec<(String, Box<dyn Provider>)>,
     budget: Duration,
 }
 
@@ -37,8 +42,16 @@ impl Sources {
                 "Nyaa" => Box::new(RssSite::nyaa()),
                 _ => unreachable!(),
             };
-            providers.push((name, provider));
+            providers.push((name.to_owned(), provider));
         }
+        Self {
+            providers,
+            budget: SEARCH_BUDGET,
+        }
+    }
+
+    /// 用调用方组装的 provider 列表查询（内置源与插件源混用）。
+    pub fn from_providers(providers: Vec<(String, Box<dyn Provider>)>) -> Self {
         Self {
             providers,
             budget: SEARCH_BUDGET,
@@ -138,7 +151,7 @@ impl Sources {
             let (sender, receiver) = std::sync::mpsc::channel();
             for (index, (name, provider)) in self.providers.iter().enumerate() {
                 let sender = sender.clone();
-                let name = *name;
+                let name = name.clone();
                 scope.spawn(move || {
                     let joined = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         provider.search_with_deadline(query, deadline)
@@ -148,12 +161,7 @@ impl Sources {
             }
             drop(sender);
 
-            let mut results: Vec<
-                Option<(
-                    &'static str,
-                    std::thread::Result<Result<SearchOutcome, SourceError>>,
-                )>,
-            > = (0..total).map(|_| None).collect();
+            let mut results: Vec<SearchSlot> = (0..total).map(|_| None).collect();
             let mut live = Vec::new();
             let mut completed = 0;
             while completed < total {
@@ -285,7 +293,29 @@ fn merge_releases(releases: Vec<Release>) -> Vec<Release> {
     let mut merged: Vec<Release> = Vec::new();
     let mut by_hash: HashMap<String, usize> = HashMap::new();
     let mut by_title: HashMap<String, usize> = HashMap::new();
+    let mut by_stream: HashMap<String, usize> = HashMap::new();
     for release in releases {
+        if release.stream.is_some() {
+            let key = if release.torrent_url.trim().is_empty() {
+                release
+                    .stream
+                    .as_ref()
+                    .map(crate::encode_stream_uri)
+                    .unwrap_or_default()
+            } else {
+                release.torrent_url.clone()
+            };
+            if !key.is_empty() {
+                if let Some(&position) = by_stream.get(&key) {
+                    merge_missing(&mut merged[position], release);
+                    continue;
+                }
+                let position = merged.len();
+                by_stream.insert(key, position);
+                merged.push(release);
+                continue;
+            }
+        }
         let hash = normalized_hash(&release.infohash);
         let title = normalized_title(&release.title);
         if let Some(hash) = hash.as_deref() {
@@ -346,6 +376,9 @@ fn merge_missing(into: &mut Release, from: Release) {
     }
     if into.source.is_empty() {
         into.source = from.source;
+    }
+    if into.stream.is_none() {
+        into.stream = from.stream;
     }
     if into.magnet_url.is_empty() {
         into.magnet_url = from.magnet_url;
@@ -437,7 +470,10 @@ mod tests {
 
     fn sources(providers: Vec<(&'static str, Box<dyn Provider>)>) -> Sources {
         Sources {
-            providers,
+            providers: providers
+                .into_iter()
+                .map(|(name, provider)| (name.to_owned(), provider))
+                .collect(),
             budget: SEARCH_BUDGET,
         }
     }

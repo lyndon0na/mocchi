@@ -189,6 +189,7 @@ fn release_from_item(item: feed::RawItem, bgm_id: i32) -> Option<Release> {
         file_size,
         published_at: item.pub_date,
         tags: title::tags(title),
+        stream: None,
         score: 0,
     })
 }

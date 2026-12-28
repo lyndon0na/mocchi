@@ -11,11 +11,16 @@ mod bencode;
 mod error;
 mod feed;
 mod http;
+mod jsonpath;
+pub mod kazumi;
+pub mod kazumi_import;
+pub mod kazumi_media;
 mod magnet;
 mod mikan_by_id;
 mod rank;
 mod rss;
 mod site;
+pub mod stream;
 mod title;
 
 pub use aggregate::{SourceProviders, Sources};
@@ -26,6 +31,10 @@ pub use mikan_by_id::MikanById;
 pub use rank::{episode_covers, rank};
 pub use rss::{parse_feed, Release};
 pub use site::{RssSite, Site, SiteConfig};
+pub use stream::{
+    decode_stream_uri, encode_stream_uri, is_stream_uri, resolve_stream, stream_release,
+    StreamRelease, StreamTarget,
+};
 
 /// 一次资源搜索的条件。
 #[derive(Debug, Clone, Default)]

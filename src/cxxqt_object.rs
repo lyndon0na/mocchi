@@ -10,6 +10,7 @@ use cxx_qt_lib::QString;
 use ani_bt::{
     cached_ranges, local_cache, Config as BtConfig, Event as BtEvent, Session as BtSession,
 };
+use ani_source::{StreamRelease, StreamTarget};
 
 use crate::cache_scan::{CacheRangeScanner, CacheScanJob};
 use crate::downloads::{self, DownloadDraft, ForegroundTransfers};
@@ -36,6 +37,8 @@ const AUTO_PIKPAK_TIMEOUT: Duration = Duration::from_secs(25);
 const AUTO_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 /// BT 拿到 metadata / 首帧的上限；超时视为「慢失败」，不自动换源。
 const AUTO_BT_START_TIMEOUT: Duration = Duration::from_secs(20);
+/// 流媒体候选取直链的超时；provider 内部单次请求通常 15 秒。
+const STREAM_RESOLVE_TIMEOUT: Duration = Duration::from_secs(45);
 /// 自动播放最多保留的候选数，手动换源也受这个上限约束。
 const AUTO_PLAN_LIMIT: usize = 6;
 /// PikPak 串流的前向 demuxer 缓存：够覆盖网络抖动，又不会预取几分钟。
@@ -519,7 +522,15 @@ pub struct PlayerRust {
     ended_key: String,
     events: Arc<Mutex<Vec<(u64, StartEvent)>>>,
     embed_generation: u64,
+    stream_events: Arc<Mutex<Vec<StreamResolveEvent>>>,
+    stream_resolving: bool,
+    stream_deadline: Option<Instant>,
     initial_path: String,
+}
+
+struct StreamResolveEvent {
+    generation: u64,
+    result: Result<StreamTarget, String>,
 }
 
 impl Default for PlayerRust {
@@ -615,6 +626,9 @@ impl Default for PlayerRust {
             ended_key: String::new(),
             events: Arc::new(Mutex::new(Vec::new())),
             embed_generation: 0,
+            stream_events: Arc::new(Mutex::new(Vec::new())),
+            stream_resolving: false,
+            stream_deadline: None,
             initial_path: std::env::args().nth(1).unwrap_or_default(),
         }
     }
@@ -761,6 +775,31 @@ fn push_event(events: &Arc<Mutex<Vec<(u64, StartEvent)>>>, generation: u64, even
     }
 }
 
+fn spawn_stream_resolve(
+    generation: u64,
+    stream: StreamRelease,
+    events: &Arc<Mutex<Vec<StreamResolveEvent>>>,
+) {
+    let queue = Arc::clone(events);
+    let spawned = std::thread::Builder::new()
+        .name("ani-qt-stream-resolve".to_owned())
+        .spawn(move || {
+            let result = crate::kazumi_plugins::resolve_registered_stream(&stream)
+                .map_err(|error| error.message());
+            if let Ok(mut queue) = queue.lock() {
+                queue.push(StreamResolveEvent { generation, result });
+            }
+        });
+    if let Err(error) = spawned {
+        if let Ok(mut queue) = events.lock() {
+            queue.push(StreamResolveEvent {
+                generation,
+                result: Err(format!("无法启动流媒体解析线程：{error}")),
+            });
+        }
+    }
+}
+
 fn push_bt_event(events: &Arc<Mutex<Vec<BtEvent>>>, event: BtEvent) {
     if let Ok(mut queue) = events.lock() {
         queue.push(event);
@@ -881,6 +920,8 @@ impl PlayerRust {
         self.bt_picker_hint = 0.0;
         self.bt_picker_visible = false;
         self.status = QString::from(start.status);
+        self.stream_resolving = false;
+        self.stream_deadline = None;
         self.embed_generation
     }
 
@@ -964,6 +1005,8 @@ impl PlayerRust {
         self.resolving = false;
         self.resolve_status = QString::default();
         self.resolve_deadline = None;
+        self.stream_resolving = false;
+        self.stream_deadline = None;
     }
 
     fn clear_auto(&mut self) {
@@ -1462,12 +1505,7 @@ impl PlayerRust {
                         direct_url
                     } else {
                         match RangeProxy::start_with_relink(
-                            &urls,
-                            size,
-                            &file_name,
-                            prime,
-                            relink,
-                            None,
+                            &urls, size, &file_name, prime, relink, None,
                         ) {
                             Ok(proxy) => {
                                 let local = proxy.url().to_owned();
@@ -1686,10 +1724,123 @@ impl PlayerRust {
         changed
     }
 
+    /// 应用后台流媒体解析结果；成功后把带请求头的新会话交给内嵌 mpv。
+    fn apply_stream_events(
+        &mut self,
+        events: Vec<StreamResolveEvent>,
+        effects: &mut TickEffects,
+    ) -> bool {
+        let mut changed = false;
+        for event in events {
+            if event.generation != self.embed_generation || !self.stream_resolving {
+                continue;
+            }
+            self.stream_resolving = false;
+            self.stream_deadline = None;
+            self.resolving = false;
+            self.resolve_status = QString::default();
+            self.resolve_deadline = None;
+            match event.result {
+                Ok(target) => {
+                    let title = self
+                        .current
+                        .as_ref()
+                        .map(|context| {
+                            let title = context.meta.title.trim();
+                            if title.is_empty() {
+                                context.meta.resource_title.trim().to_owned()
+                            } else {
+                                title.to_owned()
+                            }
+                        })
+                        .filter(|title| !title.is_empty())
+                        .unwrap_or_else(|| "流媒体播放".to_owned());
+                    let resume = self
+                        .current
+                        .as_ref()
+                        .map(|context| context.key())
+                        .and_then(|key| self.history.resume_for(&key));
+                    let audio_tags =
+                        PreferredLanguage::parse(&self.audio_lang.to_string()).audio_tags();
+                    let sub_tags = PreferredLanguage::parse(&self.sub_lang.to_string()).tags();
+                    let mut settings = embed::SessionSettings::new(
+                        self.volume,
+                        self.muted,
+                        self.speed,
+                        subtitle_style(self),
+                        audio_tags.mpv_value().unwrap_or_default(),
+                        sub_tags.mpv_value().unwrap_or_default(),
+                        sub_tags.names,
+                    );
+                    settings.anime4k = embed::Anime4kMode::from_index(self.anime4k);
+                    settings.http_headers = target.headers.clone();
+                    let notify = {
+                        let events = Arc::clone(&self.events);
+                        let generation = self.embed_generation;
+                        move |event| push_event(&events, generation, event)
+                    };
+                    eprintln!("[ani-qt] 流媒体直链已解析，准备播放：{title}");
+                    match embed::start(
+                        &target.url,
+                        &title,
+                        Arc::new(Cancel::default()),
+                        PlaybackExtras {
+                            resume,
+                            ..PlaybackExtras::default()
+                        },
+                        settings,
+                        notify,
+                    ) {
+                        Ok(_) => {
+                            self.title = QString::from(title.as_str());
+                            self.has_video = true;
+                            self.buffering = true;
+                            self.ended = false;
+                            self.playback_source = "流媒体".to_owned();
+                            self.status = QString::from("流媒体播放中");
+                            self.error = QString::default();
+                        }
+                        Err(reason) => {
+                            self.has_video = false;
+                            self.buffering = false;
+                            self.current = None;
+                            self.error = QString::from(reason.as_str());
+                            self.status = QString::from("流媒体播放失败");
+                            if self
+                                .auto_plan
+                                .as_ref()
+                                .is_some_and(|plan| plan.phase == AutoPhase::Starting)
+                            {
+                                effects.auto_advance = Some(format!("流媒体播放失败：{reason}"));
+                            }
+                        }
+                    }
+                }
+                Err(reason) => {
+                    self.has_video = false;
+                    self.buffering = false;
+                    self.current = None;
+                    self.error = QString::from(reason.as_str());
+                    self.status = QString::from("流媒体解析失败");
+                    if self
+                        .auto_plan
+                        .as_ref()
+                        .is_some_and(|plan| plan.phase == AutoPhase::Starting)
+                    {
+                        effects.auto_advance = Some(format!("流媒体解析失败：{reason}"));
+                    }
+                }
+            }
+            changed = true;
+        }
+        changed
+    }
+
     /// 检查 PikPak 取链和自动选源的超时。
     fn check_playback_deadlines(&mut self, effects: &mut TickEffects) -> bool {
         let mut changed = false;
         if self.resolving
+            && !self.stream_resolving
             && effects.fallback.is_none()
             && self
                 .resolve_deadline
@@ -1713,6 +1864,31 @@ impl PlayerRust {
                 ));
                 changed = true;
             }
+        }
+        if self.stream_resolving
+            && effects.fallback.is_none()
+            && self
+                .stream_deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            self.stream_resolving = false;
+            self.stream_deadline = None;
+            self.resolving = false;
+            self.resolve_status = QString::default();
+            self.resolve_deadline = None;
+            self.current = None;
+            self.has_video = false;
+            self.buffering = false;
+            let auto_starting = self
+                .auto_plan
+                .as_ref()
+                .is_some_and(|plan| plan.phase == AutoPhase::Starting);
+            self.error = QString::from("流媒体解析超时");
+            self.status = QString::from("流媒体解析超时");
+            if auto_starting {
+                effects.auto_advance = Some("流媒体解析超时".to_owned());
+            }
+            changed = true;
         }
 
         let mut probe_expired = false;
@@ -1757,6 +1933,8 @@ impl PlayerRust {
             }
             self.pikpak_generation = 0;
             self.resolving = false;
+            self.stream_resolving = false;
+            self.stream_deadline = None;
             self.resolve_status = QString::default();
             self.resolve_deadline = None;
             self.bt_active = false;
@@ -2510,11 +2688,10 @@ impl qobject::Player {
                 .as_ref()
                 .is_some_and(|plan| plan.index == index);
             if still_current {
-                if rust.resolving {
-                    rust.resolve_status =
-                        QString::from(
-                            format!("{resource_name} · 正在通过 PikPak 秒传取链…").as_str(),
-                        );
+                if rust.resolving && !rust.stream_resolving {
+                    rust.resolve_status = QString::from(
+                        format!("{resource_name} · 正在通过 PikPak 秒传取链…").as_str(),
+                    );
                     rust.status = rust.resolve_status.clone();
                 }
                 if rust.bt_active {
@@ -2528,11 +2705,14 @@ impl qobject::Player {
                         QString::from(format!("正在准备 BT… · {}", rust.bt_note).as_str());
                 }
                 let resolving = rust.resolving;
+                let stream_resolving = rust.stream_resolving;
                 if let Some(plan) = rust.auto_plan.as_mut() {
                     if plan.phase == AutoPhase::Starting {
                         plan.stage_deadline = Some(
                             Instant::now()
-                                + if resolving {
+                                + if stream_resolving {
+                                    STREAM_RESOLVE_TIMEOUT
+                                } else if resolving {
                                     AUTO_PIKPAK_TIMEOUT
                                 } else {
                                     AUTO_BT_START_TIMEOUT
@@ -2540,7 +2720,7 @@ impl qobject::Player {
                         );
                     }
                 }
-                if rust.resolving {
+                if rust.resolving && !rust.stream_resolving {
                     rust.resolve_deadline = Some(Instant::now() + AUTO_PIKPAK_TIMEOUT);
                 }
             }
@@ -2656,6 +2836,54 @@ impl qobject::Player {
             .open_playback_source(source, context, PlaybackRoute::Bt);
     }
 
+    fn open_stream_resolve(mut self: Pin<&mut Self>, source: String, context: PlaybackContext) {
+        let Some(stream) = ani_source::decode_stream_uri(&source) else {
+            let mut rust = self.as_mut().rust_mut();
+            rust.error = QString::from("流媒体候选地址无效");
+            rust.status = QString::from("流媒体解析失败");
+            drop(rust);
+            self.as_mut().notify();
+            return;
+        };
+        if let Err(reason) = embed::available() {
+            let mut rust = self.as_mut().rust_mut();
+            rust.error = QString::from(format!("内嵌播放不可用：{reason}").as_str());
+            rust.status = QString::from("播放失败");
+            drop(rust);
+            self.as_mut().notify();
+            return;
+        }
+        self.as_mut().reset_session();
+        let generation = {
+            let mut rust = self.as_mut().rust_mut();
+            let generation = rust.begin_session(
+                context,
+                SessionStart {
+                    status: "正在解析流媒体播放线路…",
+                    playback_source: "流媒体",
+                    has_video: false,
+                    local_cache_complete: false,
+                    file_name: String::new(),
+                },
+            );
+            let deadline = Instant::now() + STREAM_RESOLVE_TIMEOUT;
+            rust.stream_resolving = true;
+            rust.stream_deadline = Some(deadline);
+            rust.resolving = true;
+            rust.resolve_status = QString::from("正在解析流媒体播放线路…");
+            rust.resolve_deadline = None;
+            if let Some(plan) = rust.auto_plan.as_mut() {
+                if plan.phase == AutoPhase::Starting {
+                    plan.stage_deadline = Some(deadline);
+                }
+            }
+            generation
+        };
+        self.as_mut().notify();
+        let events = Arc::clone(&self.stream_events);
+        spawn_stream_resolve(generation, stream, &events);
+    }
+
     fn open_playback_source(
         mut self: Pin<&mut Self>,
         source: String,
@@ -2678,6 +2906,10 @@ impl qobject::Player {
             }
             PlaybackRoute::Bt => {
                 self.as_mut().open_bt_with_context(source, context);
+                return;
+            }
+            PlaybackRoute::Stream => {
+                self.as_mut().open_stream_resolve(source, context);
                 return;
             }
             PlaybackRoute::PikPak => {}
@@ -3465,6 +3697,9 @@ impl qobject::Player {
         if source_kind == SourceKind::Local {
             self.as_mut()
                 .open_local(item.media.source, item.media.subtitle, Some(context));
+        } else if source_kind == SourceKind::Stream {
+            self.as_mut()
+                .open_playback_source(item.media.source, context, PlaybackRoute::Stream);
         } else if source_kind.resumes_with_pikpak() {
             let local_complete = local_cache(
                 &BtConfig::from_env(),
@@ -3548,6 +3783,13 @@ impl qobject::Player {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             std::mem::take(&mut *queue)
         };
+        let stream_events = {
+            let mut queue = self
+                .stream_events
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::take(&mut *queue)
+        };
         let mut effects = TickEffects::default();
         let mut changed = self
             .as_mut()
@@ -3557,6 +3799,10 @@ impl qobject::Player {
             .as_mut()
             .rust_mut()
             .apply_pikpak_events(pikpak_events, &mut effects);
+        changed |= self
+            .as_mut()
+            .rust_mut()
+            .apply_stream_events(stream_events, &mut effects);
         changed |= self
             .as_mut()
             .rust_mut()

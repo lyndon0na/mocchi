@@ -493,6 +493,7 @@ fn release_from_group(
         file_size: item.size.unwrap_or(0),
         published_at: item.published_at.map(format_date).unwrap_or_default(),
         tags: item.custom_tags,
+        stream: None,
         score: 0,
     })
 }

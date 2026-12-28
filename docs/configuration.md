@@ -123,6 +123,8 @@ cargo test -p ani-bt
 - `ANI_SOURCE_NYAA_BASE`：覆盖 Nyaa 地址
 - `ANI_SOURCE_PREFS_FILE`：覆盖搜源开关文件（默认
   `$XDG_STATE_HOME/ani-qt/source-prefs.json`）
+- `ANI_SOURCE_KAZUMI_PLUGINS_FILE`：覆盖 Kazumi 规则插件文件（默认
+  `$XDG_STATE_HOME/ani-qt/source-kazumi-plugins.json`）
 - `ANI_HISTORY_FILE`：覆盖观看历史文件（默认
   `$XDG_STATE_HOME/ani-qt/playback.json`，未设置 `XDG_STATE_HOME` 时为
   `~/.local/state/ani-qt/playback.json`）

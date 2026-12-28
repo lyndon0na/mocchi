@@ -1,6 +1,7 @@
 # ani-source
 
-ani-qt 的资源搜索：Bangumi 番剧 → AniBT 公开 API 与多个公开 RSS 站的候选种子。
+ani-qt 的资源搜索：Bangumi 番剧 → AniBT 公开 API 与多个公开 RSS 站的候选种子，
+以及 Kazumi 声明式规则插件的搜索 / 选集候选。
 
 ```text
 Bangumi subject id + 集数 + 备用标题
@@ -19,7 +20,8 @@ Bangumi subject id + 集数 + 备用标题
 ## 边界
 
 - 只读公开 API / RSS，不需要账号、API Key 或 token。
-- 只返回候选，不下载、不解析视频；播放由 `ani-bt` 或 PikPak 负责。
+- 搜索阶段只返回候选，不下载；Kazumi 流媒体候选在播放前解析直链与请求头，
+  播放仍由内嵌 mpv 负责。
 - AniBT、AnimeGarden 与 Mikan by-id 有 Bangumi ID 映射；动漫花园、Mikan、Nyaa
   的直连只能按标题搜索，集数从标题解析。
 - Mikan by-id 的 ID 来自 bangumi-data 的 `sites` 数组，后台加载后缓存到
@@ -86,3 +88,32 @@ cargo run -p ani-source --example search -- 400602 3 '葬送的芙莉莲' 'Souso
 
 单测全部使用 fixture JSON / RSS + `httpmock`，不访问真实站点；真实搜索、磁力构建
 仍以本人网络环境手动验收为准。
+
+## Kazumi 规则插件
+
+`kazumi_import` 负责解析用户显式提供的规则，不内置任何站点规则、域名或默认
+仓库：
+
+- `parse_import` 支持单条规则 JSON、规则数组，以及文本中的多条 `kazumi://` /
+  `kazumi:` 分享链接（标准 / URL-safe Base64、百分号编码、有无 padding）；
+- `normalize_repository_url` / `catalog_url` / `parse_catalog` / `rule_url`
+  支持用户提供的规则仓库目录与 `index.json` 目录；
+- `fetch_text` 限制超时与 4 MiB 响应大小，429 与非 2xx 明确报错。
+
+`kazumi::KazumiRule` 解析 Kazumi 规则 JSON（API level ≤ 10），按
+`searchMode` / `chapterMode` 走 XPath 或声明式 API 搜索与选集。XPath 实现常用
+子集（后代、属性、文本、位置 / `contains` / `starts-with` 谓词、常用轴与
+union）；API 配置支持 GET / POST、请求头、模板变量以及受限 JSONPath（字段、
+下标、`[*]` 与多键并集，不含过滤与递归）。`build_provider` 把规则包装为普通 `Provider`，
+返回的候选通过 `stream::stream_release` 携带 `factory_id = "kazumi"` 的
+`StreamRelease` 与稳定 `anistream:v1:` 引用。
+
+流媒体候选会在 `Release::torrent_url` 里放一个稳定的 `anistream:v1:<hex>`
+引用，同时把解析所需的 token 放在 `Release::stream`。播放前
+`stream::resolve_stream` 按 `factory_id = "kazumi"` 分发到
+`kazumi::resolve_stream`，由 `kazumi_media::resolve_page` 把播放页静态解析为
+`StreamTarget { url, headers }`：支持直链、`video` / `source` / `iframe` /
+`embed` / `object`、最多 3 层 iframe、脚本内转义 / 百分号编码 URL、通用
+`player_aaaa` 播放器配置解码和 HLS 优先。它不启动 WebView、不执行页面脚本；
+静态页面找不到媒体地址时返回提示，由应用层（根 crate 的 `src/kazumi_webview.rs`
+与 `cpp/kazumi_webview.cpp`）用临时无头 QtWebEngine 页面继续做通用嗅探。

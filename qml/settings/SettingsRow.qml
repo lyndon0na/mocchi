@@ -20,6 +20,7 @@ Loader {
         case "bangumi": return bangumiComponent
         case "pikpak": return pikpakComponent
         case "blacklist": return blacklistComponent
+        case "kazumiPlugins": return kazumiPluginsComponent
         default: return null
         }
     }
@@ -217,6 +218,27 @@ Loader {
                 width: parent.width
                 theme: blacklistWrapper.theme
                 backend: blacklistWrapper.catalog ? blacklistWrapper.catalog.backend : null
+            }
+        }
+    }
+
+    Component {
+        id: kazumiPluginsComponent
+
+        Item {
+            id: kazumiPluginsWrapper
+            property var rowData
+            property var catalog
+            property var theme
+
+            implicitHeight: control.implicitHeight
+
+            SettingsKazumiPanel {
+                id: control
+                width: parent.width
+                theme: kazumiPluginsWrapper.theme
+                source: kazumiPluginsWrapper.catalog
+                    ? kazumiPluginsWrapper.catalog.source : null
             }
         }
     }

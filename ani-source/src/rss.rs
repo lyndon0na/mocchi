@@ -42,6 +42,9 @@ pub struct Release {
     pub file_size: u64,
     pub published_at: String,
     pub tags: Vec<String>,
+    /// 流媒体候选（RSS/BT 候选为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<crate::StreamRelease>,
     /// 排序分，仅本地使用。
     #[serde(skip)]
     pub score: i32,
@@ -136,6 +139,7 @@ pub fn parse_feed(xml: &str) -> Result<Vec<Release>, SourceError> {
             file_size,
             published_at: child_text(&item, "pubDate").unwrap_or_default(),
             tags: child_texts(&item, "customTag"),
+            stream: None,
             score: 0,
         });
     }

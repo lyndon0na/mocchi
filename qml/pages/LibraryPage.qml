@@ -659,6 +659,8 @@ Item {
             return "PikPak 秒传"
         if (kind === "torrent")
             return "BT 资源"
+        if (kind === "stream")
+            return "流媒体"
         return "本地视频"
     }
 
