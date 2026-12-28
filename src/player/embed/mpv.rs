@@ -571,16 +571,13 @@ fn create_mpv(
             ("input-default-bindings", "yes"),
             // 键盘事件不由 mpv 自己的 VO 接收。
             ("input-vo-keyboard", "no"),
-            ("osc", "no"),
             ("osd-level", "0"),
             ("config", "no"),
-            ("load-scripts", "no"),
             ("idle", "yes"),
             ("force-window", "yes"),
             // 屏幕抑制由 ani-qt 自己持有：内嵌 mpv 的 surface 不交给合成器，
             // 它的 idle-inhibit 建立不起来（见 player/screensaver.rs）。
             ("stop-screensaver", "no"),
-            ("ytdl", "no"),
             ("audio-display", "no"),
             ("sub-auto", "no"),
             // 播放窗口由 ani-qt 决定尺寸：mpv 必须按 configure 的整窗出帧，
@@ -595,6 +592,18 @@ fn create_mpv(
             if let Err(err) = init.set_option(name, value) {
                 eprintln!("[ani-qt] 内嵌播放器固定选项「{name}={value}」设置失败：{err}");
                 return Err(err);
+            }
+        }
+        // osc / ytdl 由 mpv 内置 Lua 脚本提供，load-scripts 也只在启用 Lua 时
+        // 存在；Flatpak 的 libmpv 关闭 Lua 后这些选项都不存在，此时也没有
+        // 脚本会加载，忽略 OPTION_NOT_FOUND 即可。
+        for (name, value) in [("osc", "no"), ("load-scripts", "no"), ("ytdl", "no")] {
+            match init.set_option(name, value) {
+                Ok(()) | Err(Error::Raw(mpv_error::OptionNotFound)) => {}
+                Err(err) => {
+                    eprintln!("[ani-qt] 内嵌播放器固定选项「{name}={value}」设置失败：{err}");
+                    return Err(err);
+                }
             }
         }
         // 直链回退也要扛弱网：mpv 默认不重连，网络稍微一抖就断流。
