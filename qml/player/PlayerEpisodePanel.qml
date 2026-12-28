@@ -39,10 +39,11 @@ Rectangle {
             return "尚未选择线路"
         var groupKey = String(activeSource.groupKey || "").trim()
         var channel = channelName(activeSource.channel || activeSource.label || "")
+        var unavailable = activeSource.failed ? "（不可用）" : ""
         if (groupKey.length === 0)
-            return channel
+            return channel + unavailable
         var group = String(activeSource.groupLabel || "").trim() || "流媒体源"
-        return channel.length > 0 ? group + " / " + channel : group
+        return (channel.length > 0 ? group + " / " + channel : group) + unavailable
     }
     readonly property string sourceCountText: {
         if (!Array.isArray(sources) || sources.length === 0)
@@ -1105,6 +1106,7 @@ Rectangle {
 
                         readonly property bool header: modelData.rowType === "group"
                         readonly property bool active: !header && !!modelData.active
+                        readonly property bool failed: !header && !!modelData.failed
                         readonly property bool flat: !!modelData.flat
                         readonly property bool expanded: header && !!modelData.expanded
                         readonly property bool activeGroup: header
@@ -1113,13 +1115,16 @@ Rectangle {
 
                         width: ListView.view.width
                         height: header ? 44 : (flat ? 54 : 38)
+                        opacity: failed ? 0.45 : 1
 
                         HoverHandler {
                             id: sourceHover
-                            cursorShape: Qt.PointingHandCursor
+                            cursorShape: sourceRow.failed
+                                ? Qt.ArrowCursor : Qt.PointingHandCursor
                         }
 
                         TapHandler {
+                            enabled: !sourceRow.failed
                             onTapped: {
                                 if (sourceRow.header) {
                                     panel.toggleGroup(String(
@@ -1157,10 +1162,12 @@ Rectangle {
                             anchors.bottomMargin: 1
                             visible: !sourceRow.header
                             radius: panel.theme ? panel.theme.radiusControl : 5
-                            color: sourceRow.active
-                                ? (panel.theme ? panel.theme.selected : "transparent")
-                                : (sourceHover.hovered && panel.theme
-                                    ? panel.theme.hover : "transparent")
+                            color: sourceRow.failed
+                                ? "transparent"
+                                : (sourceRow.active
+                                    ? (panel.theme ? panel.theme.selected : "transparent")
+                                    : (sourceHover.hovered && panel.theme
+                                        ? panel.theme.hover : "transparent"))
 
                             Behavior on color {
                                 ColorAnimation {
@@ -1171,7 +1178,7 @@ Rectangle {
                         }
 
                         Rectangle {
-                            visible: sourceRow.active
+                            visible: sourceRow.active && !sourceRow.failed
                             width: 3
                             height: sourceRow.flat ? 24 : 20
                             radius: 1.5
@@ -1302,13 +1309,15 @@ Rectangle {
                                 Layout.alignment: Qt.AlignVCenter
                                 radius: 7
                                 color: "transparent"
-                                border.width: sourceRow.active ? 1.8 : 1.3
+                                border.width: sourceRow.active && !sourceRow.failed
+                                    ? 1.8 : 1.3
                                 border.color: panel.theme
-                                    ? (sourceRow.active
+                                    ? (sourceRow.active && !sourceRow.failed
                                         ? panel.theme.accent
                                         : Qt.rgba(panel.theme.textPrimary.r,
                                                   panel.theme.textPrimary.g,
-                                                  panel.theme.textPrimary.b, 0.30))
+                                                  panel.theme.textPrimary.b,
+                                                  sourceRow.failed ? 0.18 : 0.30))
                                     : "transparent"
 
                                 Rectangle {
@@ -1316,7 +1325,7 @@ Rectangle {
                                     width: 6
                                     height: 6
                                     radius: 3
-                                    visible: sourceRow.active
+                                    visible: sourceRow.active && !sourceRow.failed
                                     color: panel.theme
                                         ? panel.theme.accent : "transparent"
                                 }
@@ -1336,6 +1345,16 @@ Rectangle {
                                     ? Text.Wrap : Text.NoWrap
                                 maximumLineCount: sourceRow.flat ? 2 : 1
                                 elide: Text.ElideRight
+                            }
+
+                            Label {
+                                Layout.alignment: Qt.AlignVCenter
+                                visible: sourceRow.failed
+                                text: qsTr("不可用")
+                                color: panel.theme
+                                    ? panel.theme.textMuted : "transparent"
+                                font.pixelSize: panel.theme
+                                    ? panel.theme.fontCaption : 11
                             }
                         }
 
@@ -1371,6 +1390,7 @@ Rectangle {
                     flat: true,
                     label: String(item.label || ""),
                     active: !!item.active,
+                    failed: !!item.failed,
                     index: index,
                     divider: true
                 })
@@ -1393,13 +1413,15 @@ Rectangle {
             if (group.iconUrl.length === 0 && item.iconUrl)
                 group.iconUrl = String(item.iconUrl)
             var active = !!item.active
-            if (active)
+            var failed = !!item.failed
+            if (active && !failed)
                 group.activeGroup = true
             group.children.push({
                 rowType: "item",
                 flat: false,
                 label: channelName(item.channel || item.label || ""),
                 active: active,
+                failed: failed,
                 index: index
             })
         }
@@ -1427,6 +1449,7 @@ Rectangle {
                             flat: false,
                             label: child.label,
                             active: child.active,
+                            failed: child.failed,
                             index: child.index,
                             divider: c === entry.children.length - 1
                         })

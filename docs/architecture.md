@@ -208,6 +208,9 @@ GUI 线程串行执行，后台解析线程带超时等待结果。
 启动失败或超时按顺序自动尝试下一条候选，直到成功或候选耗尽；已经出画面后中断时
 停止并留给用户手动换源。手动 `playNextSource` / `playSource` 会关闭自动切换，
 所选候选失败后不再静默换源。
+失败的流媒体候选记录在当前 `AutoPlan` 的 `failed_keys` 中并随 `sourcesJson`
+下发给界面标灰禁用；自动切换、`playNextSource` 和手动 `playSource` 都会跳过，
+切换剧集或重新开播的新计划会清空，`previewSources` 重搜同一集时保留已有标记。
 
 内置 BT 搜源全部关闭时，流媒体搜索进入渐进模式：首个候选快照到达就调用
 `playBest` 开播，后续 `Partial` 快照通过 `updateAutoSources` 追加进 `AutoPlan`。

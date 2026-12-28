@@ -60,6 +60,8 @@ Item {
         var widest = sourceMetrics.advanceWidth("换下一个源") + itemPadding
         for (var i = 0; i < page.sources.length; ++i) {
             var label = page.sources[i].label || ""
+            if (page.sources[i].failed)
+                label += "（不可用）"
             widest = Math.max(widest,
                 sourceMetrics.advanceWidth(label) + itemPadding + markerWidth)
         }
@@ -353,6 +355,11 @@ Item {
     function chooseSource(index) {
         if (page.backend === null)
             return
+        for (var i = 0; i < page.sources.length; ++i) {
+            var item = page.sources[i]
+            if (item && item.index === index && item.failed)
+                return
+        }
         page.manualSourceSelected = true
         page.backend.playSource(index)
     }
@@ -405,6 +412,7 @@ Item {
                     label: String(item.channel || item.label || ""),
                     title: String(item.detail || item.title || ""),
                     active: !!item.active,
+                    failed: !!item.failed,
                     indent: true
                 })
                 continue
@@ -416,6 +424,7 @@ Item {
                 label: String(item.label || ""),
                 title: String(item.title || ""),
                 active: !!item.active,
+                failed: !!item.failed,
                 indent: false
             })
         }
@@ -560,7 +569,8 @@ Item {
                     candidateIndex: indexValue,
                     label: item.label || "",
                     title: item.title || "",
-                    active: !!item.active
+                    active: !!item.active,
+                    failed: !!item.failed
                 })
                 continue
             }
@@ -591,6 +601,8 @@ Item {
                 candidateModel.setProperty(pos, "title", title)
             if (current.active !== !!item.active)
                 candidateModel.setProperty(pos, "active", !!item.active)
+            if (current.failed !== !!item.failed)
+                candidateModel.setProperty(pos, "failed", !!item.failed)
         }
     }
 
@@ -1846,6 +1858,7 @@ Item {
                                     required property string label
                                     required property string title
                                     required property bool active
+                                    required property bool failed
 
                                     readonly property bool selectable: !page.episodeSearchBusy
                                         && page.backend !== null
@@ -1854,12 +1867,16 @@ Item {
                                     width: ListView.view.width
                                     height: 42
                                     radius: page.theme.radiusControl
-                                    color: candidateRow.active
-                                        ? page.theme.mediaSelected
-                                        : (candidateHover.hovered && candidateRow.selectable
-                                            ? page.theme.mediaHover : "transparent")
+                                    opacity: candidateRow.failed ? 0.45 : 1
+                                    color: candidateRow.failed
+                                        ? "transparent"
+                                        : (candidateRow.active
+                                            ? page.theme.mediaSelected
+                                            : (candidateHover.hovered
+                                                    && candidateRow.selectable
+                                                ? page.theme.mediaHover : "transparent"))
                                     border.width: 1
-                                    border.color: candidateRow.active
+                                    border.color: candidateRow.active && !candidateRow.failed
                                         ? Qt.rgba(page.theme.accent.r, page.theme.accent.g,
                                                   page.theme.accent.b, 0.78)
                                         : page.theme.mediaBorder
@@ -1867,13 +1884,13 @@ Item {
                                     HoverHandler {
                                         id: candidateHover
                                         cursorShape: candidateRow.selectable
-                                            && !candidateRow.active
+                                            && !candidateRow.active && !candidateRow.failed
                                             ? Qt.PointingHandCursor : Qt.ArrowCursor
                                     }
 
                                     TapHandler {
                                         enabled: candidateRow.selectable
-                                            && !candidateRow.active
+                                            && !candidateRow.active && !candidateRow.failed
                                         onTapped: page.chooseSource(
                                             candidateRow.candidateIndex)
                                     }
@@ -1890,9 +1907,11 @@ Item {
                                             Layout.alignment: Qt.AlignVCenter
                                             radius: 8
                                             color: candidateRow.active
+                                                    && !candidateRow.failed
                                                 ? page.theme.accent : "transparent"
                                             border.width: 1.2
                                             border.color: candidateRow.active
+                                                    && !candidateRow.failed
                                                 ? page.theme.accent
                                                 : page.theme.mediaTextMuted
 
@@ -1901,6 +1920,7 @@ Item {
                                                 width: 10
                                                 height: 10
                                                 visible: candidateRow.active
+                                                    && !candidateRow.failed
                                                 name: "check"
                                                 color: page.theme.accentForeground
                                             }
@@ -1915,10 +1935,12 @@ Item {
                                                 Layout.fillWidth: true
                                                 text: candidateRow.label
                                                 color: candidateRow.active
+                                                        && !candidateRow.failed
                                                     ? page.theme.mediaText
                                                     : page.theme.mediaTextMuted
                                                 font.pixelSize: page.theme.fontMeta
                                                 font.weight: candidateRow.active
+                                                        && !candidateRow.failed
                                                     ? Font.Medium : Font.Normal
                                                 elide: Text.ElideRight
                                             }
@@ -1935,8 +1957,9 @@ Item {
 
                                         Label {
                                             Layout.alignment: Qt.AlignVCenter
-                                            visible: candidateRow.active
-                                            text: "当前"
+                                            visible: candidateRow.failed
+                                                || candidateRow.active
+                                            text: candidateRow.failed ? "不可用" : "当前"
                                             color: page.theme.mediaTextMuted
                                             font.pixelSize: page.theme.fontCaption
                                         }
@@ -3053,18 +3076,19 @@ Item {
                 readonly property string providerIconUrl:
                     page.sourceIconUrl(modelData.iconUrl)
 
-                text: modelData.label
+                text: modelData.failed
+                    ? modelData.label + "（不可用）" : modelData.label
                 elideText: true
                 sectionHeader: isHeader
                 nested: !!modelData.indent
                 icon.source: providerIconUrl
                 icon.width: isHeader && providerIconUrl.length > 0 ? 16 : 0
                 icon.height: isHeader && providerIconUrl.length > 0 ? 16 : 0
-                enabled: !isHeader
+                enabled: !isHeader && !modelData.failed
                 checkable: !isHeader
                 checked: !isHeader && !!modelData.active
                 onTriggered: {
-                    if (!isHeader)
+                    if (!isHeader && !modelData.failed)
                         page.chooseSource(modelData.candidateIndex)
                 }
             }

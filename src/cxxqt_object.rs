@@ -736,6 +736,8 @@ struct AutoPlan {
     /// 搜索仍在进行；当前候选耗尽时先等待后续结果而不是直接停止。
     search_pending: bool,
     tried_keys: HashSet<String>,
+    /// 本次播放中已经播放失败的流媒体候选；仅用于当前播放会话。
+    failed_keys: HashSet<String>,
     current_key: Option<String>,
 }
 
@@ -1029,6 +1031,7 @@ impl PlayerRust {
         self.pikpak_proxy.take();
         self.playback_source.clear();
         self.error = QString::from(reason.as_str());
+        self.mark_current_stream_failed();
         let can_advance = self.auto_plan.as_mut().is_some_and(|plan| {
             if plan.preview {
                 return false;
@@ -1096,6 +1099,32 @@ impl PlayerRust {
         self.sources_json = QString::from("[]");
     }
 
+    /// 标记当前播放候选为失败的流媒体源，供界面标灰并阻止再次选择。
+    ///
+    /// 失败记录只保存在当前 `AutoPlan` 中：切换剧集或重新选择播放会重建计划，
+    /// 不会影响之后的播放。
+    fn mark_current_stream_failed(&mut self) -> bool {
+        let inserted = {
+            let Some(plan) = self.auto_plan.as_mut() else {
+                return false;
+            };
+            let Some(key) = plan.current_key.clone() else {
+                return false;
+            };
+            let is_stream = plan.candidates.iter().any(|candidate| {
+                candidate.key == key && ani_source::is_stream_uri(&candidate.source)
+            });
+            if !is_stream {
+                return false;
+            }
+            plan.failed_keys.insert(key)
+        };
+        if inserted {
+            self.refresh_auto_props();
+        }
+        inserted
+    }
+
     fn refresh_auto_props(&mut self) {
         let Some(plan) = self.auto_plan.as_ref() else {
             self.can_try_next_source = false;
@@ -1110,12 +1139,18 @@ impl PlayerRust {
         } else {
             None
         };
-        self.can_try_next_source = plan.index + 1 < plan.candidates.len();
+        self.can_try_next_source = plan
+            .candidates
+            .iter()
+            .enumerate()
+            .skip(plan.index.saturating_add(1))
+            .any(|(_, candidate)| !plan.failed_keys.contains(&candidate.key));
         let items = plan
             .candidates
             .iter()
             .enumerate()
             .map(|(index, candidate)| {
+                let failed = plan.failed_keys.contains(&candidate.key);
                 serde_json::json!({
                     "index": index,
                     "key": candidate.key,
@@ -1131,6 +1166,7 @@ impl PlayerRust {
                     } else {
                         index == plan.index
                     },
+                    "failed": failed,
                 })
             })
             .collect::<Vec<_>>();
@@ -1724,6 +1760,7 @@ impl PlayerRust {
                         .auto_plan
                         .as_ref()
                         .is_some_and(|plan| plan.phase == AutoPhase::Starting);
+                    self.mark_current_stream_failed();
                     if let Some(session) = self.bt.take() {
                         session.stop();
                     }
@@ -1906,6 +1943,7 @@ impl PlayerRust {
                             self.current = None;
                             self.error = QString::from(reason.as_str());
                             self.status = QString::from("流媒体播放失败");
+                            self.mark_current_stream_failed();
                             if self
                                 .auto_plan
                                 .as_ref()
@@ -1922,6 +1960,7 @@ impl PlayerRust {
                     self.current = None;
                     self.error = QString::from(reason.as_str());
                     self.status = QString::from("流媒体解析失败");
+                    self.mark_current_stream_failed();
                     if self
                         .auto_plan
                         .as_ref()
@@ -1979,6 +2018,7 @@ impl PlayerRust {
             self.current = None;
             self.has_video = false;
             self.buffering = false;
+            self.mark_current_stream_failed();
             let auto_starting = self
                 .auto_plan
                 .as_ref()
@@ -2050,6 +2090,7 @@ impl PlayerRust {
             if let Some(plan) = self.auto_plan.as_mut() {
                 plan.stage_deadline = None;
             }
+            self.mark_current_stream_failed();
             effects.auto_advance = Some(String::from("当前资源没有数据，可以手动换源"));
             changed = true;
         }
@@ -2648,6 +2689,7 @@ impl qobject::Player {
                 auto_select: true,
                 search_pending: false,
                 tried_keys: HashSet::new(),
+                failed_keys: HashSet::new(),
                 current_key: None,
             });
             rust.refresh_auto_props();
@@ -2728,6 +2770,30 @@ impl qobject::Player {
         base.meta.resource_title = planned_source_title(&candidates[0]);
         {
             let mut rust = self.as_mut().rust_mut();
+            let carried_failed = rust
+                .auto_plan
+                .as_ref()
+                .filter(|plan| {
+                    plan.base.meta.subject_id == base.meta.subject_id
+                        && (plan.base.meta.episode - base.meta.episode).abs() < 0.01
+                        && plan.base.meta.episode_type == base.meta.episode_type
+                })
+                .map(|plan| plan.failed_keys.clone())
+                .unwrap_or_default();
+            let failed_keys = carried_failed
+                .into_iter()
+                .filter(|key| {
+                    candidates
+                        .iter()
+                        .any(|candidate| candidate.key.as_str() == key.as_str())
+                })
+                .collect();
+            let playing_key = rust.current.as_ref().and_then(|context| {
+                candidates
+                    .iter()
+                    .find(|candidate| candidate.source == context.meta.source)
+                    .map(|candidate| candidate.key.clone())
+            });
             rust.auto_plan = Some(AutoPlan {
                 base,
                 candidates,
@@ -2740,7 +2806,8 @@ impl qobject::Player {
                 auto_select: false,
                 search_pending: false,
                 tried_keys: HashSet::new(),
-                current_key: None,
+                failed_keys,
+                current_key: playing_key,
             });
             rust.refresh_auto_props();
         }
@@ -2857,11 +2924,10 @@ impl qobject::Player {
                 }
                 if plan.auto_select {
                     let tried = &plan.tried_keys;
-                    if let Some(index) = plan
-                        .candidates
-                        .iter()
-                        .position(|candidate| !tried.contains(&candidate.key))
-                    {
+                    let failed = &plan.failed_keys;
+                    if let Some(index) = plan.candidates.iter().position(|candidate| {
+                        !tried.contains(&candidate.key) && !failed.contains(&candidate.key)
+                    }) {
                         plan.stage_deadline = None;
                         Action::Start(index)
                     } else if plan.search_pending {
@@ -2953,14 +3019,13 @@ impl qobject::Player {
                     }
                 }
                 plan.search_pending = search_pending;
-                let next = if plan.auto_select
-                    && !plan.preview
-                    && plan.phase == AutoPhase::Stopped
+                let next = if plan.auto_select && !plan.preview && plan.phase == AutoPhase::Stopped
                 {
                     let tried = &plan.tried_keys;
-                    plan.candidates
-                        .iter()
-                        .position(|candidate| !tried.contains(&candidate.key))
+                    let failed = &plan.failed_keys;
+                    plan.candidates.iter().position(|candidate| {
+                        !tried.contains(&candidate.key) && !failed.contains(&candidate.key)
+                    })
                 } else {
                     None
                 };
@@ -2989,11 +3054,18 @@ impl qobject::Player {
             let Some(plan) = rust.auto_plan.as_mut() else {
                 return;
             };
-            if plan.index + 1 >= plan.candidates.len() {
+            let next = plan
+                .candidates
+                .iter()
+                .enumerate()
+                .skip(plan.index.saturating_add(1))
+                .find(|(_, candidate)| !plan.failed_keys.contains(&candidate.key))
+                .map(|(index, _)| index);
+            let Some(next) = next else {
                 return;
-            }
+            };
             plan.auto_select = false;
-            plan.index + 1
+            next
         };
         self.as_mut().start_auto_candidate(next, None);
         self.as_mut().notify();
@@ -3009,7 +3081,10 @@ impl qobject::Player {
             let Some(plan) = rust.auto_plan.as_mut() else {
                 return;
             };
-            if index >= plan.candidates.len() {
+            let Some(candidate) = plan.candidates.get(index) else {
+                return;
+            };
+            if plan.failed_keys.contains(&candidate.key) {
                 return;
             }
             plan.auto_select = false;
@@ -3051,11 +3126,21 @@ impl qobject::Player {
 
     fn open_stream_resolve(mut self: Pin<&mut Self>, source: String, context: PlaybackContext) {
         let Some(stream) = ani_source::decode_stream_uri(&source) else {
-            let mut rust = self.as_mut().rust_mut();
-            rust.error = QString::from("流媒体候选地址无效");
-            rust.status = QString::from("流媒体解析失败");
-            drop(rust);
-            self.as_mut().notify();
+            let auto_starting = {
+                let mut rust = self.as_mut().rust_mut();
+                rust.error = QString::from("流媒体候选地址无效");
+                rust.status = QString::from("流媒体解析失败");
+                rust.mark_current_stream_failed();
+                rust.auto_plan
+                    .as_ref()
+                    .is_some_and(|plan| plan.phase == AutoPhase::Starting)
+            };
+            if auto_starting {
+                self.as_mut()
+                    .advance_auto(String::from("流媒体候选地址无效"));
+            } else {
+                self.as_mut().notify();
+            }
             return;
         };
         if let Err(reason) = embed::available() {
