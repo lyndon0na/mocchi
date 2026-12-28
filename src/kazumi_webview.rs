@@ -41,12 +41,20 @@ struct SniffResponse {
     #[serde(default)]
     url: String,
     #[serde(default)]
+    headers: Vec<(String, String)>,
+    #[serde(default)]
     error: String,
     #[serde(default)]
     unavailable: bool,
 }
 
-pub fn sniff(page_url: &str, headers: &[(String, String)]) -> Result<String, SniffError> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SniffTarget {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+}
+
+pub fn sniff(page_url: &str, headers: &[(String, String)]) -> Result<SniffTarget, SniffError> {
     let url = CString::new(page_url)
         .map_err(|_| SniffError::Unavailable)?;
     let headers_json = serde_json::to_string(headers)
@@ -72,7 +80,10 @@ pub fn sniff(page_url: &str, headers: &[(String, String)]) -> Result<String, Sni
                 "WebView 嗅探返回了无效的视频地址".to_owned(),
             ));
         }
-        return Ok(url);
+        return Ok(SniffTarget {
+            url,
+            headers: response.headers,
+        });
     }
     let message = response.error.trim();
     let message = if message.is_empty() {

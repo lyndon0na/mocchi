@@ -8,8 +8,10 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QJsonValue>
+#include <QList>
 #include <QMetaObject>
 #include <QObject>
+#include <QPair>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QString>
@@ -55,12 +57,14 @@ struct SniffOutcome {
     bool ok = false;
     bool unavailable = false;
     std::string url;
+    std::vector<std::pair<std::string, std::string>> headers;
     std::string error;
 };
 
 struct SniffJob {
     QString page_url;
     QString user_agent;
+    QList<QPair<QString, QString>> headers;
     int timeout_ms = kDefaultTimeoutMs;
     std::atomic<bool> abandoned{false};
     std::mutex mutex;
@@ -339,6 +343,44 @@ bool isHttpUrl(const QUrl &url) {
     return scheme == QLatin1String("http") || scheme == QLatin1String("https");
 }
 
+bool keepRequestHeader(const QByteArray &raw_name) {
+    const QByteArray name = raw_name.trimmed().toLower();
+    if (name.isEmpty() || name.startsWith(":")) {
+        return false;
+    }
+    if (name.startsWith("sec-")) {
+        return false;
+    }
+    static const char *const kDropped[] = {
+        "host", "connection", "content-length", "content-type", "transfer-encoding",
+        "upgrade-insecure-requests", "accept", "accept-encoding", "accept-language",
+        "cache-control", "pragma", "range", "if-range", "if-none-match",
+        "if-modified-since", "te", "trailer", "expect"};
+    for (const char *dropped : kDropped) {
+        if (name == dropped) {
+            return false;
+        }
+    }
+    return true;
+}
+
+QList<QPair<QString, QString>> capturedRequestHeaders(QWebEngineUrlRequestInfo &info)
+{
+    QList<QPair<QString, QString>> captured;
+    const QHash<QByteArray, QByteArray> headers = info.httpHeaders();
+    for (auto it = headers.cbegin(); it != headers.cend(); ++it) {
+        if (it.value().isEmpty() || it.value().size() > 4096 || !keepRequestHeader(it.key())) {
+            continue;
+        }
+        const QString name = QString::fromLatin1(it.key()).trimmed();
+        const QString value = QString::fromLatin1(it.value()).trimmed();
+        if (!name.isEmpty() && !value.isEmpty()) {
+            captured.append(qMakePair(name, value));
+        }
+    }
+    return captured;
+}
+
 QString matchEmbeddedMedia(const QString &text) {
     if (text.isEmpty()) {
         return QString();
@@ -398,6 +440,14 @@ char *outcomeJson(const SniffOutcome &outcome) {
     object.insert(QStringLiteral("ok"), outcome.ok);
     if (outcome.ok) {
         object.insert(QStringLiteral("url"), QString::fromStdString(outcome.url));
+        QJsonArray headers;
+        for (const auto &header : outcome.headers) {
+            QJsonArray pair;
+            pair.append(QString::fromStdString(header.first));
+            pair.append(QString::fromStdString(header.second));
+            headers.append(pair);
+        }
+        object.insert(QStringLiteral("headers"), headers);
     } else {
         object.insert(QStringLiteral("unavailable"), outcome.unavailable);
         object.insert(QStringLiteral("error"), QString::fromStdString(outcome.error));
@@ -416,13 +466,16 @@ class KazumiWebSniffer;
 
 class SniffInterceptor : public QWebEngineUrlRequestInterceptor {
 public:
-    SniffInterceptor(KazumiWebSniffer *owner, quint64 generation)
-        : m_owner(owner), m_generation(generation) {}
+    SniffInterceptor(KazumiWebSniffer *owner,
+                     quint64 generation,
+                     QList<QPair<QString, QString>> headers)
+        : m_owner(owner), m_generation(generation), m_headers(std::move(headers)) {}
     void interceptRequest(QWebEngineUrlRequestInfo &info) override;
 
 private:
     KazumiWebSniffer *m_owner;
     quint64 m_generation;
+    QList<QPair<QString, QString>> m_headers;
 };
 
 class AniKazumiWebPage : public QWebEnginePage {
@@ -476,11 +529,15 @@ public:
         startNext();
     }
 
-    void postInterceptedCandidate(quint64 generation, const QString &url)
+    void postInterceptedCandidate(quint64 generation,
+                                  const QString &url,
+                                  const QList<QPair<QString, QString>> &headers)
     {
         QMetaObject::invokeMethod(
             this,
-            [this, generation, url]() { handleInterceptedCandidate(generation, url); },
+            [this, generation, url, headers]() {
+                handleInterceptedCandidate(generation, url, headers);
+            },
             Qt::QueuedConnection);
     }
 
@@ -556,7 +613,7 @@ private:
         m_profile->setHttpUserAgent(user_agent);
         m_profile->setHttpCacheType(QWebEngineProfile::MemoryHttpCache);
         m_profile->setPersistentCookiesPolicy(QWebEngineProfile::NoPersistentCookies);
-        m_interceptor = new SniffInterceptor(this, m_generation);
+        m_interceptor = new SniffInterceptor(this, m_generation, job->headers);
         m_profile->setUrlRequestInterceptor(m_interceptor);
         m_page = new AniKazumiWebPage(m_profile, this);
         m_page->setAudioMuted(true);
@@ -624,12 +681,14 @@ private:
         page->scripts().insert(script);
     }
 
-    void handleInterceptedCandidate(quint64 generation, const QString &url)
+    void handleInterceptedCandidate(quint64 generation,
+                                    const QString &url,
+                                    const QList<QPair<QString, QString>> &headers)
     {
         if (m_active_job == nullptr || generation != m_generation) {
             return;
         }
-        considerDirectCandidate(url);
+        considerDirectCandidate(url, headers);
     }
 
     void handleConsoleMessage(const QString &message)
@@ -649,11 +708,12 @@ private:
         if (kind == QLatin1String("iframe")) {
             considerNestedCandidate(url);
         } else if (kind == QLatin1String("media") || kind == QLatin1String("playlist")) {
-            considerDirectCandidate(url);
+            considerDirectCandidate(url, QList<QPair<QString, QString>>());
         }
     }
 
-    void considerDirectCandidate(const QString &raw)
+    void considerDirectCandidate(const QString &raw,
+                                 const QList<QPair<QString, QString>> &headers)
     {
         if (m_active_job == nullptr) {
             return;
@@ -666,7 +726,7 @@ private:
         if (!isHttpUrl(url)) {
             return;
         }
-        finishActive(true, false, url.toString(), QString());
+        finishActive(true, false, url.toString(), QString(), headers);
     }
 
     void considerNestedCandidate(const QString &raw)
@@ -680,16 +740,20 @@ private:
         }
         const QUrl direct(trimmed);
         if (isHttpUrl(direct) && hasMediaExtension(direct.path())) {
-            considerDirectCandidate(trimmed);
+            considerDirectCandidate(trimmed, QList<QPair<QString, QString>>());
             return;
         }
         const QString found = extractNestedMediaUrl(trimmed);
         if (!found.isEmpty()) {
-            considerDirectCandidate(found);
+            considerDirectCandidate(found, QList<QPair<QString, QString>>());
         }
     }
 
-    void finishActive(bool ok, bool unavailable, const QString &url, const QString &error)
+    void finishActive(bool ok,
+                      bool unavailable,
+                      const QString &url,
+                      const QString &error,
+                      const QList<QPair<QString, QString>> &headers = QList<QPair<QString, QString>>())
     {
         if (m_active_job == nullptr) {
             return;
@@ -701,6 +765,9 @@ private:
         outcome.ok = ok;
         outcome.unavailable = unavailable;
         outcome.url = url.toStdString();
+        for (const auto &header : headers) {
+            outcome.headers.emplace_back(header.first.toStdString(), header.second.toStdString());
+        }
         outcome.error = error.toStdString();
         job->finish(std::move(outcome));
         QTimer::singleShot(0, this, [this]() { startNext(); });
@@ -758,6 +825,22 @@ void SniffInterceptor::interceptRequest(QWebEngineUrlRequestInfo &info)
         return;
     }
 
+    const QList<QPair<QString, QString>> captured = capturedRequestHeaders(info);
+    for (const auto &header : m_headers) {
+        const QString name = header.first.trimmed();
+        const QString value = header.second.trimmed();
+        if (name.isEmpty() || value.isEmpty()) {
+            continue;
+        }
+        if (name.compare(QLatin1String("user-agent"), Qt::CaseInsensitive) == 0
+            || name.compare(QLatin1String("host"), Qt::CaseInsensitive) == 0
+            || name.compare(QLatin1String("content-length"), Qt::CaseInsensitive) == 0
+            || name.compare(QLatin1String("range"), Qt::CaseInsensitive) == 0) {
+            continue;
+        }
+        info.setHttpHeader(name.toLatin1(), value.toUtf8());
+    }
+
     bool candidate = hasMediaExtension(url.path());
     if (!candidate && !isStaticAssetPath(url.path())) {
         const QHash<QByteArray, QByteArray> headers = info.httpHeaders();
@@ -772,7 +855,7 @@ void SniffInterceptor::interceptRequest(QWebEngineUrlRequestInfo &info)
         }
     }
     if (candidate) {
-        m_owner->postInterceptedCandidate(m_generation, text);
+        m_owner->postInterceptedCandidate(m_generation, text, captured);
     }
 }
 
@@ -842,6 +925,7 @@ extern "C" char *ani_kazumi_webview_sniff(const char *page_url,
     }
 
     QString user_agent;
+    QList<QPair<QString, QString>> request_headers;
     QJsonParseError parse_error{};
     const QJsonDocument headers_document =
         QJsonDocument::fromJson(QByteArray(headers_json != nullptr ? headers_json : ""), &parse_error);
@@ -852,11 +936,14 @@ extern "C" char *ani_kazumi_webview_sniff(const char *page_url,
             if (pair.size() < 2) {
                 continue;
             }
-            if (pair.at(0).toString().compare(QLatin1String("user-agent"), Qt::CaseInsensitive) == 0) {
-                const QString value = pair.at(1).toString().trimmed();
-                if (!value.isEmpty()) {
-                    user_agent = value;
-                }
+            const QString name = pair.at(0).toString().trimmed();
+            const QString value = pair.at(1).toString().trimmed();
+            if (name.isEmpty() || value.isEmpty()) {
+                continue;
+            }
+            request_headers.append(qMakePair(name, value));
+            if (name.compare(QLatin1String("user-agent"), Qt::CaseInsensitive) == 0) {
+                user_agent = value;
             }
         }
     }
@@ -864,6 +951,7 @@ extern "C" char *ani_kazumi_webview_sniff(const char *page_url,
     auto job = std::make_shared<SniffJob>();
     job->page_url = page.toString();
     job->user_agent = user_agent;
+    job->headers = request_headers;
     job->timeout_ms = timeout_ms > 0 ? timeout_ms : kDefaultTimeoutMs;
     const int effective_timeout = job->timeout_ms;
 

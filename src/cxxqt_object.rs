@@ -95,6 +95,7 @@ pub mod qobject {
         #[qproperty(f64, bt_picker_hint, cxx_name = "btPickerHint", READ, NOTIFY = changed)]
         #[qproperty(bool, bt_picker_visible, cxx_name = "btPickerVisible", READ, NOTIFY = changed)]
         #[qproperty(bool, resolving, READ, NOTIFY = changed)]
+        #[qproperty(bool, stream_resolving, cxx_name = "streamResolving", READ, NOTIFY = changed)]
         #[qproperty(QString, resolve_status, cxx_name = "resolveStatus", READ, NOTIFY = changed)]
         #[qproperty(i32, context_subject_id, cxx_name = "contextSubjectId", READ, NOTIFY = changed)]
         #[qproperty(f64, context_episode, cxx_name = "contextEpisode", READ, NOTIFY = changed)]

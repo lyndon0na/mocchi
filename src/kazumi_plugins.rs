@@ -195,16 +195,43 @@ fn resolve_kazumi_stream(
                 Err(_) => return Err(static_error),
             };
             match crate::kazumi_webview::sniff(&request.page_url, &request.headers) {
-                Ok(url) => Ok(StreamTarget {
-                    url,
-                    headers: request.headers,
-                }),
+                Ok(target) => {
+                    let mut headers = request.headers;
+                    for (name, value) in target.headers {
+                        merge_header(&mut headers, &name, &value);
+                    }
+                    Ok(StreamTarget {
+                        url: target.url,
+                        headers,
+                    })
+                }
                 Err(crate::kazumi_webview::SniffError::Unavailable) => Err(static_error),
                 Err(crate::kazumi_webview::SniffError::Failed(reason)) => {
                     Err(SourceError::Parse(reason))
                 }
             }
         }
+    }
+}
+
+fn merge_header(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
+    let name = name.trim();
+    let value = value.trim();
+    let valid_name = !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte > 0x20 && byte != b':' && byte < 0x7f);
+    let valid_value = !value.is_empty() && !value.chars().any(char::is_control);
+    if !valid_name || !valid_value {
+        return;
+    }
+    if let Some((_, existing)) = headers
+        .iter_mut()
+        .find(|(existing, _)| existing.eq_ignore_ascii_case(name))
+    {
+        *existing = value.to_owned();
+    } else {
+        headers.push((name.to_owned(), value.to_owned()));
     }
 }
 

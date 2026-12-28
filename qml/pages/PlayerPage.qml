@@ -304,7 +304,7 @@ Item {
     }
     readonly property string loadingResolveDetail: {
         if (loadingResolveActive)
-            return qsTr("PikPak 播放")
+            return backend.streamResolving ? qsTr("流媒体播放") : qsTr("PikPak 播放")
         if (loadingCacheActive)
             return qsTr("BT 播放")
         if (episodeSearchBusy)
@@ -315,7 +315,7 @@ Item {
         if (loadingCacheActive && backend !== null && backend.btStatus.length > 0)
             return backend.btStatus
         if (loadingResolveActive)
-            return qsTr("等待取链")
+            return backend.streamResolving ? qsTr("等待直链") : qsTr("等待取链")
         if (episodeSearchBusy)
             return qsTr("等待候选")
         return ""
