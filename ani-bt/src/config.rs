@@ -15,11 +15,8 @@ pub struct Config {
 
 impl Config {
     pub fn from_env() -> Self {
-        let cache_root = std::env::var_os("ANI_BT_CACHE_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(default_cache_root);
-        let download_dir = std::env::var_os("ANI_BT_DOWNLOAD_DIR")
-            .map(PathBuf::from)
+        let cache_root = ani_xdg::env_path("ANI_BT_CACHE_DIR").unwrap_or_else(ani_xdg::cache_dir);
+        let download_dir = ani_xdg::env_path("ANI_BT_DOWNLOAD_DIR")
             .unwrap_or_else(|| cache_root.join("bt"));
         let meta_dir = cache_root.join("meta");
         let subtitle_dir = cache_root.join("subs");
@@ -52,16 +49,6 @@ impl Config {
         std::fs::create_dir_all(&self.meta_dir)
             .map_err(|err| format!("无法创建种子缓存目录 {}：{err}", self.meta_dir.display()))
     }
-}
-
-fn default_cache_root() -> PathBuf {
-    if let Some(dir) = std::env::var_os("XDG_CACHE_HOME") {
-        return PathBuf::from(dir).join("ani-qt");
-    }
-    if let Some(home) = std::env::var_os("HOME") {
-        return PathBuf::from(home).join(".cache/ani-qt");
-    }
-    std::env::temp_dir().join("ani-qt")
 }
 
 fn parse_tags(value: &str) -> Vec<String> {

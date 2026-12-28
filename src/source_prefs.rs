@@ -67,7 +67,7 @@ pub struct SourcePrefsStore {
 
 impl SourcePrefsStore {
     pub fn new() -> Self {
-        Self::at(store::state_path(
+        Self::at(store::config_path(
             "ANI_SOURCE_PREFS_FILE",
             "source-prefs.json",
         ))

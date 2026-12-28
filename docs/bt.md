@@ -62,9 +62,9 @@
   按磁盘上实际落盘的数据区间显示；PikPak 流式播放显示代理 / mpv 的真实缓冲区间。
 - 字幕按同名文件、集数、目录和 `ANI_SUB_LANG` 排序；`signs` / `song` / `forced`
   会排在完整对话字幕之后。
-- 首次解析成功后会把 `.torrent` 元数据写到 `~/.cache/ani-qt/meta`，续播直接
+- 首次解析成功后会把 `.torrent` 元数据写到 `$XDG_CACHE_HOME/ani-qt/meta`，续播直接
   加载，不再重新等 peer / DHT；元数据最多保留 256 条。
 - 首次播放且磁力没有 peer / tracker 时仍会停在「获取种子信息」，可以点「停止」
   退出。
-- 视频与字幕缓存不会自动清理；需要时删除 `~/.cache/ani-qt/bt` 与
-  `~/.cache/ani-qt/subs`。
+- 视频与字幕缓存不会自动清理；需要时删除 `$XDG_CACHE_HOME/ani-qt/bt` 与
+  `$XDG_CACHE_HOME/ani-qt/subs`。

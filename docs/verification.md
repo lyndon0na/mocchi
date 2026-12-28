@@ -26,6 +26,9 @@
   检查。
 - 观看历史测试只使用临时目录，不读写真实用户历史；真实续播仍需在 KDE Wayland
   下用本地文件 / BT 资源手动验收。
+- `ani-xdg` 单测覆盖自定义 XDG 目录与空值 / 相对路径回退，`store` 与 Bangumi
+  快照测试覆盖旧配置和队列迁移；仍建议手动设置 `XDG_CONFIG_HOME`、
+  `XDG_CACHE_HOME`、`XDG_STATE_HOME` 各启动一次，确认文件只写入对应目录。
 - 真实 OAuth、我的收藏和 KDE Wayland 播放仍需本人账号与真机手动验证；mock 结果
   不算真机验收。
 - Flatpak 构建成功只验证离线依赖与安装树，不验证沙箱行为；仍需安装产物后手动

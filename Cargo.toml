@@ -9,6 +9,7 @@ license = "GPL-3.0-or-later"
 ani-bt = { path = "ani-bt" }
 ani-pikpak = { path = "ani-pikpak" }
 ani-source = { path = "ani-source" }
+ani-xdg = { path = "ani-xdg" }
 ashpd = "0.11"
 cxx = "1"
 cxx-qt = "0.10"
@@ -47,7 +48,7 @@ tempfile = "3"
 cxx-qt-build = "0.10"
 
 [workspace]
-members = ["ani-bt", "ani-pikpak", "ani-source"]
+members = ["ani-bt", "ani-pikpak", "ani-source", "ani-xdg"]
 resolver = "2"
 
 [patch.crates-io]

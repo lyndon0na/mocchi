@@ -86,7 +86,7 @@
 规则、加入新增规则并清理目录中已移除的规则；单条规则刷新失败时保留已加载内容
 并显示原因，部分失败不会阻止其余规则更新。应用不会自动轮询订阅。
 
-规则和订阅保存在 `$XDG_STATE_HOME/ani-qt/source-kazumi-plugins.json`。独立规则
+规则和订阅保存在 `$XDG_CONFIG_HOME/ani-qt/source-kazumi-plugins.json`。独立规则
 仍可单独启用、停用、刷新和删除。
 
 旧版本按仓库导入时只保存了每条规则的地址；升级后这些规则会继续作为独立规则

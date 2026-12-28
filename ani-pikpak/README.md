@@ -134,7 +134,7 @@ PIKPAK_DETAIL_ID='文件 id' cargo run -p ani-pikpak --example smoke
 可选环境变量：
 
 - `PIKPAK_DEVICE_ID`：固定设备 id；不设置时缓存到
-  `$XDG_CACHE_HOME/ani-pikpak/device-id`（默认 `~/.cache`，文件权限 0600）。
+  `$XDG_STATE_HOME/ani-pikpak/device-id`（默认 `~/.local/state`，文件权限 0600）。
 - `PIKPAK_CAPTCHA_TOKEN`：浏览器完成验证后拿到的 captcha token。
 - `PIKPAK_PARENT_ID`：秒传目标目录 id，默认为根目录。
 - `PIKPAK_PRINT_URL=1`：打印完整播放直链；默认只显示 host，避免把签名链接贴进日志。

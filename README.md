@@ -28,6 +28,7 @@ JSON 作为在线播放源。
 
 - **Linux 原生**：Rust + cxx-qt/QML，视频帧通过 Wayland subsurface 交给合成器，
   不套 Electron，也不另开播放器窗口。
+- **XDG 目录**：配置、缓存、状态与运行时文件分别遵循 XDG Base Directory 规范。
 - **Bangumi 驱动**：探索、搜索、收藏、详情与剧集列表都在应用内完成，已看、评分、
   短评可以回写。
 - **多源自动选源**：按集数、字幕、分辨率和资源标签排序，优先探测 PikPak 缓存，
@@ -184,9 +185,10 @@ cpp/                                Wayland subsurface、mpv 嵌入与平台适�
 ani-bt/                             librqbit 按需串流与本地 Range 服务
 ani-pikpak/                         磁力解析、秒传与取链
 ani-source/                         多站 RSS 聚合、Kazumi 规则与流媒体解析
+ani-xdg/                            XDG Base Directory 路径解析
 ```
 
-根 crate 依赖三个独立 crate，三个 crate 不反向依赖界面或 QML。
+根 crate 依赖三个业务 crate 与 `ani-xdg`，这些 crate 不反向依赖界面或 QML。
 
 ## 验证
 

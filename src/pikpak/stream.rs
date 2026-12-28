@@ -403,15 +403,7 @@ impl RangeProxy {
 }
 
 fn stream_cache_dir() -> PathBuf {
-    let root = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .map(|home| home.join(".cache"))
-        })
-        .unwrap_or_else(std::env::temp_dir);
-    root.join("ani-qt").join("stream")
+    ani_xdg::cache_dir().join("stream")
 }
 
 fn prepare_file(path: &Path, size: u64) -> Result<(File, PathBuf), String> {

@@ -40,9 +40,9 @@ ani-source   ani-pikpak   ani-bt
   搜索聚合     账号/秒传/取链   BT 选片/下载/Range 流
 ```
 
-依赖方向是单向的：根 crate 依赖三个独立 crate，三个 crate 不反向依赖界面、
-QML 或根 crate。`ani-bt` / `ani-pikpak` / `ani-source` 内部不启动 mpv，也不
-读写用户界面状态。
+依赖方向是单向的：根 crate 依赖三个业务 crate 与 `ani-xdg`，各库不反向依赖
+界面、QML 或根 crate。`ani-bt` / `ani-pikpak` / `ani-source` 内部不启动 mpv，
+也不读写用户界面状态；需要落盘的目录统一经 `ani-xdg` 解析。
 
 ### 2.1 主要模块
 
@@ -324,7 +324,23 @@ QML 只画控制条、标题、加载环等 2D 内容；窗口背景透明，视
 
 钥匙串不可用时会话操作直接失败并提示，不会写明文文件。
 
-### 6.2 state 目录
+### 6.2 config 目录
+
+默认根目录为 `$XDG_CONFIG_HOME/ani-qt`，未设置时为 `~/.config/ani-qt`：
+
+| 文件 | 内容 |
+| --- | --- |
+| `player.json` | 音量、静音、倍速、字幕样式、语言偏好等 |
+| `source-prefs.json` | 搜源站开关 |
+| `source-kazumi-plugins.json` | Kazumi 规则插件、仓库订阅、启用状态与最近错误 |
+
+旧版本放在 state 目录的 `player.json`、`source-prefs.json` 与
+`source-kazumi-plugins.json` 会在首次启动时自动迁移到 config 目录；
+`pikpak/file-ids.json` 会迁移到 cache 目录，Bangumi 的
+`bangumi/v1/pending-episode-watches.json` 与
+`bangumi/v1/local-episode-watches.json` 会迁移到 state 目录。
+
+### 6.3 state 目录
 
 默认根目录为 `$XDG_STATE_HOME/ani-qt`，未设置时为 `~/.local/state/ani-qt`：
 
@@ -332,30 +348,34 @@ QML 只画控制条、标题、加载环等 2D 内容；窗口背景透明，视
 | --- | --- |
 | `playback.json` | 观看历史、播放位置、来源与完成状态 |
 | `downloads.json` | 后台下载任务记录 |
-| `player.json` | 音量、静音、倍速、字幕样式、语言偏好等 |
 | `search-history.json` | 最近 8 条搜索词 |
 | `home-hidden.json` | 首页手动移除的条目与隐藏时间 |
 | `pikpak/device-id` | PikPak 设备 id（权限 0600） |
-| `pikpak/file-ids.json` | 临时文件 id 缓存 |
-| `source-kazumi-plugins.json` | Kazumi 规则插件、仓库订阅、启用状态与最近错误 |
+| `bangumi/v1/pending-episode-watches.json` | 断网时待同步的已看操作 |
+| `bangumi/v1/local-episode-watches.json` | 未收藏条目的本机已看记录 |
 
-### 6.3 cache 目录
+### 6.4 cache 目录
 
 默认根目录为 `$XDG_CACHE_HOME/ani-qt`：
 
 | 路径 | 内容 |
 | --- | --- |
-| `bangumi/v1/` | Bangumi API 缓存、会话快照、待同步记录、AniList 映射与时刻 |
+| `bangumi/v1/` | Bangumi API 缓存、会话快照、AniList 映射与时刻 |
 | `bt/` | BT 选择性下载的视频与字幕 |
 | `meta/` | `.torrent` 元数据缓存（最多 256 条） |
 | `subs/` | 外挂字幕临时文件 |
 | `shaders/anime4k-v4.0.1/` | 内置 Anime4K 着色器 |
 | `qml-network/` | Qt 网络图片磁盘缓存（上限 256 MB） |
+| `pikpak/file-ids.json` | PikPak 临时文件 id 缓存 |
 
 PikPak 本地串流使用预分配临时文件，打开后立即 unlink，退出时由内核回收；
 优先放 cache 目录，失败时回退系统临时目录。
 
-### 6.4 隐私与日志
+标题栏调色板的临时文件优先写入 `$XDG_RUNTIME_DIR/io.ani.AniQt/titlebar`；
+`XDG_RUNTIME_DIR` 缺失或不安全时回退到临时目录下按 UUID 创建的私有目录，
+退出时清理。
+
+### 6.5 隐私与日志
 
 - 直链和带签名的 URL 不写日志；`mask_url` 只保留主机名。
 - 观看历史的 source key 使用类型前缀 + FNV-1a 哈希，不暴露完整磁力或 URL。

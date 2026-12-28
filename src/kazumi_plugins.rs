@@ -81,7 +81,7 @@ fn default_enabled() -> bool {
 }
 
 fn kazumi_store_path() -> std::path::PathBuf {
-    store::state_path(
+    store::config_path(
         "ANI_SOURCE_KAZUMI_PLUGINS_FILE",
         "source-kazumi-plugins.json",
     )

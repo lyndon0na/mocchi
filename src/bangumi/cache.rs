@@ -27,33 +27,23 @@ struct Envelope<T> {
     data: T,
 }
 
+#[derive(Clone)]
 pub struct Cache {
     root: PathBuf,
 }
 
 impl Cache {
     pub fn new() -> Self {
-        let root = std::env::var_os("ANI_CACHE_DIR")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("XDG_CACHE_HOME")
-                    .map(PathBuf::from)
-                    .map(|path| path.join("ani-qt").join("bangumi").join("v1"))
-            })
-            .or_else(|| {
-                std::env::var_os("HOME").map(PathBuf::from).map(|path| {
-                    path.join(".cache")
-                        .join("ani-qt")
-                        .join("bangumi")
-                        .join("v1")
-                })
-            })
-            .unwrap_or_else(|| PathBuf::from(".ani-qt-cache"));
+        let root = ani_xdg::env_path("ANI_CACHE_DIR")
+            .unwrap_or_else(|| ani_xdg::cache_dir().join("bangumi").join("v1"));
         Self { root }
     }
 
-    #[cfg(test)]
-    pub fn at(root: impl Into<PathBuf>) -> Self {
+    pub(crate) fn state() -> Self {
+        Self::at(ani_xdg::state_dir().join("bangumi").join("v1"))
+    }
+
+    pub(crate) fn at(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
     }
 

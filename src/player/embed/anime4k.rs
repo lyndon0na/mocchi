@@ -127,20 +127,12 @@ pub(crate) fn option_value(mode: Anime4kMode) -> Result<Option<String>, String> 
 }
 
 fn cache_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("ANI_SHADER_CACHE_DIR") {
-        if !dir.is_empty() {
-            return PathBuf::from(dir);
-        }
+    if let Some(dir) = ani_xdg::env_path("ANI_SHADER_CACHE_DIR") {
+        return dir;
     }
-    let root = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .map(|home| home.join(".cache"))
-        })
-        .unwrap_or_else(|| std::env::temp_dir().join("ani-qt-cache"));
-    root.join("ani-qt").join("shaders").join("anime4k-v4.0.1")
+    ani_xdg::cache_dir()
+        .join("shaders")
+        .join("anime4k-v4.0.1")
 }
 
 fn ensure_shader_files(dir: &Path) -> Result<PathBuf, String> {

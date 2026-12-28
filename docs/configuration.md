@@ -76,6 +76,12 @@ cargo test -p ani-bt
 
 ## 环境变量
 
+应用遵循 XDG Base Directory 规范：`XDG_CONFIG_HOME`、`XDG_CACHE_HOME` 与
+`XDG_STATE_HOME` 为空或不是绝对路径时按未设置处理，分别回退到 `$HOME/.config`、
+`$HOME/.cache` 与 `$HOME/.local/state`。`XDG_RUNTIME_DIR` 仅在目录属于当前用户
+且权限为 `0700` 时使用，否则标题栏调色板回退到临时目录下的私有目录。下文的
+`$XDG_*` 路径均指解析后的目录。
+
 调试用环境变量：
 
 - `ANI_HWDEC`：覆盖 mpv 的 `hwdec`（默认 `auto-safe`；本机硬解不可用时用
@@ -105,13 +111,13 @@ cargo test -p ani-bt
 - `ANI_PIKPAK_DEVICE_FILE`：覆盖设备 id 文件路径（默认
   `$XDG_STATE_HOME/ani-qt/pikpak/device-id`）
 - `ANI_PIKPAK_FILE_IDS_FILE`：覆盖临时文件 id 缓存路径（默认
-  `$XDG_STATE_HOME/ani-qt/pikpak/file-ids.json`）
+  `$XDG_CACHE_HOME/ani-qt/pikpak/file-ids.json`）
 - `ANI_PIKPAK_STREAM=0`：关闭本地多连接代理，直接把 PikPak 直链交给 mpv
 - `ANI_PIKPAK_*`：覆盖 PikPak 端点与客户端身份，见
   [`ani-pikpak/README.md`](../ani-pikpak/README.md)
 - `ANI_CACHE_DIR`：覆盖 Bangumi API / 会话快照 / AniList 缓存根目录（默认
   `$XDG_CACHE_HOME/ani-qt/bangumi/v1`）
-- `ANI_BT_CACHE_DIR`：BT 与字幕缓存根目录（默认 `~/.cache/ani-qt`）
+- `ANI_BT_CACHE_DIR`：BT 与字幕缓存根目录（默认 `$XDG_CACHE_HOME/ani-qt`）
 - `ANI_BT_DOWNLOAD_DIR`：BT 下载内容落盘目录（默认 `<cache>/bt`）
 - `ANI_SUB_LANG`：外挂字幕语言偏好，逗号分隔（默认中文优先；设置页的语言偏好
   优先，自动档认不出系统语言时回退到这里）
@@ -122,20 +128,17 @@ cargo test -p ani-bt
 - `ANI_SOURCE_MIKAN_BASE`：覆盖 Mikan 地址
 - `ANI_SOURCE_NYAA_BASE`：覆盖 Nyaa 地址
 - `ANI_SOURCE_PREFS_FILE`：覆盖搜源开关文件（默认
-  `$XDG_STATE_HOME/ani-qt/source-prefs.json`）
+  `$XDG_CONFIG_HOME/ani-qt/source-prefs.json`）
 - `ANI_SOURCE_KAZUMI_PLUGINS_FILE`：覆盖 Kazumi 规则与订阅文件（默认
-  `$XDG_STATE_HOME/ani-qt/source-kazumi-plugins.json`）
+  `$XDG_CONFIG_HOME/ani-qt/source-kazumi-plugins.json`）
 - `ANI_HISTORY_FILE`：覆盖观看历史文件（默认
-  `$XDG_STATE_HOME/ani-qt/playback.json`，未设置 `XDG_STATE_HOME` 时为
-  `~/.local/state/ani-qt/playback.json`）
+  `$XDG_STATE_HOME/ani-qt/playback.json`）
 - `ANI_DOWNLOADS_FILE`：覆盖后台下载任务文件（默认
   `$XDG_STATE_HOME/ani-qt/downloads.json`）
 - `ANI_PLAYER_PREFS_FILE`：覆盖播放器偏好文件（默认
-  `$XDG_STATE_HOME/ani-qt/player.json`）
+  `$XDG_CONFIG_HOME/ani-qt/player.json`）
 - `ANI_SEARCH_HISTORY_FILE`：覆盖搜索历史文件（默认
   `$XDG_STATE_HOME/ani-qt/search-history.json`）
-- 侧边栏宽度保存在 `$XDG_CONFIG_HOME/ani-qt/ui.ini`（未设置
-  `XDG_CONFIG_HOME` 时为 `~/.config/ani-qt/ui.ini`）
 
 ## 安装桌面文件
 
@@ -146,10 +149,11 @@ SVG。KWin 6.8.4 在 `xdg_toplevel_icon_v1` 上会错误处理半透明像素
 既避开该问题，也消除启动时 `App info not found for 'io.ani.AniQt'` 的 portal 警告：
 
 ```sh
-install -Dm644 packaging/io.ani.AniQt.desktop ~/.local/share/applications/io.ani.AniQt.desktop
-install -Dm644 assets/icon.svg ~/.local/share/icons/hicolor/scalable/apps/io.ani.AniQt.svg
+data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+install -Dm644 packaging/io.ani.AniQt.desktop "$data_home/applications/io.ani.AniQt.desktop"
+install -Dm644 assets/icon.svg "$data_home/icons/hicolor/scalable/apps/io.ani.AniQt.svg"
 kbuildsycoca6 --noincremental
-gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor
+gtk-update-icon-cache -f -t "$data_home/icons/hicolor"
 ```
 
 新装桌面文件后如果不刷新缓存，Plasma 任务栏可能暂时找不到图标而显示空块。

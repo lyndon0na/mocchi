@@ -18,7 +18,7 @@ ANI_BANGUMI_CLIENT_ID=... ANI_BANGUMI_CLIENT_SECRET=... ./target/debug/ani-qt
 都只保存在系统钥匙串（Secret Service / KWallet）；钥匙串不可用时登录会失败并
 提示原因，不会回退到明文文件。
 
-启动时只读取 `~/.cache/ani-qt/bangumi/v1/session-snapshot.json` 里的昵称、头像
+启动时只读取 `$XDG_CACHE_HOME/ani-qt/bangumi/v1/session-snapshot.json` 里的昵称、头像
 地址和上次选中的收藏分类，再从 `collections-<分类>.json` 读取该分类的上次列表，
 立即显示上次内容，不联网、不读钥匙串。真正需要账号时才校验会话：进入「追番」、
 打开番剧详情或进入设置页会触发一次 Bangumi 会话校验；PikPak 只在首次播放需要时
@@ -29,7 +29,7 @@ ANI_BANGUMI_CLIENT_ID=... ANI_BANGUMI_CLIENT_SECRET=... ./target/debug/ani-qt
 各自缓存第一页，离线切换时先显示各自上次内容。快照不含 token 或密码；退出登录、
 会话失效或钥匙串中已没有会话时清除。
 
-封面和头像使用 Qt 的网络磁盘缓存，存放在 `~/.cache/ani-qt/qml-network`，上限
+封面和头像使用 Qt 的网络磁盘缓存，存放在 `$XDG_CACHE_HOME/ani-qt/qml-network`，上限
 256MB；重启后优先使用已缓存的图片，HTTP 缓存过期后再重新请求。
 
 M1 已支持剧集已看、收藏分类、评分与短评回写。写入需要 Bangumi 令牌具备
@@ -94,7 +94,7 @@ ID 也要按原文标题、开始年份和集数校验，指向同一系列的�
 `Page(search, type: ANIME)` 搜索。搜索会把「第二季 / Season 2」这类后缀归一化，
 并在完整标题搜不到时退回去掉季数的基础标题；结果仍按规范化标题、开始年份和集数
 打分，低于阈值就不采用。映射表和整季 `Media.airingSchedule`（每页 50 集，自动
-翻页）都缓存在 `ANI_CACHE_DIR`（默认 `~/.cache/ani-qt/bangumi/v1`）下：映射表
+翻页）都缓存在 `ANI_CACHE_DIR`（默认 `$XDG_CACHE_HOME/ani-qt/bangumi/v1`）下：映射表
 24 小时刷新一次，失败后保留旧表并退避 6 小时；映射只在换季时重新校验，排期每
 6 小时、新增集数或失败退避到期时重新查询。已经建立过映射的条目，资源搜索也会
 复用缓存里的 AniList 原文 / 罗马音 / 英文标题，不会为搜索额外请求 AniList。
@@ -124,6 +124,8 @@ AniList 可能仍保留旧时刻，因此只有 Bangumi 日期和 `airingAt` 都
 - 离线或网络失败时，已看状态先留在本机并落盘排队；恢复网络后按账号自动重放，
   关闭应用也不会丢。设置页显示待同步条数和「立即同步」按钮。冲突时本地未同步
   的进度优先于服务端旧数据，列表与首页「待看」也会叠加这部分增量。
+- 离线待同步队列与本机已看记录保存在 `$XDG_STATE_HOME/ani-qt/bangumi/v1`；
+  旧版放在 cache 目录的文件会在首次启动时自动迁移。
 - 默认在播放进度达到 90% 时自动标为已看（设置 →「播放器」可关闭）；24 分钟
   正片大约在片尾曲开头触发，10 分钟以内的短片只按 90% 判断。
 - 未收藏的多集条目播完只在本机记已看，详情页显示「本机已看 N 集」；等你点收藏

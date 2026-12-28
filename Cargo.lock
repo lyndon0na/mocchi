@@ -47,6 +47,7 @@ dependencies = [
 name = "ani-bt"
 version = "0.1.0"
 dependencies = [
+ "ani-xdg",
  "axum",
  "getrandom 0.4.4",
  "libc",
@@ -60,6 +61,7 @@ dependencies = [
 name = "ani-pikpak"
 version = "0.1.0"
 dependencies = [
+ "ani-xdg",
  "base64 0.22.1",
  "getrandom 0.4.4",
  "httpmock",
@@ -76,6 +78,7 @@ dependencies = [
  "ani-bt",
  "ani-pikpak",
  "ani-source",
+ "ani-xdg",
  "ashpd",
  "cxx",
  "cxx-qt",
@@ -101,6 +104,7 @@ dependencies = [
 name = "ani-source"
 version = "0.1.0"
 dependencies = [
+ "ani-xdg",
  "httpmock",
  "percent-encoding",
  "regex",
@@ -110,6 +114,13 @@ dependencies = [
  "serde_json",
  "ureq",
  "url",
+]
+
+[[package]]
+name = "ani-xdg"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

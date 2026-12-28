@@ -248,6 +248,19 @@ pub fn resource_display_name(source: &str) -> String {
         .unwrap_or_else(|| source.to_owned())
 }
 
+/// 将桌面文件传入的 `file:` URI 转成本地路径；其它参数保持原样。
+pub fn local_uri_to_path(raw: &str) -> String {
+    let Ok(url) = url::Url::parse(raw) else {
+        return raw.to_owned();
+    };
+    if url.scheme() != "file" {
+        return raw.to_owned();
+    }
+    url.to_file_path()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| raw.to_owned())
+}
+
 fn percent_decode(value: &str) -> String {
     fn hex(byte: u8) -> Option<u8> {
         match byte {
@@ -333,6 +346,19 @@ mod tests {
         assert_eq!(
             resource_display_name("https://example.com/files/show.torrent?token=1"),
             "show.torrent"
+        );
+    }
+
+    #[test]
+    fn desktop_file_uris_are_converted_to_local_paths() {
+        assert_eq!(
+            local_uri_to_path("file:///tmp/Show%20Episode.mkv"),
+            "/tmp/Show Episode.mkv"
+        );
+        assert_eq!(local_uri_to_path("/tmp/Show.mkv"), "/tmp/Show.mkv");
+        assert_eq!(
+            local_uri_to_path("magnet:?xt=urn:btih:abc"),
+            "magnet:?xt=urn:btih:abc"
         );
     }
 

@@ -2499,7 +2499,7 @@ impl qobject::Player {
     }
 
     pub fn open_initial(mut self: Pin<&mut Self>) {
-        let path = self.initial_path.clone();
+        let path = crate::media::local_uri_to_path(&self.initial_path);
         if path.is_empty() {
             return;
         }
@@ -2521,7 +2521,8 @@ impl qobject::Player {
             );
             return;
         }
-        let subtitle = std::env::args().nth(2).unwrap_or_default();
+        let subtitle =
+            crate::media::local_uri_to_path(&std::env::args().nth(2).unwrap_or_default());
         self.as_mut().open_file(
             QString::from(path.as_str()),
             QString::from(subtitle.as_str()),

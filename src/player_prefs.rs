@@ -202,7 +202,7 @@ impl Default for PlayerPrefsStore {
 }
 
 fn default_path() -> PathBuf {
-    store::state_path("ANI_PLAYER_PREFS_FILE", "player.json")
+    store::config_path("ANI_PLAYER_PREFS_FILE", "player.json")
 }
 
 fn load(path: &Path) -> PlayerPrefs {

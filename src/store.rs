@@ -1,8 +1,7 @@
-//! 状态目录与 JSON 文件的原子读写。
+//! 配置 / 状态目录与 JSON 文件的原子读写。
 //!
-//! 观看历史、下载记录、播放器偏好和搜索历史共用同一套目录规则：
-//! `ANI_*_FILE` 优先，其次是 `$XDG_STATE_HOME/ani-qt`，最后回退到
-//! `$HOME/.local/state/ani-qt` 或当前目录下的 `.ani-qt-state`。
+//! `ANI_*_FILE` 优先；偏好设置默认写入 `$XDG_CONFIG_HOME/ani-qt`，历史与任务
+//! 默认写入 `$XDG_STATE_HOME/ani-qt`。XDG 环境变量为空或相对路径时按未设置处理。
 
 use std::fs;
 use std::io::Write;
@@ -13,27 +12,36 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 pub fn state_path(env: &str, file_name: &str) -> PathBuf {
-    if let Some(path) = std::env::var_os(env) {
-        if !path.is_empty() {
-            return PathBuf::from(path);
-        }
+    if let Some(path) = ani_xdg::env_path(env) {
+        return path;
     }
     state_file(file_name)
 }
 
+pub fn config_path(env: &str, file_name: &str) -> PathBuf {
+    if let Some(path) = ani_xdg::env_path(env) {
+        return path;
+    }
+    let target = ani_xdg::config_file(file_name);
+    migrate_legacy_state_file(file_name, &target);
+    target
+}
+
+pub fn cache_path(env: &str, file_name: &str) -> PathBuf {
+    if let Some(path) = ani_xdg::env_path(env) {
+        return path;
+    }
+    let target = ani_xdg::cache_file(file_name);
+    migrate_legacy_state_file(file_name, &target);
+    target
+}
+
 pub fn state_file(file_name: &str) -> PathBuf {
-    state_root().join("ani-qt").join(file_name)
+    state_root().join(file_name)
 }
 
 pub fn state_root() -> PathBuf {
-    std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .map(|home| home.join(".local").join("state"))
-        })
-        .unwrap_or_else(|| PathBuf::from(".ani-qt-state"))
+    ani_xdg::state_dir()
 }
 
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
@@ -90,6 +98,30 @@ pub fn now_secs() -> u64 {
         .as_secs()
 }
 
+fn migrate_legacy_state_file(file_name: &str, target: &Path) {
+    let legacy = ani_xdg::state_file(file_name);
+    let _ = migrate_file(&legacy, target);
+}
+
+fn migrate_file(from: &Path, to: &Path) -> bool {
+    if to.exists() || !from.is_file() {
+        return false;
+    }
+    if let Some(parent) = to.parent() {
+        if fs::create_dir_all(parent).is_err() {
+            return false;
+        }
+    }
+    if fs::rename(from, to).is_ok() {
+        return true;
+    }
+    if fs::copy(from, to).is_err() {
+        return false;
+    }
+    let _ = fs::remove_file(from);
+    true
+}
+
 #[cfg(unix)]
 fn set_private_dir(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -116,6 +148,24 @@ mod tests {
     fn empty_env_override_is_ignored() {
         let path = state_path("", "unused.json");
         assert!(path.ends_with("ani-qt/unused.json"));
+    }
+
+    #[test]
+    fn migrates_legacy_state_file_without_overwriting_config() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let legacy = dir.path().join("state").join("prefs.json");
+        let target = dir.path().join("config").join("prefs.json");
+        fs::create_dir_all(legacy.parent().expect("legacy parent")).expect("legacy dir");
+        fs::write(&legacy, b"legacy").expect("legacy write");
+
+        assert!(migrate_file(&legacy, &target));
+        assert!(!legacy.exists());
+        assert_eq!(fs::read(&target).expect("target read"), b"legacy");
+
+        fs::write(&legacy, b"new legacy").expect("legacy write");
+        fs::write(&target, b"existing").expect("target write");
+        assert!(!migrate_file(&legacy, &target));
+        assert_eq!(fs::read(&target).expect("target read"), b"existing");
     }
 
     #[cfg(unix)]

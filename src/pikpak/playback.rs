@@ -49,7 +49,7 @@ pub struct Resolved {
 
 /// 磁力解析结果缓存：自动选源先探测前两条，真正播放时复用同一份文件清单。
 ///
-/// `files` 和 `resolved` 会按账号写入 `$XDG_STATE_HOME/ani-qt/pikpak/file-ids.json`；
+/// `files` 和 `resolved` 会按账号写入 `$XDG_CACHE_HOME/ani-qt/pikpak/file-ids.json`；
 /// 磁力清单本身只保留在内存里。
 pub struct MagnetCache {
     entries: HashMap<String, (Instant, MagnetListing)>,
@@ -692,20 +692,7 @@ fn now_secs() -> u64 {
 }
 
 fn default_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("ANI_PIKPAK_FILE_IDS_FILE") {
-        if !path.is_empty() {
-            return PathBuf::from(path);
-        }
-    }
-    let root = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .map(|home| home.join(".local").join("state"))
-        })
-        .unwrap_or_else(|| PathBuf::from(".ani-qt-state"));
-    root.join("ani-qt").join("pikpak").join("file-ids.json")
+    crate::store::cache_path("ANI_PIKPAK_FILE_IDS_FILE", "pikpak/file-ids.json")
 }
 
 /// 探测某个磁力是否已有「当前集」的缓存文件，供自动选源在开播前比较。

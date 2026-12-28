@@ -659,16 +659,10 @@ impl PikPakSessionManager {
 }
 
 fn default_device_path() -> PathBuf {
-    if let Some(path) = env_nonempty(DEVICE_FILE_ENV) {
-        return PathBuf::from(path);
+    if let Some(path) = ani_xdg::env_path(DEVICE_FILE_ENV) {
+        return path;
     }
-    let root = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("state"))
-        })
-        .unwrap_or_else(|| PathBuf::from("."));
-    root.join("ani-qt").join("pikpak").join("device-id")
+    ani_xdg::state_dir().join("pikpak").join("device-id")
 }
 
 fn env_nonempty(name: &str) -> Option<String> {

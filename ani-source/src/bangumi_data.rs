@@ -125,19 +125,13 @@ fn parse(body: &str) -> Result<HashMap<i32, String>, serde_json::Error> {
     Ok(ids)
 }
 
-fn cache_path() -> Option<PathBuf> {
-    let path = if let Some(root) = std::env::var_os("ANI_CACHE_DIR") {
-        PathBuf::from(root)
-    } else if let Some(root) = std::env::var_os("XDG_CACHE_HOME") {
-        PathBuf::from(root).join("ani-qt")
-    } else {
-        PathBuf::from(std::env::var_os("HOME")?).join(".cache/ani-qt")
-    };
-    Some(path.join("source").join("bangumi-data-mikan.json"))
+fn cache_path() -> PathBuf {
+    let path = ani_xdg::env_path("ANI_CACHE_DIR").unwrap_or_else(ani_xdg::cache_dir);
+    path.join("source").join("bangumi-data-mikan.json")
 }
 
 fn load_cache() -> Option<(HashMap<i32, String>, std::time::Duration)> {
-    let path = cache_path()?;
+    let path = cache_path();
     let body = fs::read_to_string(&path).ok()?;
     let ids: HashMap<i32, String> = serde_json::from_str(&body).ok()?;
     let saved = fs::metadata(&path)
@@ -153,9 +147,7 @@ fn load_cache() -> Option<(HashMap<i32, String>, std::time::Duration)> {
 }
 
 fn save_cache(ids: &HashMap<i32, String>) {
-    let Some(path) = cache_path() else {
-        return;
-    };
+    let path = cache_path();
     let Some(parent) = path.parent() else {
         return;
     };

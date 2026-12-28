@@ -191,7 +191,7 @@ fn device_id() -> Result<String, Error> {
         return Ok(id);
     }
 
-    let path = cache_dir().join("device-id");
+    let path = state_dir().join("device-id");
     if let Ok(id) = fs::read_to_string(&path) {
         let id = id.trim().to_owned();
         if !id.is_empty() {
@@ -219,12 +219,8 @@ fn device_id() -> Result<String, Error> {
     Ok(id)
 }
 
-fn cache_dir() -> PathBuf {
-    env_nonempty("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env_nonempty("HOME").map(|home| PathBuf::from(home).join(".cache")))
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("ani-pikpak")
+fn state_dir() -> PathBuf {
+    ani_xdg::state_home().join("ani-pikpak")
 }
 
 fn env_nonempty(name: &str) -> Option<String> {

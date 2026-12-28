@@ -267,18 +267,28 @@ impl SessionSnapshot {
 
 pub struct SnapshotStore {
     cache: Cache,
+    state: Cache,
 }
 
 impl SnapshotStore {
     pub fn new() -> Self {
-        Self {
-            cache: Cache::new(),
-        }
+        let cache = Cache::new();
+        let state = Cache::state();
+        migrate_watch_state(&cache, &state);
+        Self { cache, state }
     }
 
     #[cfg(test)]
     pub fn at(cache: Cache) -> Self {
-        Self { cache }
+        Self {
+            state: cache.clone(),
+            cache,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn at_dirs(cache: Cache, state: Cache) -> Self {
+        Self { cache, state }
     }
 
     pub fn load(&self) -> Option<SessionSnapshot> {
@@ -480,7 +490,7 @@ impl SnapshotStore {
 
     /// 待同步队列不设过期时间，即使登录过期或长时间离线也要保留。
     pub fn load_pending_watches(&self) -> Vec<PendingEpisodeWatch> {
-        self.cache
+        self.state
             .load::<Vec<PendingEpisodeWatch>>(PENDING_WATCHES_KEY, Duration::ZERO)
             .map(|cached| cached.data)
             .unwrap_or_default()
@@ -488,14 +498,14 @@ impl SnapshotStore {
 
     pub fn save_pending_watches(&self, items: &[PendingEpisodeWatch]) -> Result<(), String> {
         if items.is_empty() {
-            return self.cache.remove(PENDING_WATCHES_KEY);
+            return self.state.remove(PENDING_WATCHES_KEY);
         }
-        self.cache.store(PENDING_WATCHES_KEY, &items.to_vec())
+        self.state.store(PENDING_WATCHES_KEY, &items.to_vec())
     }
 
     /// 本机已看同样不设过期时间，用户可能很久以后才点收藏。
     pub fn load_local_watches(&self) -> Vec<LocalEpisodeWatch> {
-        self.cache
+        self.state
             .load::<Vec<LocalEpisodeWatch>>(LOCAL_WATCHES_KEY, Duration::ZERO)
             .map(|cached| cached.data)
             .unwrap_or_default()
@@ -503,9 +513,9 @@ impl SnapshotStore {
 
     pub fn save_local_watches(&self, items: &[LocalEpisodeWatch]) -> Result<(), String> {
         if items.is_empty() {
-            return self.cache.remove(LOCAL_WATCHES_KEY);
+            return self.state.remove(LOCAL_WATCHES_KEY);
         }
-        self.cache.store(LOCAL_WATCHES_KEY, &items.to_vec())
+        self.state.store(LOCAL_WATCHES_KEY, &items.to_vec())
     }
 
     pub fn clear_collections(&self) {
@@ -525,6 +535,20 @@ impl SnapshotStore {
 impl Default for SnapshotStore {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+fn migrate_watch_state(cache: &Cache, state: &Cache) {
+    for key in [PENDING_WATCHES_KEY, LOCAL_WATCHES_KEY] {
+        if state.load::<serde_json::Value>(key, Duration::ZERO).is_some() {
+            continue;
+        }
+        let Some(legacy) = cache.load::<serde_json::Value>(key, Duration::ZERO) else {
+            continue;
+        };
+        if state.store(key, &legacy.data).is_ok() {
+            let _ = cache.remove(key);
+        }
     }
 }
 
@@ -898,6 +922,47 @@ mod tests {
 
         store.save_local_watches(&[]).expect("clear local");
         assert!(store.load_local_watches().is_empty());
+    }
+
+    #[test]
+    fn watch_queues_are_stored_in_state_and_migrate_from_cache() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cache = Cache::at(dir.path().join("cache"));
+        let state = Cache::at(dir.path().join("state"));
+        let pending = vec![PendingEpisodeWatch {
+            username: "tester".to_owned(),
+            subject_id: 42,
+            episode_id: 7,
+            watched: true,
+            previous: 0,
+            is_main: true,
+            episode_type: 0,
+            ensure_collection: false,
+        }];
+        cache
+            .store(PENDING_WATCHES_KEY, &pending)
+            .expect("legacy pending");
+        migrate_watch_state(&cache, &state);
+
+        let store = SnapshotStore::at_dirs(cache.clone(), state.clone());
+        assert_eq!(store.load_pending_watches(), pending);
+        assert!(cache
+            .load::<Vec<PendingEpisodeWatch>>(PENDING_WATCHES_KEY, Duration::ZERO)
+            .is_none());
+
+        let local = vec![LocalEpisodeWatch {
+            username: "tester".to_owned(),
+            subject_id: 42,
+            episode_id: 7,
+            is_main: true,
+        }];
+        store.save_local_watches(&local).expect("save local");
+        assert!(state
+            .load::<Vec<LocalEpisodeWatch>>(LOCAL_WATCHES_KEY, Duration::ZERO)
+            .is_some());
+        assert!(cache
+            .load::<Vec<LocalEpisodeWatch>>(LOCAL_WATCHES_KEY, Duration::ZERO)
+            .is_none());
     }
 
     #[test]

@@ -512,7 +512,7 @@ QtObject {
                         {
                             kind: "note",
                             title: "缓存清理",
-                            description: "缓存不会自动清理。可在下载页删除，或清理 ~/.cache/ani-qt。"
+                            description: "缓存不会自动清理。可在下载页删除，或手动清理缓存目录（默认 ~/.cache/ani-qt）。"
                         }
                     ]
                 },

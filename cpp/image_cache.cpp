@@ -1,4 +1,5 @@
 #include "image_cache.h"
+#include "xdg.h"
 
 #include <QDir>
 #include <QNetworkAccessManager>
@@ -6,7 +7,6 @@
 #include <QQmlApplicationEngine>
 #include <QQmlEngine>
 #include <QQmlNetworkAccessManagerFactory>
-#include <QStandardPaths>
 
 namespace {
 
@@ -14,10 +14,7 @@ constexpr qint64 MAX_CACHE_BYTES = 256LL * 1024 * 1024;
 
 QString cache_directory()
 {
-    QString root = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation);
-    if (root.isEmpty())
-        root = QDir::homePath() + QStringLiteral("/.cache");
-    const QString path = root + QStringLiteral("/ani-qt/qml-network");
+    const QString path = QDir(AniXdg::cacheHome()).filePath(QStringLiteral("ani-qt/qml-network"));
     QDir().mkpath(path);
     return path;
 }

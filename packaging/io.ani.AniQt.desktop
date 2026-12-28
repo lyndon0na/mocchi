@@ -1,9 +1,10 @@
 [Desktop Entry]
+Version=1.5
 Type=Application
 Name=ani-qt
 GenericName=番剧播放器
 Comment=Bangumi 番剧库与 BT/PikPak 秒传播放器
-Exec=ani-qt %U
+Exec=ani-qt %f
 Icon=io.ani.AniQt
 Terminal=false
 Categories=AudioVideo;Video;Player;

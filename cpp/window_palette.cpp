@@ -1,4 +1,5 @@
 #include "window_palette.h"
+#include "xdg.h"
 
 #include <QDir>
 #include <QFile>
@@ -7,7 +8,6 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QSettings>
-#include <QStandardPaths>
 #include <QTimer>
 #include <QUuid>
 #include <QtGui/qguiapplication_platform.h>
@@ -88,16 +88,15 @@ QColor colorFrom(const QVariantMap &colors, const QString &key, const QColor &fa
 
 QString paletteRuntimeRoot()
 {
-    QString runtimeDir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    const QString runtimeDir = AniXdg::runtimeDir();
     if (runtimeDir.isEmpty())
-        runtimeDir = QDir::tempPath();
+        return QString();
     return QDir(runtimeDir).filePath(QStringLiteral("io.ani.AniQt/titlebar"));
 }
 
 double systemFrameContrast()
 {
-    const QString path = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
-        + QStringLiteral("/kdeglobals");
+    const QString path = QDir(AniXdg::configHome()).filePath(QStringLiteral("kdeglobals"));
     QSettings settings(path, QSettings::IniFormat);
     bool ok = false;
     const double value = settings.value(QStringLiteral("KDE/frameContrast")).toDouble(&ok);
@@ -372,17 +371,34 @@ QString WindowPalette::writePaletteFile(const QString &content)
 {
     if (m_runtimeDir.isEmpty()) {
         const QString root = paletteRuntimeRoot();
-        if (!QDir().mkpath(root))
-            return QString();
-        QFile::setPermissions(root, QFileDevice::ReadOwner | QFileDevice::WriteOwner
-                                        | QFileDevice::ExeOwner);
-        const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        const QString instanceDir = QDir(root).filePath(QStringLiteral("run-%1").arg(id));
-        if (!QDir().mkpath(instanceDir))
-            return QString();
-        QFile::setPermissions(instanceDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner
-                                               | QFileDevice::ExeOwner);
-        m_runtimeDir = instanceDir;
+        if (!root.isEmpty() && QDir().mkpath(root)) {
+            QFile::setPermissions(root, QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                            | QFileDevice::ExeOwner);
+            const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            const QString instanceDir = QDir(root).filePath(QStringLiteral("run-%1").arg(id));
+            if (QDir().mkpath(instanceDir)) {
+                QFile::setPermissions(instanceDir,
+                                      QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                          | QFileDevice::ExeOwner);
+                m_runtimeDir = instanceDir;
+            }
+        }
+        if (m_runtimeDir.isEmpty()) {
+            // XDG_RUNTIME_DIR 缺失或不安全时也不能丢掉标题栏配色：
+            // 退回临时目录下随机命名的私有目录，避免使用共享固定路径。
+            QString tempRoot = QDir::tempPath();
+            if (!QDir::isAbsolutePath(tempRoot))
+                tempRoot = QStringLiteral("/tmp");
+            const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            const QString name = QStringLiteral("ani-qt-titlebar-%1").arg(id);
+            if (!QDir(tempRoot).mkdir(name))
+                return QString();
+            const QString instanceDir = QDir(tempRoot).filePath(name);
+            QFile::setPermissions(instanceDir,
+                                  QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                      | QFileDevice::ExeOwner);
+            m_runtimeDir = instanceDir;
+        }
     }
     const QString path = m_runtimeDir + QStringLiteral("/%1.colors").arg(++m_revision);
     QFile file(path);
