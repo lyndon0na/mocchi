@@ -718,8 +718,6 @@ struct AutoPlan {
     phase: AutoPhase,
     probe_deadline: Option<Instant>,
     stage_deadline: Option<Instant>,
-    /// 自动回退只允许一次；手动换源不受这个标记影响。
-    fallback_used: bool,
     /// 只加载候选给界面预览，还没有真正开始播放。
     preview: bool,
 }
@@ -2541,7 +2539,6 @@ impl qobject::Player {
                 },
                 probe_deadline: probing.then(|| Instant::now() + AUTO_PROBE_TIMEOUT),
                 stage_deadline: None,
-                fallback_used: false,
                 preview: false,
             });
             rust.refresh_auto_props();
@@ -2630,7 +2627,6 @@ impl qobject::Player {
                 phase: AutoPhase::Stopped,
                 probe_deadline: None,
                 stage_deadline: None,
-                fallback_used: false,
                 preview: true,
             });
             rust.refresh_auto_props();
@@ -2732,20 +2728,16 @@ impl qobject::Player {
     fn advance_auto(mut self: Pin<&mut Self>, reason: String) {
         let next = {
             let mut rust = self.as_mut().rust_mut();
-            let (has_next, fallback_used, index) = {
+            let (has_next, index) = {
                 let Some(plan) = rust.auto_plan.as_ref() else {
                     return;
                 };
                 if plan.phase != AutoPhase::Starting {
                     return;
                 }
-                (
-                    plan.index + 1 < plan.candidates.len(),
-                    plan.fallback_used,
-                    plan.index,
-                )
+                (plan.index + 1 < plan.candidates.len(), plan.index)
             };
-            if !has_next || fallback_used {
+            if !has_next {
                 if let Some(plan) = rust.auto_plan.as_mut() {
                     plan.phase = AutoPhase::Stopped;
                     plan.stage_deadline = None;
@@ -2760,7 +2752,6 @@ impl qobject::Player {
                 return;
             }
             if let Some(plan) = rust.auto_plan.as_mut() {
-                plan.fallback_used = true;
                 plan.stage_deadline = None;
             }
             rust.error = QString::default();
@@ -2780,7 +2771,6 @@ impl qobject::Player {
             if plan.index + 1 >= plan.candidates.len() {
                 return;
             }
-            plan.fallback_used = true;
             plan.index + 1
         };
         self.as_mut().start_auto_candidate(next, None);
@@ -2800,7 +2790,6 @@ impl qobject::Player {
             if index >= plan.candidates.len() {
                 return;
             }
-            plan.fallback_used = true;
         }
         self.as_mut().start_auto_candidate(index, None);
         self.as_mut().notify();
