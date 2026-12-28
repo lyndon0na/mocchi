@@ -1422,12 +1422,7 @@ fn playback_headers(rule: &KazumiRule) -> Vec<(String, String)> {
 }
 
 fn playback_referer(rule: &KazumiRule) -> String {
-    let referer = rule.referer();
-    if referer.trim().is_empty() {
-        base_referer(rule)
-    } else {
-        referer
-    }
+    rule.referer().trim().to_owned()
 }
 
 fn upsert_header(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
@@ -3026,6 +3021,49 @@ mod tests {
             .headers
             .iter()
             .any(|(name, value)| name == "User-Agent" && value == "DemoAgent/1.0"));
+    }
+
+    #[test]
+    fn playback_headers_only_send_explicit_referer() {
+        let rule = KazumiRule::from_value(&json!({
+            "api": "10",
+            "name": "Demo",
+            "baseURL": "https://example.test/",
+            "userAgent": "DemoAgent/1.0"
+        }))
+        .expect("valid rule");
+
+        let headers = playback_headers(&rule);
+        assert!(headers
+            .iter()
+            .any(|(name, value)| name == "User-Agent" && value == "DemoAgent/1.0"));
+        assert!(!headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("referer")));
+        assert_eq!(
+            playback_headers_value(&rule),
+            json!({"User-Agent": "DemoAgent/1.0"})
+        );
+    }
+
+    #[test]
+    fn playback_headers_keep_explicit_referer() {
+        let rule = KazumiRule::from_value(&json!({
+            "api": "10",
+            "name": "Demo",
+            "baseURL": "https://example.test/",
+            "referer": "https://example.test/play/"
+        }))
+        .expect("valid rule");
+
+        let headers = playback_headers(&rule);
+        assert!(headers
+            .iter()
+            .any(|(name, value)| name == "Referer" && value == "https://example.test/play/"));
+        assert_eq!(
+            playback_headers_value(&rule),
+            json!({"Referer": "https://example.test/play/"})
+        );
     }
 
     #[test]
