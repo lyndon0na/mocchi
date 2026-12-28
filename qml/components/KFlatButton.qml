@@ -8,11 +8,12 @@ Button {
     property var theme
     /// flat：无边框文字按钮；outline：描边按钮；primary：高亮主操作。
     property string variant: "flat"
+    property bool compact: false
 
     flat: true
-    implicitHeight: 32
-    leftPadding: 10
-    rightPadding: 10
+    implicitHeight: control.compact ? 24 : 32
+    leftPadding: control.compact ? 6 : 10
+    rightPadding: control.compact ? 6 : 10
     topPadding: 0
     bottomPadding: 0
     hoverEnabled: true

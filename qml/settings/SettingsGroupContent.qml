@@ -11,7 +11,7 @@ ColumnLayout {
     property var theme
     property bool showHeading: true
 
-    spacing: 12
+    spacing: root.group && root.group.compact ? 8 : 12
 
     RowLayout {
         Layout.fillWidth: true
@@ -53,6 +53,8 @@ ColumnLayout {
     SettingsRows {
         Layout.fillWidth: true
         rows: root.group ? root.group.rows : []
+        columns: root.group && root.group.columns ? root.group.columns : 1
+        spacing: root.group && root.group.compact ? 12 : 16
         catalog: root.catalog
         theme: root.theme
     }

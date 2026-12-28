@@ -310,7 +310,8 @@ Item {
                             required property int index
 
                             Layout.fillWidth: true
-                            Layout.topMargin: index === 0 ? 0 : 34
+                            Layout.topMargin: index === 0 ? 0
+                                : (modelData.compact ? 20 : 34)
                             group: modelData
                             catalog: root.catalog
                             theme: root.theme

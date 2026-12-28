@@ -13,6 +13,44 @@ QtObject {
     property var theme
     property bool active: false
 
+    readonly property var sourcePlugins: {
+        var result = []
+        if (!catalog.source)
+            return result
+        var parsed = []
+        try {
+            parsed = JSON.parse(String(catalog.source.kazumiPluginsJson || "[]"))
+        } catch (error) {
+            parsed = []
+        }
+        if (!parsed || parsed.length === undefined)
+            return result
+        for (var i = 0; i < parsed.length; ++i) {
+            var item = parsed[i] || {}
+            var searchMode = String(item.search_mode || "xpath")
+            var chapterMode = String(item.chapter_mode || "xpath")
+            result.push({
+                id: String(item.id || ""),
+                kind: "kazumi",
+                kindLabel: "Kazumi",
+                name: String(item.name || "未命名规则"),
+                meta: "v" + String(item.version || "0")
+                    + " · API " + String(item.api || "?")
+                    + " · 搜索 " + searchMode + " · 选集 " + chapterMode,
+                sourceUrl: String(item.source_url || ""),
+                enabled: !!item.enabled,
+                supported: !!item.supported,
+                reason: String(item.reason || ""),
+                error: String(item.error || "")
+            })
+        }
+        return result
+    }
+    readonly property bool sourcePluginBusy: !!(catalog.source
+        && catalog.source.kazumiPluginBusy)
+    readonly property string sourcePluginError: catalog.source
+        ? String(catalog.source.kazumiPluginError || "") : ""
+
     readonly property var languageChoices: [
         { "value": "zh", "label": "中文" },
         { "value": "yue", "label": "粤语" },
@@ -304,29 +342,29 @@ QtObject {
                     if (catalog.source && catalog.source[keys[i]])
                         ++total
                 }
-                var kazumiTotal = 0
-                var kazumiPlugins = []
-                try {
-                    kazumiPlugins = JSON.parse((catalog.source
-                        && catalog.source.kazumiPluginsJson) || "[]")
-                } catch (error) {
-                    kazumiPlugins = []
-                }
-                for (var m = 0; m < kazumiPlugins.length; ++m) {
-                    if (kazumiPlugins[m].enabled && kazumiPlugins[m].supported)
-                        ++kazumiTotal
+                var pluginTotal = 0
+                for (var m = 0; m < catalog.sourcePlugins.length; ++m) {
+                    if (catalog.sourcePlugins[m].enabled
+                            && catalog.sourcePlugins[m].supported)
+                        ++pluginTotal
                 }
                 return total + " / 6"
-                    + (kazumiTotal > 0 ? " · 插件 " + kazumiTotal : "")
+                    + (pluginTotal > 0 ? " · 插件 " + pluginTotal : "")
             },
             groups: [
                 {
-                    title: "按 ID 搜索",
-                    hint: "Bangumi ID",
+                    title: "内置源",
+                    hint: "Bangumi ID 优先 · 标题兜底默认关闭",
+                    compact: true,
+                    columns: 3,
                     rows: [
                         {
                             kind: "switch",
+                            card: true,
+                            tag: "内置",
                             title: "AniBT",
+                            meta: "Bangumi ID · 字幕组资源",
+                            link: "https://anibt.net",
                             checked: function () {
                                 return catalog.source ? catalog.source.anibtEnabled : true
                             },
@@ -337,7 +375,11 @@ QtObject {
                         },
                         {
                             kind: "switch",
+                            card: true,
+                            tag: "内置",
                             title: "AnimeGarden",
+                            meta: "Bangumi ID · 花园 / 萌番组",
+                            link: "https://animes.garden",
                             checked: function () {
                                 return catalog.source ? catalog.source.animegardenEnabled : true
                             },
@@ -348,8 +390,11 @@ QtObject {
                         },
                         {
                             kind: "switch",
+                            card: true,
+                            tag: "内置",
                             title: "Mikan",
-                            description: "使用 Mikan 条目 ID。",
+                            meta: "Mikan 条目 ID · 整季 RSS",
+                            link: "https://mikanani.me",
                             checked: function () {
                                 return catalog.source ? catalog.source.mikanByIdEnabled : true
                             },
@@ -357,16 +402,14 @@ QtObject {
                                 if (catalog.source)
                                     catalog.source.setMikanByIdEnabled(value)
                             }
-                        }
-                    ]
-                },
-                {
-                    title: "备用标题搜索",
-                    hint: "默认关闭",
-                    rows: [
+                        },
                         {
                             kind: "switch",
+                            card: true,
+                            tag: "内置",
                             title: "动漫花园",
+                            meta: "标题搜索 · 备用源",
+                            link: "https://share.dmhy.org",
                             checked: function () {
                                 return catalog.source ? catalog.source.dmhyEnabled : false
                             },
@@ -377,7 +420,11 @@ QtObject {
                         },
                         {
                             kind: "switch",
+                            card: true,
+                            tag: "内置",
                             title: "Mikan",
+                            meta: "标题搜索 · 备用源",
+                            link: "https://mikanani.me",
                             checked: function () {
                                 return catalog.source ? catalog.source.mikanEnabled : false
                             },
@@ -388,7 +435,11 @@ QtObject {
                         },
                         {
                             kind: "switch",
+                            card: true,
+                            tag: "内置",
                             title: "Nyaa",
+                            meta: "标题搜索 · 备用源",
+                            link: "https://nyaa.si",
                             checked: function () {
                                 return catalog.source ? catalog.source.nyaaEnabled : false
                             },
@@ -400,10 +451,10 @@ QtObject {
                     ]
                 },
                 {
-                    title: "Kazumi 插件",
+                    title: "插件源",
                     hint: "规则 JSON · XPath / API",
                     rows: [
-                        { kind: "kazumiPlugins" }
+                        { kind: "plugins" }
                     ]
                 }
             ]
@@ -468,6 +519,37 @@ QtObject {
     function summaryFor(id) {
         var item = category(id)
         return item && item.summary ? String(item.summary()) : ""
+    }
+
+    function addSourcePlugin(input) {
+        if (catalog.source)
+            catalog.source.addKazumiPlugin(input)
+    }
+
+    function refreshAllSourcePlugins() {
+        if (catalog.source)
+            catalog.source.refreshAllKazumiPlugins()
+    }
+
+    function setSourcePluginEnabled(plugin, enabled) {
+        if (!catalog.source || !plugin)
+            return
+        if (plugin.kind === "kazumi")
+            catalog.source.setKazumiPluginEnabled(plugin.id, enabled)
+    }
+
+    function refreshSourcePlugin(plugin) {
+        if (!catalog.source || !plugin)
+            return
+        if (plugin.kind === "kazumi")
+            catalog.source.refreshKazumiPlugin(plugin.id)
+    }
+
+    function removeSourcePlugin(plugin) {
+        if (!catalog.source || !plugin)
+            return
+        if (plugin.kind === "kazumi")
+            catalog.source.removeKazumiPlugin(plugin.id)
     }
 
     function anime4kLabel(mode) {

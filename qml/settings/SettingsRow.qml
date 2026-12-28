@@ -13,14 +13,15 @@ Loader {
 
     sourceComponent: {
         switch (kind) {
-        case "switch": return switchComponent
+        case "switch": return rowData && rowData.card
+            ? sourceCardComponent : switchComponent
         case "select": return selectComponent
         case "segmented": return segmentedComponent
         case "note": return noteComponent
         case "bangumi": return bangumiComponent
         case "pikpak": return pikpakComponent
         case "blacklist": return blacklistComponent
-        case "kazumiPlugins": return kazumiPluginsComponent
+        case "plugins": return pluginsComponent
         default: return null
         }
     }
@@ -59,6 +60,42 @@ Loader {
                 onToggled: function (value) {
                     if (wrapper.rowData && wrapper.rowData.set)
                         wrapper.rowData.set(value)
+                }
+            }
+        }
+    }
+
+    Component {
+        id: sourceCardComponent
+
+        Item {
+            id: sourceCardWrapper
+            property var rowData
+            property var catalog
+            property var theme
+
+            implicitHeight: control.implicitHeight
+
+            SettingsSourceCard {
+                id: control
+                width: parent.width
+                theme: sourceCardWrapper.theme
+                title: sourceCardWrapper.rowData && sourceCardWrapper.rowData.title
+                    ? String(sourceCardWrapper.rowData.title) : ""
+                tag: sourceCardWrapper.rowData && sourceCardWrapper.rowData.tag
+                    ? String(sourceCardWrapper.rowData.tag) : ""
+                meta: sourceCardWrapper.rowData && sourceCardWrapper.rowData.meta
+                    ? String(sourceCardWrapper.rowData.meta) : ""
+                link: sourceCardWrapper.rowData && sourceCardWrapper.rowData.link
+                    ? String(sourceCardWrapper.rowData.link) : ""
+                switchEnabled: sourceCardWrapper.rowData
+                    && sourceCardWrapper.rowData.enabled
+                    ? sourceCardWrapper.rowData.enabled() : true
+                checked: sourceCardWrapper.rowData && sourceCardWrapper.rowData.checked
+                    ? sourceCardWrapper.rowData.checked() : false
+                onToggled: function (value) {
+                    if (sourceCardWrapper.rowData && sourceCardWrapper.rowData.set)
+                        sourceCardWrapper.rowData.set(value)
                 }
             }
         }
@@ -223,22 +260,46 @@ Loader {
     }
 
     Component {
-        id: kazumiPluginsComponent
+        id: pluginsComponent
 
         Item {
-            id: kazumiPluginsWrapper
+            id: pluginsWrapper
             property var rowData
             property var catalog
             property var theme
 
             implicitHeight: control.implicitHeight
 
-            SettingsKazumiPanel {
+            SettingsPluginsPanel {
                 id: control
                 width: parent.width
-                theme: kazumiPluginsWrapper.theme
-                source: kazumiPluginsWrapper.catalog
-                    ? kazumiPluginsWrapper.catalog.source : null
+                theme: pluginsWrapper.theme
+                plugins: pluginsWrapper.catalog
+                    ? pluginsWrapper.catalog.sourcePlugins : []
+                busy: !!(pluginsWrapper.catalog
+                    && pluginsWrapper.catalog.sourcePluginBusy)
+                errorText: pluginsWrapper.catalog
+                    ? pluginsWrapper.catalog.sourcePluginError : ""
+                onAddRequested: function (input) {
+                    if (pluginsWrapper.catalog)
+                        pluginsWrapper.catalog.addSourcePlugin(input)
+                }
+                onRefreshAllRequested: function () {
+                    if (pluginsWrapper.catalog)
+                        pluginsWrapper.catalog.refreshAllSourcePlugins()
+                }
+                onPluginToggleRequested: function (plugin, enabled) {
+                    if (pluginsWrapper.catalog)
+                        pluginsWrapper.catalog.setSourcePluginEnabled(plugin, enabled)
+                }
+                onPluginRefreshRequested: function (plugin) {
+                    if (pluginsWrapper.catalog)
+                        pluginsWrapper.catalog.refreshSourcePlugin(plugin)
+                }
+                onPluginRemoveRequested: function (plugin) {
+                    if (pluginsWrapper.catalog)
+                        pluginsWrapper.catalog.removeSourcePlugin(plugin)
+                }
             }
         }
     }
