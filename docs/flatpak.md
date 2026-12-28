@@ -82,6 +82,10 @@ Release，附加 `.flatpak` 产物和 `SHA256SUMS.txt`。该流程只发布 GitH
 - `--talk-name=org.freedesktop.secrets`：通过系统 Secret Service 保存登录令牌。
 - `--talk-name=org.freedesktop.ScreenSaver`：播放期间抑制屏幕休眠。
 - `--filesystem=xdg-config/kdeglobals:ro`：读取宿主 KDE 的窗口配色信息。
+- `--filesystem=xdg-run/io.ani.AniQt/titlebar:create`：在会话级 runtime 目录中
+  共享临时标题栏配色文件。KWin 的 `org_kde_kwin_server_decoration_palette`
+  协议只接受宿主可读的文件路径，而 Flatpak 默认的 `/run/user/<uid>` 是应用私有
+  tmpfs，因此需要这个窄范围共享目录；应用退出时会删除自己的文件。
 
 清单没有 `home`、`host` 或下载目录的文件系统权限。打开本地视频与字幕应使用
 应用内文件选择器或桌面文件关联；Flatpak 会通过文档门户转发所选文件。应用状态

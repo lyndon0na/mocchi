@@ -1,6 +1,5 @@
 #include "window_palette.h"
 
-#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
@@ -10,6 +9,7 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QUuid>
 #include <QtGui/qguiapplication_platform.h>
 
 #include <wayland-client.h>
@@ -84,6 +84,14 @@ QColor colorFrom(const QVariantMap &colors, const QString &key, const QColor &fa
     if (!color.isValid())
         color = QColor(it->toString());
     return color.isValid() ? color : fallback;
+}
+
+QString paletteRuntimeRoot()
+{
+    QString runtimeDir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    if (runtimeDir.isEmpty())
+        runtimeDir = QDir::tempPath();
+    return QDir(runtimeDir).filePath(QStringLiteral("io.ani.AniQt/titlebar"));
 }
 
 double systemFrameContrast()
@@ -363,18 +371,24 @@ bool WindowPalette::ensurePalette(QWindow *window)
 QString WindowPalette::writePaletteFile(const QString &content)
 {
     if (m_runtimeDir.isEmpty()) {
-        QString root = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
-        if (root.isEmpty())
-            root = QDir::tempPath();
-        m_runtimeDir = root + QStringLiteral("/ani-qt-titlebar-%1")
-                                  .arg(QCoreApplication::applicationPid());
+        const QString root = paletteRuntimeRoot();
+        if (!QDir().mkpath(root))
+            return QString();
+        QFile::setPermissions(root, QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                        | QFileDevice::ExeOwner);
+        const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const QString instanceDir = QDir(root).filePath(QStringLiteral("run-%1").arg(id));
+        if (!QDir().mkpath(instanceDir))
+            return QString();
+        QFile::setPermissions(instanceDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                               | QFileDevice::ExeOwner);
+        m_runtimeDir = instanceDir;
     }
-    if (!QDir().mkpath(m_runtimeDir))
-        return QString();
     const QString path = m_runtimeDir + QStringLiteral("/%1.colors").arg(++m_revision);
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
         return QString();
+    file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     const QByteArray data = content.toUtf8();
     if (file.write(data) != data.size()) {
         file.close();
