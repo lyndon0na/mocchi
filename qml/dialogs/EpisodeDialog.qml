@@ -341,7 +341,7 @@ Dialog {
 
                         Label {
                             Layout.fillWidth: true
-                            text: modelData.label
+                            text: String(modelData.label || "")
                             color: dialog.theme.textSecondary
                             font.pixelSize: dialog.theme.fontCaption
                             font.bold: true

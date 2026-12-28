@@ -1,7 +1,7 @@
-//! 番剧资源搜索：按 Bangumi ID + 集数找到可播放的种子。
+//! 番剧资源搜索与流媒体解析：按 Bangumi ID + 集数找到可播放的种子或在线线路。
 //!
-//! 只做「搜索、排序、拼磁力」三件事，不下载、不解析视频、不碰界面。
-//! 第一版 provider 是 AniBT 的公开 RSS；失败时由调用方回退到手动磁力。
+//! 覆盖公开 RSS / API、Kazumi 声明式规则与 Animeko 数据源订阅；只做搜索、排序、
+//! 拼磁力和播放前解析，不下载、不启动播放器、不碰界面。
 
 mod aggregate;
 mod anibt;
@@ -11,6 +11,7 @@ mod bencode;
 mod error;
 mod feed;
 mod http;
+pub mod jsonapi;
 mod jsonpath;
 pub mod kazumi;
 pub mod kazumi_import;
@@ -21,6 +22,8 @@ mod rank;
 mod rss;
 mod site;
 pub mod stream;
+pub mod subscription;
+pub mod webselector;
 mod title;
 
 pub use aggregate::{SourceProviders, Sources};
@@ -32,8 +35,12 @@ pub use rank::{episode_covers, rank};
 pub use rss::{parse_feed, Release};
 pub use site::{RssSite, Site, SiteConfig};
 pub use stream::{
-    decode_stream_uri, encode_stream_uri, is_stream_uri, resolve_stream, stream_release,
-    StreamRelease, StreamTarget,
+    decode_stream_uri, encode_stream_uri, is_stream_uri, merge_headers, playback_page_request,
+    resolve_stream, stream_release, PlaybackPageRequest, StreamRelease, StreamTarget,
+};
+pub use subscription::{
+    build_provider, fetch_subscription, parse_subscription, AnimekoSource, AnimekoSubscription,
+    SourceFactory,
 };
 
 /// 一次资源搜索的条件。

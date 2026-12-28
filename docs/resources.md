@@ -113,8 +113,30 @@
 - 静态页面找不到媒体地址时，回退到临时无头 QtWebEngine 页面加载播放页：脚本只做
   通用 hook（fetch / XHR 的 `#EXTM3U` 响应、`<video>` / `<source>` / `<iframe>`），
   同时拦截媒体请求；规则与站点不写死在代码里。不执行规则 JSON 里的任意脚本。
+  Animeko 订阅里的 `web-selector` 复用同一嗅探器。
 - 验证码等需要人工交互的反爬挑战仍不支持，会提示浏览器验证或嗅探未找到地址。
 - WebView 嗅探依赖 QtWebEngine 运行时；初始化或事件循环不可用时回退并提示静态
   解析错误。
 - 搜索 / 选集候选使用稳定的 `anistream:v1:` 引用；播放前才解析直链与请求头，
   历史不保存过期直链，也不进入 BT / PikPak 下载流程。
+
+## Animeko 订阅与流媒体
+
+设置页「搜源 → Animeko 订阅」可以添加订阅 JSON 地址（`http://` / `https://`）。
+订阅文件按 `schemaVersion ≤ 2` 解析，兼容旧格式
+`exportedMediaSourceDataList.mediaSources`；订阅地址、成功快照、源开关和最近错误
+保存在 `$XDG_CONFIG_HOME/ani-qt/source-subscriptions.json`。刷新失败保留上一次
+成功快照，不支持的工厂或版本会在设置页标为不可用，但不会阻断同一订阅里的其它
+源。
+
+- 订阅里的 `rss` 源复用普通 RSS 搜源，候选走现有 BT / PikPak 流程。
+- 订阅里的 `json-api` 与 `web-selector` 返回流媒体候选；播放前在后台线程解析
+  出直链与请求头，再交给内嵌 mpv。`json-api` 走声明式 HTTP 请求；`web-selector`
+  先做静态 HTTP + CSS / JSONPath 解析，找不到媒体地址时与 Kazumi 共用同一套
+  无头 QtWebEngine 嗅探。解析失败按普通候选失败处理，自动选源时继续尝试后续
+  候选，手动选源则保留候选列表供重试。
+- 流媒体候选历史保存稳定的 `anistream:v1:` 引用，续播时会重新解析，不依赖已经
+  过期的签名直链。
+- 下载页与后台下载只管理 BT 资源；流媒体源不进入 BT 缓存、做种或下载队列。
+- 需要人工验证码或其它浏览器交互的站点不在支持范围内；WebView 只做通用脚本
+  嗅探，不内置站点规则，也不执行订阅 / 规则 JSON 中的任意脚本。

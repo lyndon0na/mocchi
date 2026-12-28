@@ -14,10 +14,10 @@ pub const STREAM_URI_PREFIX: &str = "anistream:v1:";
 /// 一条流媒体候选。播放前由 provider 用 `token` 换取真正可播的直链。
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct StreamRelease {
-    /// 插件源的本地稳定 key：`kz:<plugin-id>`。
+    /// 资源源的本地稳定 key：`kz:<plugin-id>` 或 `sub:<subscription-id>:<source-id>`。
     #[serde(default)]
     pub source_ref: String,
-    /// 流媒体解析工厂；当前为 `kazumi`。
+    /// 流媒体解析工厂：`kazumi`、`json-api` 或 `web-selector`。
     #[serde(default)]
     pub factory_id: String,
     /// provider 自己定义的不透明解析信息（条目 / 剧集 / 线路等）。
@@ -48,6 +48,42 @@ pub struct StreamTarget {
     pub url: String,
     #[serde(default)]
     pub headers: Vec<(String, String)>,
+}
+
+/// 静态播放页解析与无头 WebView 嗅探共用的入口页与请求头。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaybackPageRequest {
+    pub page_url: String,
+    pub headers: Vec<(String, String)>,
+}
+
+/// 按名称不区分大小写地覆盖或追加请求头，并丢弃空值、控制字符与非法名称。
+pub fn upsert_header(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
+    let name = name.trim();
+    let value = value.trim();
+    let valid_name = !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte > 0x20 && byte < 0x7f && byte != b':');
+    let valid_value = !value.is_empty() && !value.chars().any(char::is_control);
+    if !valid_name || !valid_value {
+        return;
+    }
+    if let Some((_, existing)) = headers
+        .iter_mut()
+        .find(|(existing, _)| existing.eq_ignore_ascii_case(name))
+    {
+        *existing = value.to_owned();
+    } else {
+        headers.push((name.to_owned(), value.to_owned()));
+    }
+}
+
+/// 依次合并另一组请求头，后者覆盖前者。
+pub fn merge_headers(headers: &mut Vec<(String, String)>, extra: &[(String, String)]) {
+    for (name, value) in extra {
+        upsert_header(headers, name, value);
+    }
 }
 
 pub fn is_stream_uri(value: &str) -> bool {
@@ -119,6 +155,23 @@ pub fn resolve_stream(
     }
     match factory_id {
         "kazumi" => crate::kazumi::resolve_stream(arguments, stream),
+        "json-api" => crate::jsonapi::resolve_stream(arguments, stream),
+        "web-selector" => crate::webselector::resolve_stream(arguments, stream),
         other => Err(SourceError::Parse(format!("不支持的流媒体源类型：{other}"))),
+    }
+}
+
+/// 提取静态播放页请求；需要 WebView 兜底的工厂共用同一入口。
+pub fn playback_page_request(
+    factory_id: &str,
+    arguments: &serde_json::Value,
+    stream: &StreamRelease,
+) -> Result<PlaybackPageRequest, SourceError> {
+    match factory_id {
+        "kazumi" => crate::kazumi::playback_page_request(arguments, stream),
+        "web-selector" => crate::webselector::playback_page_request(arguments, stream),
+        other => Err(SourceError::Parse(format!(
+            "不支持的流媒体页类型：{other}"
+        ))),
     }
 }

@@ -1,14 +1,20 @@
 //! 自动选源：把已排序的 RSS 候选转成播放器可直接尝试的清单。
 //!
 //! 这里只做「过滤、非流媒体去重、标注 PikPak 是否可用」，不探测网络。
-//! 流媒体候选保留所有来源和线路；播放阶段按排序逐条尝试，直到成功或没有
-//! 剩余候选。
+//! 流媒体候选保留所有来源和线路，数量超过上限时按来源轮询选取；播放阶段
+//! 按排序逐条尝试，直到成功或没有剩余候选。
 
 use std::collections::{HashMap, HashSet};
 
 use ani_source::Release;
 
 use crate::media::EpisodeRef;
+
+/// 流媒体线路的最多保留数量。
+///
+/// Animeko 订阅可能同时提供十几个源的几十条线路，不能与种子候选共用很小的
+/// 自动尝试上限；超限时按来源轮询保留，保证每个来源都有线路进入候选。
+const STREAM_PLAN_LIMIT: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedSource {
@@ -32,88 +38,110 @@ pub struct PlannedSource {
 
 pub fn plan(releases_json: &str, limit: usize) -> Vec<PlannedSource> {
     let releases = serde_json::from_str::<Vec<Release>>(releases_json).unwrap_or_default();
-    from_releases(&releases, limit)
+    from_releases_with_stream_limit(&releases, limit, STREAM_PLAN_LIMIT)
+}
+
+/// 自动选源清单的最大长度：非流媒体上限加上流媒体上限。
+pub fn max_candidates(limit: usize) -> usize {
+    limit.saturating_add(STREAM_PLAN_LIMIT)
 }
 
 pub fn from_releases(releases: &[Release], limit: usize) -> Vec<PlannedSource> {
+    from_releases_with_stream_limit(releases, limit, limit)
+}
+
+fn from_releases_with_stream_limit(
+    releases: &[Release],
+    limit: usize,
+    stream_limit: usize,
+) -> Vec<PlannedSource> {
     let mut seen_sources = HashSet::new();
     let mut seen_keys = HashSet::new();
     let mut stream_key_counts: HashMap<String, usize> = HashMap::new();
-    releases
-        .iter()
-        .filter_map(|release| {
-            let magnet = release.magnet_url.trim();
-            let stream_url = release.torrent_url.trim();
-            let source = if let Some(stream) = &release.stream {
-                if ani_source::is_stream_uri(stream_url) {
-                    Some(stream_url.to_owned())
-                } else {
-                    Some(ani_source::encode_stream_uri(stream))
-                }
-            } else if magnet.starts_with("magnet:") {
-                Some(magnet.to_owned())
+    let mut non_stream_count = 0usize;
+    let mut entries: Vec<(bool, PlannedSource)> = Vec::new();
+    for release in releases {
+        let is_stream = release.stream.is_some();
+        if !is_stream && non_stream_count >= limit {
+            continue;
+        }
+        let magnet = release.magnet_url.trim();
+        let stream_url = release.torrent_url.trim();
+        let Some(source) = (if is_stream {
+            if ani_source::is_stream_uri(stream_url) {
+                Some(stream_url.to_owned())
             } else {
-                magnet_for_infohash(&release.infohash).or_else(|| {
-                    let url = stream_url;
-                    (!url.is_empty()).then(|| url.to_owned())
-                })
-            }?;
-            let key = if release.stream.is_some() {
-                let base = candidate_key(release, &source);
-                let count = stream_key_counts.entry(base.clone()).or_insert(0);
-                *count += 1;
-                if *count == 1 {
-                    base
-                } else {
-                    format!("{base}#{}", *count)
-                }
+                release.stream.as_ref().map(ani_source::encode_stream_uri)
+            }
+        } else if magnet.starts_with("magnet:") {
+            Some(magnet.to_owned())
+        } else {
+            magnet_for_infohash(&release.infohash).or_else(|| {
+                let url = stream_url;
+                (!url.is_empty()).then(|| url.to_owned())
+            })
+        }) else {
+            continue;
+        };
+        let key = if is_stream {
+            let base = candidate_key(release, &source);
+            let count = stream_key_counts.entry(base.clone()).or_insert(0);
+            *count += 1;
+            if *count == 1 {
+                base
             } else {
-                let key = candidate_key(release, &source);
-                if !seen_sources.insert(source.clone()) || !seen_keys.insert(key.clone()) {
-                    return None;
+                format!("{base}#{}", *count)
+            }
+        } else {
+            let key = candidate_key(release, &source);
+            if !seen_sources.insert(source.clone()) || !seen_keys.insert(key.clone()) {
+                continue;
+            }
+            non_stream_count += 1;
+            key
+        };
+        let external = release.subtitle.eq_ignore_ascii_case("EXTERNAL");
+        let stream = release.stream.as_ref();
+        let group_key = stream
+            .map(|stream| {
+                let source_ref = stream.source_ref.trim();
+                if source_ref.is_empty() {
+                    release.source.trim()
+                } else {
+                    source_ref
                 }
-                key
-            };
-            let external = release.subtitle.eq_ignore_ascii_case("EXTERNAL");
-            let stream = release.stream.as_ref();
-            let group_key = stream
-                .map(|stream| {
-                    let source_ref = stream.source_ref.trim();
-                    if source_ref.is_empty() {
-                        release.source.trim()
-                    } else {
-                        source_ref
-                    }
-                })
-                .unwrap_or("")
-                .to_owned();
-            let group_label = stream
-                .map(|_| {
-                    let source = release.source.trim();
-                    if source.is_empty() {
-                        "流媒体源"
-                    } else {
-                        source
-                    }
-                })
-                .unwrap_or("")
-                .to_owned();
-            let icon_url = stream
-                .map(|stream| stream.icon_url.trim().to_owned())
-                .unwrap_or_default();
-            let channel = stream
-                .map(|stream| {
-                    let channel = stream.channel.trim();
-                    if channel.is_empty() {
-                        release.group.trim()
-                    } else {
-                        channel
-                    }
-                })
-                .unwrap_or("")
-                .to_owned();
-            let detail = stream.map(|_| stream_detail(release)).unwrap_or_default();
-            Some(PlannedSource {
+            })
+            .unwrap_or("")
+            .to_owned();
+        let group_label = stream
+            .map(|_| {
+                let source = release.source.trim();
+                if source.is_empty() {
+                    "流媒体源"
+                } else {
+                    source
+                }
+            })
+            .unwrap_or("")
+            .to_owned();
+        let icon_url = stream
+            .map(|stream| stream.icon_url.trim().to_owned())
+            .unwrap_or_default();
+        let channel = stream
+            .map(|stream| {
+                let channel = stream.channel.trim();
+                if channel.is_empty() {
+                    release.group.trim()
+                } else {
+                    channel
+                }
+            })
+            .unwrap_or("")
+            .to_owned();
+        let detail = stream.map(|_| stream_detail(release)).unwrap_or_default();
+        entries.push((
+            is_stream,
+            PlannedSource {
                 prefer_pikpak: stream.is_none() && source.starts_with("magnet:") && !external,
                 source,
                 key,
@@ -126,9 +154,53 @@ pub fn from_releases(releases: &[Release], limit: usize) -> Vec<PlannedSource> {
                 detail,
                 episode: EpisodeRef::from_optional(release.episode, release.source_episode)
                     .source_number(),
-            })
+            },
+        ));
+    }
+
+    let stream_count = entries.iter().filter(|(is_stream, _)| *is_stream).count();
+    if stream_count <= stream_limit {
+        return entries.into_iter().map(|(_, plan)| plan).collect();
+    }
+    let mut group_buckets: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut group_index: HashMap<String, usize> = HashMap::new();
+    for (index, (is_stream, plan)) in entries.iter().enumerate() {
+        if !*is_stream {
+            continue;
+        }
+        let bucket = *group_index.entry(plan.group_key.clone()).or_insert_with(|| {
+            group_buckets.push((plan.group_key.clone(), Vec::new()));
+            group_buckets.len() - 1
+        });
+        group_buckets[bucket].1.push(index);
+    }
+    let mut selected = HashSet::new();
+    let mut cursor = 0usize;
+    let mut remaining = stream_limit;
+    while remaining > 0 {
+        let mut progressed = false;
+        for (_, indices) in &group_buckets {
+            let Some(index) = indices.get(cursor) else {
+                continue;
+            };
+            selected.insert(*index);
+            remaining -= 1;
+            progressed = true;
+            if remaining == 0 {
+                break;
+            }
+        }
+        if !progressed {
+            break;
+        }
+        cursor += 1;
+    }
+    entries
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, (is_stream, plan))| {
+            (!is_stream || selected.contains(&index)).then_some(plan)
         })
-        .take(limit)
         .collect()
 }
 
@@ -223,6 +295,24 @@ mod tests {
             episode_key: "1".to_owned(),
             ..Release::default()
         }
+    }
+
+    fn stream_release(source_ref: &str, channel: &str) -> Release {
+        ani_source::stream_release(
+            "测试源",
+            "Show",
+            Some(1),
+            channel,
+            ani_source::StreamRelease {
+                source_ref: source_ref.to_owned(),
+                factory_id: "web-selector".to_owned(),
+                channel: channel.to_owned(),
+                resolution: "1080P".to_owned(),
+                languages: vec!["CHS".to_owned()],
+                token: json!({ "line": channel }),
+                ..ani_source::StreamRelease::default()
+            },
+        )
     }
 
     #[test]
@@ -374,5 +464,68 @@ mod tests {
         assert_eq!(duplicate.len(), 2);
         assert_ne!(duplicate[0].key, duplicate[1].key);
         assert_eq!(duplicate[0].group_key, duplicate[1].group_key);
+    }
+
+    #[test]
+    fn planning_keeps_stream_routes_across_sources_up_to_the_stream_limit() {
+        let mut releases = Vec::new();
+        for group in 0..10 {
+            for line in 0..5 {
+                releases.push(stream_release(
+                    &format!("sub:test:source-{group}"),
+                    &format!("line-{line}"),
+                ));
+            }
+        }
+        let payload = serde_json::to_string(&releases).expect("json");
+
+        let sources = plan(&payload, 6);
+
+        assert_eq!(sources.len(), STREAM_PLAN_LIMIT);
+        let groups = sources
+            .iter()
+            .map(|source| source.group_key.as_str())
+            .collect::<HashSet<_>>();
+        assert_eq!(groups.len(), 10);
+    }
+
+    #[test]
+    fn stream_limit_does_not_change_the_non_stream_limit() {
+        let mut releases = vec![
+            stream_release("sub:test:a", "line-a"),
+            stream_release("sub:test:b", "line-b"),
+        ];
+        for index in 0..3 {
+            let mut magnet = release(
+                &format!("{index:040x}"),
+                "INTERNAL",
+                "",
+            );
+            magnet.title = format!("Magnet {index}");
+            releases.push(magnet);
+        }
+        let payload = serde_json::to_string(&releases).expect("json");
+
+        let sources = plan(&payload, 2);
+
+        assert_eq!(sources.len(), 4);
+        assert_eq!(
+            sources
+                .iter()
+                .filter(|source| source.group_key.is_empty())
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn preview_candidates_still_share_one_total_limit() {
+        let releases = (0..8)
+            .map(|index| stream_release("sub:test:a", &format!("line-{index}")))
+            .collect::<Vec<_>>();
+
+        let sources = from_releases(&releases, 6);
+
+        assert_eq!(sources.len(), 6);
     }
 }

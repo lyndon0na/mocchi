@@ -1,7 +1,8 @@
-//! 基于 QtWebEngine 的无头 WebView 嗅探。
+//! 基于 QtWebEngine 的通用无头 WebView 嗅探。
 //!
-//! 静态 HTTP 解析不到播放地址时，由后台解析线程调用这里；C++ 嗅探器在 GUI
-//! 线程加载播放页、执行通用脚本 hook 并拦截媒体请求，阻塞等待最终直链。
+//! Kazumi 插件和 Animeko `web-selector` 等流媒体源在静态 HTTP 解析不到播放
+//! 地址时，由后台解析线程调用这里；C++ 嗅探器在 GUI 线程加载播放页、执行
+//! 通用脚本 hook 并拦截媒体请求，阻塞等待最终直链。
 
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int};
@@ -12,18 +13,18 @@ use url::Url;
 const SNIFF_TIMEOUT_MS: c_int = 15_000;
 
 extern "C" {
-    fn ani_kazumi_webview_initialize();
-    fn ani_kazumi_webview_sniff(
+    fn ani_stream_webview_initialize();
+    fn ani_stream_webview_sniff(
         page_url: *const c_char,
         headers_json: *const c_char,
         timeout_ms: c_int,
     ) -> *mut c_char;
-    fn ani_kazumi_webview_free(text: *mut c_char);
+    fn ani_stream_webview_free(text: *mut c_char);
 }
 
 /// 在创建 `QGuiApplication` 之前调用一次，初始化 WebEngine 运行环境。
 pub fn initialize() {
-    unsafe { ani_kazumi_webview_initialize() };
+    unsafe { ani_stream_webview_initialize() };
 }
 
 #[derive(Debug)]
@@ -62,13 +63,13 @@ pub fn sniff(page_url: &str, headers: &[(String, String)]) -> Result<SniffTarget
     let headers_json = CString::new(headers_json)
         .map_err(|_| SniffError::Unavailable)?;
     let raw = unsafe {
-        ani_kazumi_webview_sniff(url.as_ptr(), headers_json.as_ptr(), SNIFF_TIMEOUT_MS)
+        ani_stream_webview_sniff(url.as_ptr(), headers_json.as_ptr(), SNIFF_TIMEOUT_MS)
     };
     if raw.is_null() {
         return Err(SniffError::Unavailable);
     }
     let text = unsafe { CStr::from_ptr(raw) }.to_string_lossy().into_owned();
-    unsafe { ani_kazumi_webview_free(raw) };
+    unsafe { ani_stream_webview_free(raw) };
     let response: SniffResponse = serde_json::from_str(&text)
         .map_err(|error| SniffError::Failed(format!("WebView 嗅探结果无效：{error}")))?;
     if response.ok {

@@ -1,4 +1,4 @@
-#include "kazumi_webview.h"
+#include "stream_webview.h"
 
 #include <QByteArray>
 #include <QCoreApplication>
@@ -85,14 +85,14 @@ struct SniffJob {
     }
 };
 
-// 与 Kazumi 的 WebView 嗅探保持通用脚本语义：hook fetch / XHR 拿到以
-// #EXTM3U 开头的播放列表响应；不包含任何站点特判。
+// 通用 WebView 嗅探脚本：hook fetch / XHR 拿到以 #EXTM3U 开头的播放列表
+// 响应；不包含任何站点或规则特判。
 const char kHookScriptSource[] = R"JS(
 (function () {
-  var TOKEN = "__ANIKZ_TOKEN__";
+  var TOKEN = "__ANISNIFF_TOKEN__";
   try {
-    if (window.__aniKazumiHooked) return;
-    window.__aniKazumiHooked = true;
+    if (window.__aniStreamSniffHooked) return;
+    window.__aniStreamSniffHooked = true;
     var fetchMethods = new WeakMap();
     function report(payload) {
       try { console.log(TOKEN + JSON.stringify(payload)); } catch (e) {}
@@ -162,8 +162,8 @@ const char kHookScriptSource[] = R"JS(
       var originalSend = xhrPrototype.send;
       xhrPrototype.open = function (method, url) {
         try {
-          this.__aniKazumiMethod = String(method || "GET").toUpperCase();
-          this.__aniKazumiUrl = url;
+          this.__aniStreamSniffMethod = String(method || "GET").toUpperCase();
+          this.__aniStreamSniffUrl = url;
         } catch (e) {}
         return originalOpen.apply(this, arguments);
       };
@@ -172,8 +172,8 @@ const char kHookScriptSource[] = R"JS(
         try {
           xhr.addEventListener("load", function () {
             try {
-              var method = xhr.__aniKazumiMethod || "GET";
-              var url = xhr.responseURL || xhr.__aniKazumiUrl || "";
+              var method = xhr.__aniStreamSniffMethod || "GET";
+              var url = xhr.responseURL || xhr.__aniStreamSniffUrl || "";
               var responseType = xhr.responseType || "";
               if (responseType === "" || responseType === "text") {
                 if (startsWithPlaylist(xhr.responseText)) reportPlaylist(url, method);
@@ -192,10 +192,10 @@ const char kHookScriptSource[] = R"JS(
 
 const char kScanScriptSource[] = R"JS(
 (function () {
-  var TOKEN = "__ANIKZ_TOKEN__";
+  var TOKEN = "__ANISNIFF_TOKEN__";
   try {
-    if (window.__aniKazumiScanInstalled) return;
-    window.__aniKazumiScanInstalled = true;
+    if (window.__aniStreamSniffScanInstalled) return;
+    window.__aniStreamSniffScanInstalled = true;
     function report(payload) {
       try { console.log(TOKEN + JSON.stringify(payload)); } catch (e) {}
     }
@@ -239,7 +239,7 @@ const char kScanScriptSource[] = R"JS(
         }
       } catch (e) {}
     }
-    window.__aniKazumiScan = function () {
+    window.__aniStreamSniffScan = function () {
       try {
         var videos = document.getElementsByTagName("video");
         for (var i = 0; i < videos.length; i++) {
@@ -257,7 +257,7 @@ const char kScanScriptSource[] = R"JS(
         } catch (e) {}
       } catch (e) {}
     };
-    window.__aniKazumiScan();
+    window.__aniStreamSniffScan();
     try {
       var observer = new MutationObserver(function (mutations) {
         for (var i = 0; i < mutations.length; i++) {
@@ -462,25 +462,25 @@ char *outcomeJson(const SniffOutcome &outcome) {
     return buffer;
 }
 
-class KazumiWebSniffer;
+class StreamWebSniffer;
 
 class SniffInterceptor : public QWebEngineUrlRequestInterceptor {
 public:
-    SniffInterceptor(KazumiWebSniffer *owner,
+    SniffInterceptor(StreamWebSniffer *owner,
                      quint64 generation,
                      QList<QPair<QString, QString>> headers)
         : m_owner(owner), m_generation(generation), m_headers(std::move(headers)) {}
     void interceptRequest(QWebEngineUrlRequestInfo &info) override;
 
 private:
-    KazumiWebSniffer *m_owner;
+    StreamWebSniffer *m_owner;
     quint64 m_generation;
     QList<QPair<QString, QString>> m_headers;
 };
 
-class AniKazumiWebPage : public QWebEnginePage {
+class AniStreamWebPage : public QWebEnginePage {
 public:
-    AniKazumiWebPage(QWebEngineProfile *profile, KazumiWebSniffer *owner)
+    AniStreamWebPage(QWebEngineProfile *profile, StreamWebSniffer *owner)
         : QWebEnginePage(profile), m_owner(owner) {}
 
 protected:
@@ -492,14 +492,14 @@ protected:
     bool acceptNavigationRequest(const QUrl &url, NavigationType type, bool isMainFrame) override;
 
 private:
-    KazumiWebSniffer *m_owner;
+    StreamWebSniffer *m_owner;
 };
 
-class KazumiWebSniffer : public QObject {
+class StreamWebSniffer : public QObject {
 public:
-    explicit KazumiWebSniffer(QObject *parent = nullptr) : QObject(parent) {}
+    explicit StreamWebSniffer(QObject *parent = nullptr) : QObject(parent) {}
 
-    ~KazumiWebSniffer() override
+    ~StreamWebSniffer() override
     {
         cleanupEngine();
         if (m_active_job) {
@@ -573,7 +573,7 @@ private:
         m_active_job = job;
         m_load_failed = false;
         ++m_generation;
-        m_token = QStringLiteral("__ANIKZ_")
+        m_token = QStringLiteral("__ANISNIFF_")
             + QString::number(QRandomGenerator::global()->generate64(), 16)
             + QStringLiteral("__");
 
@@ -600,7 +600,7 @@ private:
                     return;
                 }
                 if (m_page != nullptr) {
-                    m_page->runJavaScript(QStringLiteral("window.__aniKazumiScan && window.__aniKazumiScan();"));
+                    m_page->runJavaScript(QStringLiteral("window.__aniStreamSniffScan && window.__aniStreamSniffScan();"));
                 }
             });
         }
@@ -615,7 +615,7 @@ private:
         m_profile->setPersistentCookiesPolicy(QWebEngineProfile::NoPersistentCookies);
         m_interceptor = new SniffInterceptor(this, m_generation, job->headers);
         m_profile->setUrlRequestInterceptor(m_interceptor);
-        m_page = new AniKazumiWebPage(m_profile, this);
+        m_page = new AniStreamWebPage(m_profile, this);
         m_page->setAudioMuted(true);
         if (QWebEngineSettings *settings = m_page->settings()) {
             settings->setAttribute(QWebEngineSettings::JavascriptEnabled, true);
@@ -626,15 +626,15 @@ private:
         m_page->setLifecycleState(QWebEnginePage::LifecycleState::Active);
 
         const QString hook_script = QString::fromLatin1(kHookScriptSource)
-            .replace(QStringLiteral("__ANIKZ_TOKEN__"), m_token);
+            .replace(QStringLiteral("__ANISNIFF_TOKEN__"), m_token);
         const QString scan_script = QString::fromLatin1(kScanScriptSource)
-            .replace(QStringLiteral("__ANIKZ_TOKEN__"), m_token);
+            .replace(QStringLiteral("__ANISNIFF_TOKEN__"), m_token);
         insertScript(m_page,
-                     QStringLiteral("ani_kazumi_hook"),
+                     QStringLiteral("ani_stream_sniff_hook"),
                      hook_script,
                      QWebEngineScript::DocumentCreation);
         insertScript(m_page,
-                     QStringLiteral("ani_kazumi_scan"),
+                     QStringLiteral("ani_stream_sniff_scan"),
                      scan_script,
                      QWebEngineScript::DocumentReady);
 
@@ -803,7 +803,7 @@ private:
     std::shared_ptr<SniffJob> m_active_job;
     QWebEngineProfile *m_profile = nullptr;
     SniffInterceptor *m_interceptor = nullptr;
-    AniKazumiWebPage *m_page = nullptr;
+    AniStreamWebPage *m_page = nullptr;
     QTimer *m_deadline = nullptr;
     QTimer *m_poll = nullptr;
     QString m_token;
@@ -859,7 +859,7 @@ void SniffInterceptor::interceptRequest(QWebEngineUrlRequestInfo &info)
     }
 }
 
-void AniKazumiWebPage::javaScriptConsoleMessage(JavaScriptConsoleMessageLevel,
+void AniStreamWebPage::javaScriptConsoleMessage(JavaScriptConsoleMessageLevel,
                                                 const QString &message,
                                                 int,
                                                 const QString &)
@@ -869,12 +869,12 @@ void AniKazumiWebPage::javaScriptConsoleMessage(JavaScriptConsoleMessageLevel,
     }
 }
 
-QWebEnginePage *AniKazumiWebPage::createWindow(WebWindowType)
+QWebEnginePage *AniStreamWebPage::createWindow(WebWindowType)
 {
     return nullptr;
 }
 
-bool AniKazumiWebPage::acceptNavigationRequest(const QUrl &url, NavigationType type, bool isMainFrame)
+bool AniStreamWebPage::acceptNavigationRequest(const QUrl &url, NavigationType type, bool isMainFrame)
 {
     const QString scheme = url.scheme().toLower();
     if (scheme != QLatin1String("http") && scheme != QLatin1String("https")
@@ -885,11 +885,11 @@ bool AniKazumiWebPage::acceptNavigationRequest(const QUrl &url, NavigationType t
     return QWebEnginePage::acceptNavigationRequest(url, type, isMainFrame);
 }
 
-KazumiWebSniffer *g_sniffer = nullptr;
+StreamWebSniffer *g_sniffer = nullptr;
 
 } // namespace
 
-extern "C" void ani_kazumi_webview_initialize()
+extern "C" void ani_stream_webview_initialize()
 {
 #if QT_VERSION < QT_VERSION_CHECK(6, 12, 0)
     static bool initialized = false;
@@ -900,7 +900,7 @@ extern "C" void ani_kazumi_webview_initialize()
 #endif
 }
 
-extern "C" char *ani_kazumi_webview_sniff(const char *page_url,
+extern "C" char *ani_stream_webview_sniff(const char *page_url,
                                           const char *headers_json,
                                           int timeout_ms)
 {
@@ -959,7 +959,7 @@ extern "C" char *ani_kazumi_webview_sniff(const char *page_url,
         application,
         [job]() {
             if (g_sniffer == nullptr) {
-                g_sniffer = new KazumiWebSniffer();
+                g_sniffer = new StreamWebSniffer();
             }
             g_sniffer->enqueue(job);
         },
@@ -989,7 +989,7 @@ extern "C" char *ani_kazumi_webview_sniff(const char *page_url,
     return outcomeJson(outcome);
 }
 
-extern "C" void ani_kazumi_webview_free(char *text)
+extern "C" void ani_stream_webview_free(char *text)
 {
     std::free(text);
 }

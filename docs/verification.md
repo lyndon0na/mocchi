@@ -17,8 +17,14 @@
   合成 fixture、`httpmock` 与临时目录单测；播放页
   静态媒体解析使用合成页面 + `httpmock` 单测。真实规则站点、重定向、反爬与
   带 Referer / User-Agent 的 mpv 播放仍需本人网络环境手动验收。静态解析找不到
-  媒体地址时会回退到临时无头 QtWebEngine 页面做通用嗅探；真实 WebView 规则
-  播放与需要人工交互的验证码规则仍需手动验收，后者会返回明确错误。
+  媒体地址时会回退到共享的临时无头 QtWebEngine 页面做通用嗅探；真实 WebView
+  规则播放与需要人工交互的验证码规则仍需手动验收，后者会返回明确错误。
+- Animeko 订阅解析、`rss` / `json-api` / `web-selector` 的请求、过滤与播放前
+  解析使用合成 fixture + `httpmock` 单测，订阅快照、URL 校验与持久化使用临时
+  目录单测；真实订阅站点、签名直链过期与 mpv 带 Referer / Cookie 的播放仍需
+  本人网络与 KDE Wayland 真机手动验收。`web-selector` 静态解析失败时与 Kazumi
+  共用无头 QtWebEngine 嗅探，`json-api` 不使用 WebView；需要人工验证码的站点
+  不在支持范围内。
 - `cargo test -p ani-bt` 覆盖选片、集数 / 字幕排序、Range 解析、元数据缓存，
   以及本地回环种子串流；不访问 tracker、DHT 或外网，真实磁力播放仍需本人网络
   环境手动验收。

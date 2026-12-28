@@ -80,6 +80,16 @@ QtObject {
         }
         return result
     }
+    readonly property var animekoSubscriptions: {
+        if (!catalog.source)
+            return []
+        try {
+            var parsed = JSON.parse(String(catalog.source.subscriptionsJson || "[]"))
+            return parsed && parsed.length !== undefined ? parsed : []
+        } catch (error) {
+            return []
+        }
+    }
     readonly property bool sourcePluginBusy: !!(catalog.source
         && catalog.source.kazumiPluginBusy)
     readonly property string sourcePluginError: catalog.source
@@ -382,8 +392,17 @@ QtObject {
                             && catalog.sourcePlugins[m].supported)
                         ++pluginTotal
                 }
+                var subscriptionTotal = 0
+                for (var s = 0; s < catalog.animekoSubscriptions.length; ++s) {
+                    var list = catalog.animekoSubscriptions[s].sources || []
+                    for (var k = 0; k < list.length; ++k) {
+                        if (list[k].enabled && list[k].supported)
+                            ++subscriptionTotal
+                    }
+                }
                 return total + " / 6"
                     + (pluginTotal > 0 ? " · 插件 " + pluginTotal : "")
+                    + (subscriptionTotal > 0 ? " · 订阅 " + subscriptionTotal : "")
             },
             groups: [
                 {
@@ -489,6 +508,13 @@ QtObject {
                     hint: "规则 JSON · XPath / API",
                     rows: [
                         { kind: "plugins" }
+                    ]
+                },
+                {
+                    title: "Animeko 订阅",
+                    hint: "订阅 JSON · schemaVersion ≤ 2",
+                    rows: [
+                        { kind: "subscriptions" }
                     ]
                 }
             ]

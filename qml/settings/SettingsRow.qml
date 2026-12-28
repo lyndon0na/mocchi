@@ -22,6 +22,7 @@ Loader {
         case "pikpak": return pikpakComponent
         case "blacklist": return blacklistComponent
         case "plugins": return pluginsComponent
+        case "subscriptions": return subscriptionsComponent
         default: return null
         }
     }
@@ -317,6 +318,29 @@ Loader {
                         pluginsWrapper.catalog.removeSourceSubscription(
                             subscription)
                 }
+            }
+        }
+    }
+
+    Component {
+        id: subscriptionsComponent
+
+        Item {
+            id: subscriptionsWrapper
+            property var rowData
+            property var catalog
+            property var theme
+
+            implicitHeight: control.implicitHeight
+
+            SettingsSubscriptionPanel {
+                id: control
+                width: parent.width
+                theme: subscriptionsWrapper.theme
+                source: subscriptionsWrapper.catalog
+                    ? subscriptionsWrapper.catalog.source : null
+                subscriptions: subscriptionsWrapper.catalog
+                    ? subscriptionsWrapper.catalog.animekoSubscriptions : []
             }
         }
     }

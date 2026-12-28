@@ -21,7 +21,8 @@
   当前只在 KDE Plasma Wayland（KWin）真机验证过；X11 不支持。
 
 非目标：任意可执行插件系统、多窗口播放器、网盘文件管理、离线任务队列、
-跨设备同步。数据源扩展走声明式 Kazumi 规则兼容层，而不是加载任意代码。
+跨设备同步。数据源扩展走声明式 Kazumi 规则与 Animeko 订阅兼容层，而不是
+加载任意代码。
 
 ## 2. 分层与依赖方向
 
@@ -51,9 +52,11 @@ ani-source   ani-pikpak   ani-bt
 | `src/main.rs` | 创建 `QGuiApplication`，加载 `qrc:/qt/qml/io/ani/qml/main.qml`，安装日志与图片缓存 |
 | `src/cxxqt_object.rs` | `Player` QObject：播放状态、选源计划、BT/PikPak 编排、历史与偏好 |
 | `src/bangumi_bridge.rs` | `Bangumi` QObject：登录、搜索、探索、收藏、详情、剧集、详情扩展模块、首页待看 |
-| `src/source_bridge.rs` | `Source` QObject：按番剧 ID / 集数 / 标题搜索资源 |
-| `src/kazumi_plugins.rs` | Kazumi 插件持久化、源注册表与播放前流媒体解析 |
-| `src/kazumi_webview.rs` | 后台解析线程到 QtWebEngine 嗅探器的 FFI 桥接与超时结果解析 |
+| `src/source_bridge.rs` | `Source` QObject：按番剧 ID / 集数 / 标题搜索资源，管理 Kazumi 插件与 Animeko 订阅 |
+| `src/kazumi_plugins.rs` | Kazumi 规则插件本地持久化 |
+| `src/source_subscriptions.rs` | Animeko 订阅本地持久化（地址、快照与源开关） |
+| `src/stream_registry.rs` | Kazumi 插件与 Animeko 订阅的流媒体源注册表及播放前解析 |
+| `src/stream_webview.rs` | 后台解析线程到共享 QtWebEngine 嗅探器的 FFI 桥接与超时结果解析 |
 | `src/pikpak_bridge.rs` | `PikPak` QObject：账号、验证码、保存的凭据 |
 | `src/downloads.rs` | `Downloads` QObject + 进程内任务管理器：后台 BT 下载与缓存库 |
 | `src/history.rs` | 观看历史：进度、续播来源与本地持久化 |
@@ -66,7 +69,7 @@ ani-source   ani-pikpak   ani-bt
 | `src/pikpak/worker.rs` | 单线程 PikPak 服务：账号会话、播放取链、刷新直链 |
 | `src/pikpak/stream.rs` | PikPak 本地多连接 Range 代理 |
 | `src/player/embed/` | 进程内 libmpv、Wayland 代理、视频帧、字幕与 Anime4K |
-| `cpp/` | Wayland presenter、视频 sub-surface、图片缓存、平台适配、Kazumi 无头 WebView 嗅探 |
+| `cpp/` | Wayland presenter、视频 sub-surface、图片缓存、平台适配、共享无头 WebView 嗅探 |
 | `qml/` | 页面、通用控件与播放器控制层 |
 
 ### 2.2 资源边界
@@ -83,8 +86,8 @@ ani-source   ani-pikpak   ani-bt
 | --- | --- | --- | --- |
 | Qt GUI 线程 | 进程 | QML、桥接属性、C++ presenter、`tick` 排空事件、历史/偏好落盘 | 网络、BT、PikPak 取链 |
 | Bangumi worker | 进程 | Bangumi API、OAuth、钥匙串、缓存与快照、写回重试 | 播放与 UI |
-| Source worker | 进程 | 并行查询内置 / Kazumi 插件源、规则拉取、合并排序、内存缓存 | 下载与解析视频 |
-| 流媒体解析线程 | 每次解析 | 按插件配置换取直链与请求头 | UI、BT、PikPak |
+| Source worker | 进程 | 并行查询内置 / Kazumi 插件 / Animeko 订阅源，拉取规则与订阅，合并排序、内存缓存 | 下载与解析视频 |
+| 流媒体解析线程 | 每次解析 | 按 Kazumi / 订阅源配置换取直链与请求头，必要时调用共享 WebView 嗅探 | UI、BT、PikPak |
 | PikPak worker | 进程（单例） | 账号会话、磁力解析、秒传、取链、刷新直链 | UI、BT |
 | BT 共享运行时 | 进程（单例） | 所有播放与下载任务共享的 2 线程 tokio runtime | 界面 |
 | BT 共享 Session | 进程（单例） | 单一 librqbit Session、DHT、listener 与 BT 总限速 | 各 torrent 的选片与生命周期 |
@@ -158,7 +161,7 @@ QML 搜索 / 探索 / 详情 / 追番
 SubjectPage 选定集数
   → Source.search(subjectId, episode, titlesJson)
   → ani-source 并行查询 AniBT / AnimeGarden / Mikan by-id / 动漫花园 / Mikan / Nyaa，
-    以及已启用的 Kazumi 规则插件
+    以及已启用的 Kazumi 规则插件与 Animeko 订阅源（rss / json-api / web-selector）
   → 每站尝试全部标题别名并合并单集与合集；按信息哈希去重
   → 按集数、字幕、分辨率、大小、片源、发布时间排序
   → releasesJson 回投 QML
@@ -176,6 +179,12 @@ Kazumi 规则由 `ani-source/src/kazumi.rs` 按规则 JSON 的 `searchMode` /
 全局 `source_ref` 表（`kz:<id>`，`factory_id = "kazumi"`）；订阅总开关与规则
 开关共同决定规则是否参与搜索。
 
+Animeko 订阅由 `ani-source/src/subscription.rs` 解析 `schemaVersion ≤ 2` 的
+JSON（包括旧格式 `exportedMediaSourceDataList.mediaSources`），按 `factoryId`
+构建 `rss` / `json-api` / `web-selector` provider；未知工厂或过高版本只会让
+对应源不可用，不会阻断其它源。订阅记录写入 `source-subscriptions.json`，启动
+时按 `sub:<subscription-id>:<source-id>` 注册到同一张全局 `source_ref` 表。
+
 ### 5.3 从选集到开播
 
 ```text
@@ -190,14 +199,16 @@ Kazumi 规则由 `ani-source/src/kazumi.rs` 按规则 JSON 的 `searchMode` /
   → 内嵌 mpv 播放
 ```
 
-流媒体候选（Kazumi 规则）在 `Release::torrent_url` 中携带稳定的
-`anistream:v1:` 引用；播放前由解析线程按 `source_ref` 取回插件配置，通过
-`resolve_stream` 换成直链与请求头。播放页解析
-（`ani-source/src/kazumi_media.rs`）先做静态 HTTP 与通用媒体地址提取；静态页面
-找不到媒体地址时，应用层经 `src/kazumi_webview.rs` 调用 `cpp/kazumi_webview.cpp`
-里的临时无头 QtWebEngine 页面：脚本只做通用 hook（fetch / XHR 的 `#EXTM3U`
-响应、`video` / `source` / `iframe` 扫描、媒体请求拦截），不内置站点规则；嗅探在
-GUI 线程串行执行，后台解析线程带超时等待结果。
+流媒体候选（Kazumi 规则与 Animeko `json-api` / `web-selector`）在
+`Release::torrent_url` 中携带稳定的 `anistream:v1:` 引用；播放前由解析线程按
+`source_ref` 取回源配置，通过 `resolve_stream` 换成直链与请求头。Kazumi 与
+`web-selector` 先做静态 HTTP 与通用媒体地址提取；静态页面找不到媒体地址时，
+解析线程经 `src/stream_webview.rs` 调用 `cpp/stream_webview.cpp` 里的临时无头
+QtWebEngine 页面：脚本只做通用 hook（fetch / XHR 的 `#EXTM3U` 响应、
+`video` / `source` / `iframe` 扫描、媒体请求拦截），不内置站点规则；嗅探在 GUI
+线程串行执行，后台解析线程带超时等待结果。`json-api` 直接走声明式 HTTP 请求，
+不使用 WebView。播放页入口地址与请求头由 `ani-source/src/stream.rs` 的
+`PlaybackPageRequest` 统一准备，静态解析与 WebView 嗅探使用同一份信息。
 
 自动选源的状态机在 `PlayerRust::AutoPlan`：
 
@@ -333,6 +344,7 @@ QML 只画控制条、标题、加载环等 2D 内容；窗口背景透明，视
 | `player.json` | 音量、静音、倍速、字幕样式、语言偏好等 |
 | `source-prefs.json` | 搜源站开关 |
 | `source-kazumi-plugins.json` | Kazumi 规则插件、仓库订阅、启用状态与最近错误 |
+| `source-subscriptions.json` | Animeko 订阅地址、成功快照、源开关与最近错误 |
 
 旧版本放在 state 目录的 `player.json`、`source-prefs.json` 与
 `source-kazumi-plugins.json` 会在首次启动时自动迁移到 config 目录；
@@ -381,6 +393,8 @@ PikPak 本地串流使用预分配临时文件，打开后立即 unlink，退出
 - 观看历史的 source key 使用类型前缀 + FNV-1a 哈希，不暴露完整磁力或 URL。
 - BT / PikPak 本地 HTTP 只绑定 `127.0.0.1`，URL 带随机令牌。
 - 会话快照只含昵称、头像地址和收藏列表，不含 token 或密码。
+- Animeko 订阅源参数与快照只保存在本机 `source-subscriptions.json`（权限 0600），
+  可能包含用户提供的认证头或 Cookie；界面快照不下发源参数，日志也不打印订阅内容。
 
 ## 7. 失败处理与回退
 
@@ -389,6 +403,8 @@ PikPak 本地串流使用预分配临时文件，打开后立即 unlink，退出
 | PikPak 未登录 / 未启用 | 直接走 BT，不报错 |
 | PikPak 取链失败 / 超时 | 回退同一条候选的 BT |
 | PikPak 播放中所有节点失败 | 按 10 秒节流刷新直链；仍失败则结束本次播放 |
+| Kazumi / `web-selector` 静态播放页解析失败 | 经共享无头 WebView 继续嗅探；嗅探不可用时回退静态解析错误 |
+| 流媒体解析失败 / 超时 | 当前候选失败，自动选源继续尝试下一条候选 |
 | 自动选源候选启动失败 / 超时 | 按顺序尝试下一条候选 |
 | 全部候选启动失败 / 超时 | 停止并保留候选，等用户手动换源 |
 | Bangumi 会话校验网络失败 | 1 / 2 / 4 秒退避重试，继续显示上次内容 |
@@ -434,6 +450,9 @@ PikPak 本地串流使用预分配临时文件，打开后立即 unlink，退出
   依赖随机令牌，不做局域网共享。
 - **不持久化 PikPak 离线任务**：PikPak 只做秒传取链，应用退出后不保留远端
   任务或下载队列。
+- **WebView 嗅探只做通用 hook**：Kazumi 与 `web-selector` 静态解析失败时才加载
+  无头 QtWebEngine，不执行规则中的任意脚本，也不支持人工验证码；`json-api`
+  不使用 WebView。
 - **UI 设计稿只有静态页**：`design/home-redesign.html` 是视觉参考，不是可执行
   组件库；实际样式以实现为准。
 

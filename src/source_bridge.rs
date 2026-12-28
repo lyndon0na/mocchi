@@ -8,25 +8,27 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ani_source::{
+    build_provider, fetch_subscription,
     kazumi::{build_provider as build_kazumi_provider, KazumiRule},
     kazumi_import::{
         catalog_url, fetch_text as fetch_kazumi_text, normalize_repository_url, parse_catalog,
         parse_import, rule_url, KazumiCatalogItem,
     },
-    AniBt, AnimeGarden, MikanById, Provider, Release, RssSite, SearchOutcome, SourceError,
-    SourceProviders, SourceQuery, Sources,
+    parse_subscription, AniBt, AnimeGarden, AnimekoSource, AnimekoSubscription, MikanById,
+    Provider, Release, RssSite, SearchOutcome, SourceError, SourceProviders, SourceQuery, Sources,
 };
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::QString;
 use serde::Serialize;
 
 use crate::bangumi::airtime;
-use crate::source_plan;
 use crate::kazumi_plugins::{
-    kazumi_plugin_id, kazumi_subscription_id, load_kazumi_state, publish_registry,
-    save_kazumi_state, KazumiPluginRecord, KazumiState, KazumiSubscriptionRecord,
-    RegisteredSource,
+    kazumi_plugin_id, kazumi_subscription_id, load_kazumi_state, save_kazumi_state,
+    KazumiPluginRecord, KazumiState, KazumiSubscriptionRecord,
 };
+use crate::source_plan;
+use crate::source_subscriptions::{self, save_records, subscription_id, SubscriptionRecord};
+use crate::stream_registry::{publish_registry, RegisteredSource};
 
 const CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 const CACHE_LIMIT: usize = 64;
@@ -58,6 +60,9 @@ pub mod qobject {
         #[qproperty(QString, kazumi_subscriptions_json, cxx_name = "kazumiSubscriptionsJson", READ, NOTIFY = changed)]
         #[qproperty(QString, kazumi_plugin_error, cxx_name = "kazumiPluginError", READ, NOTIFY = changed)]
         #[qproperty(bool, kazumi_plugin_busy, cxx_name = "kazumiPluginBusy", READ, NOTIFY = changed)]
+        #[qproperty(QString, subscriptions_json, cxx_name = "subscriptionsJson", READ, NOTIFY = changed)]
+        #[qproperty(QString, subscription_error, cxx_name = "subscriptionError", READ, NOTIFY = changed)]
+        #[qproperty(bool, subscription_busy, cxx_name = "subscriptionBusy", READ, NOTIFY = changed)]
         #[qproperty(i32, subject_id, cxx_name = "subjectId", READ, NOTIFY = changed)]
         #[qproperty(i32, episode, READ, NOTIFY = changed)]
         #[qproperty(i32, source_episode, cxx_name = "sourceEpisode", READ, NOTIFY = changed)]
@@ -138,9 +143,29 @@ pub mod qobject {
 
         #[qinvokable]
         #[cxx_name = "setKazumiSubscriptionEnabled"]
-        fn set_kazumi_subscription_enabled(
+        fn set_kazumi_subscription_enabled(self: Pin<&mut Self>, id: QString, enabled: bool);
+
+        #[qinvokable]
+        #[cxx_name = "addSubscription"]
+        fn add_subscription(self: Pin<&mut Self>, url: QString);
+
+        #[qinvokable]
+        #[cxx_name = "refreshSubscription"]
+        fn refresh_subscription(self: Pin<&mut Self>, id: QString);
+
+        #[qinvokable]
+        #[cxx_name = "refreshAllSubscriptions"]
+        fn refresh_all_subscriptions(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "removeSubscription"]
+        fn remove_subscription(self: Pin<&mut Self>, id: QString);
+
+        #[qinvokable]
+        #[cxx_name = "setSubscriptionSourceEnabled"]
+        fn set_subscription_source_enabled(
             self: Pin<&mut Self>,
-            id: QString,
+            source_ref: QString,
             enabled: bool,
         );
 
@@ -164,6 +189,10 @@ pub struct SourceRust {
     kazumi_plugin_error: QString,
     kazumi_plugin_busy: bool,
     kazumi_plugin_pending: usize,
+    subscriptions_json: QString,
+    subscription_error: QString,
+    subscription_busy: bool,
+    subscription_pending: usize,
     subject_id: i32,
     episode: i32,
     source_episode: i32,
@@ -213,6 +242,20 @@ enum Command {
         id: String,
         enabled: bool,
     },
+    AddSubscription {
+        url: String,
+    },
+    RefreshSubscription {
+        id: String,
+    },
+    RefreshAllSubscriptions,
+    RemoveSubscription {
+        id: String,
+    },
+    SetSubscriptionSourceEnabled {
+        source_ref: String,
+        enabled: bool,
+    },
     Shutdown,
 }
 
@@ -235,6 +278,11 @@ enum Event {
         finished: bool,
         error: Option<String>,
     },
+    Subscriptions {
+        snapshot_json: String,
+        finished: bool,
+        error: Option<String>,
+    },
 }
 
 enum SourceSwitch {
@@ -249,10 +297,14 @@ enum SourceSwitch {
 impl Default for SourceRust {
     fn default() -> Self {
         let events = Arc::new(Mutex::new(Vec::new()));
-        let worker = KazumiWorker::from_state(load_kazumi_state());
+        let worker = SourceWorker::from_state(
+            load_kazumi_state(),
+            source_subscriptions::load_records(),
+        );
         worker.publish();
         let kazumi_plugins_json = worker.kazumi_plugins_json();
         let kazumi_subscriptions_json = worker.kazumi_subscriptions_json();
+        let subscriptions_json = worker.subscription_snapshot_json();
         let sender = spawn(Arc::clone(&events), worker);
         let prefs = crate::source_prefs::SourcePrefsStore::new();
         let enabled = prefs.prefs().providers();
@@ -268,6 +320,10 @@ impl Default for SourceRust {
             kazumi_plugin_error: QString::default(),
             kazumi_plugin_busy: false,
             kazumi_plugin_pending: 0,
+            subscriptions_json: QString::from(subscriptions_json.as_str()),
+            subscription_error: QString::default(),
+            subscription_busy: false,
+            subscription_pending: 0,
             subject_id: 0,
             episode: 0,
             source_episode: 0,
@@ -474,14 +530,59 @@ impl qobject::Source {
             .begin_kazumi_request(Command::RemoveKazumiSubscription { id: id.to_string() });
     }
 
-    pub fn set_kazumi_subscription_enabled(
-        mut self: Pin<&mut Self>,
-        id: QString,
-        enabled: bool,
-    ) {
+    pub fn set_kazumi_subscription_enabled(mut self: Pin<&mut Self>, id: QString, enabled: bool) {
         self.as_mut()
             .begin_kazumi_request(Command::SetKazumiSubscriptionEnabled {
                 id: id.to_string(),
+                enabled,
+            });
+    }
+
+    fn begin_subscription_request(mut self: Pin<&mut Self>, command: Command) {
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.subscription_pending = rust.subscription_pending.saturating_add(1);
+            rust.subscription_busy = true;
+            rust.subscription_error = QString::default();
+            if rust.sender.send(command).is_err() {
+                rust.subscription_pending = rust.subscription_pending.saturating_sub(1);
+                rust.subscription_busy = rust.subscription_pending > 0;
+                rust.subscription_error = QString::from("资源搜索服务已停止");
+            }
+        }
+        self.as_mut().notify();
+    }
+
+    pub fn add_subscription(mut self: Pin<&mut Self>, url: QString) {
+        self.as_mut()
+            .begin_subscription_request(Command::AddSubscription {
+                url: url.to_string(),
+            });
+    }
+
+    pub fn refresh_subscription(mut self: Pin<&mut Self>, id: QString) {
+        self.as_mut()
+            .begin_subscription_request(Command::RefreshSubscription { id: id.to_string() });
+    }
+
+    pub fn refresh_all_subscriptions(mut self: Pin<&mut Self>) {
+        self.as_mut()
+            .begin_subscription_request(Command::RefreshAllSubscriptions);
+    }
+
+    pub fn remove_subscription(mut self: Pin<&mut Self>, id: QString) {
+        self.as_mut()
+            .begin_subscription_request(Command::RemoveSubscription { id: id.to_string() });
+    }
+
+    pub fn set_subscription_source_enabled(
+        mut self: Pin<&mut Self>,
+        source_ref: QString,
+        enabled: bool,
+    ) {
+        self.as_mut()
+            .begin_subscription_request(Command::SetSubscriptionSourceEnabled {
+                source_ref: source_ref.to_string(),
                 enabled,
             });
     }
@@ -564,6 +665,18 @@ impl qobject::Source {
                                 rust.kazumi_plugin_pending.saturating_sub(1);
                         }
                         rust.kazumi_plugin_busy = rust.kazumi_plugin_pending > 0;
+                    }
+                    Event::Subscriptions {
+                        snapshot_json,
+                        finished,
+                        error,
+                    } => {
+                        rust.subscriptions_json = QString::from(snapshot_json.as_str());
+                        rust.subscription_error = QString::from(error.unwrap_or_default().as_str());
+                        if finished {
+                            rust.subscription_pending = rust.subscription_pending.saturating_sub(1);
+                        }
+                        rust.subscription_busy = rust.subscription_pending > 0;
                     }
                 }
             }
@@ -905,14 +1018,151 @@ fn looks_like_kazumi_catalog(items: &[serde_json::Value]) -> bool {
     catalog_like > 0 && rule_like == 0
 }
 
-struct KazumiWorker {
+struct ManagedSource {
+    source_id: String,
+    source_ref: String,
+    name: String,
+    description: String,
+    icon_url: String,
+    factory_id: String,
+    version: i64,
+    tier: i64,
+    enabled: bool,
+    supported: bool,
+    reason: String,
+    arguments: serde_json::Value,
+    provider: Option<Arc<ProviderHandle>>,
+}
+
+struct ManagedSubscription {
+    record: SubscriptionRecord,
+    snapshot: Option<AnimekoSubscription>,
+    sources: Vec<ManagedSource>,
+}
+
+impl ManagedSubscription {
+    fn display_name(&self) -> String {
+        self.snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.name.clone())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| self.record.url.clone())
+    }
+}
+
+fn manage_record(mut record: SubscriptionRecord) -> ManagedSubscription {
+    let parsed = record
+        .snapshot_json
+        .as_deref()
+        .and_then(|json| match parse_subscription(json) {
+            Ok(subscription) => Some(subscription),
+            Err(error) => {
+                if record.error.trim().is_empty() {
+                    record.error = error.message();
+                }
+                None
+            }
+        });
+    let mut sources = Vec::new();
+    if let Some(subscription) = &parsed {
+        for source in &subscription.media_sources {
+            sources.push(manage_source(&record, source));
+        }
+    }
+    ManagedSubscription {
+        record,
+        snapshot: parsed,
+        sources,
+    }
+}
+
+fn manage_source(record: &SubscriptionRecord, source: &AnimekoSource) -> ManagedSource {
+    let source_ref = format!("sub:{}:{}", record.id, source.id);
+    let enabled = record.enabled.get(&source.id).copied().unwrap_or(true);
+    let (provider, supported, reason) = match build_provider(&source_ref, source) {
+        Ok(provider) => (
+            Some(Arc::new(ProviderHandle { inner: provider })),
+            true,
+            String::new(),
+        ),
+        Err(error) => (None, false, error.message()),
+    };
+    ManagedSource {
+        source_id: source.id.clone(),
+        source_ref,
+        name: source.name().to_owned(),
+        description: source.description().to_owned(),
+        icon_url: source.icon_url().to_owned(),
+        factory_id: source.factory_id.clone(),
+        version: source.version,
+        tier: source.tier(),
+        enabled,
+        supported,
+        reason,
+        arguments: source.arguments.clone(),
+        provider,
+    }
+}
+
+fn subscriptions_snapshot_json(subscriptions: &[ManagedSubscription]) -> String {
+    let items = subscriptions
+        .iter()
+        .map(|subscription| {
+            let snapshot = subscription.snapshot.as_ref();
+            serde_json::json!({
+                "id": subscription.record.id,
+                "url": subscription.record.url,
+                "name": subscription.display_name(),
+                "description": snapshot.and_then(|value| value.description.clone()).unwrap_or_default(),
+                "website_url": snapshot.and_then(|value| value.website_url.clone()).unwrap_or_default(),
+                "icon_url": snapshot.and_then(|value| value.icon_url.clone()).unwrap_or_default(),
+                "updated_at": subscription.record.updated_at,
+                "error": subscription.record.error,
+                "sources": subscription.sources.iter().map(|source| {
+                    serde_json::json!({
+                        "id": source.source_id,
+                        "source_ref": source.source_ref,
+                        "name": source.name,
+                        "description": source.description,
+                        "icon_url": source.icon_url,
+                        "factory_id": source.factory_id,
+                        "version": source.version,
+                        "tier": source.tier,
+                        "enabled": source.enabled,
+                        "supported": source.supported,
+                        "reason": source.reason,
+                    })
+                }).collect::<Vec<_>>(),
+            })
+        })
+        .collect::<Vec<_>>();
+    serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_owned())
+}
+
+fn normalize_subscription_url(raw: &str) -> Result<String, String> {
+    let url = raw.trim();
+    if url.is_empty() {
+        return Err("请输入订阅地址".to_owned());
+    }
+    let parsed = url::Url::parse(url).map_err(|error| format!("订阅地址格式不正确：{error}"))?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err("订阅地址需要以 http:// 或 https:// 开头".to_owned());
+    }
+    if parsed.host_str().is_none() {
+        return Err("订阅地址缺少主机名".to_owned());
+    }
+    Ok(url.to_owned())
+}
+
+struct SourceWorker {
     kazumi_plugins: Vec<ManagedKazumiPlugin>,
     kazumi_subscriptions: Vec<KazumiSubscriptionRecord>,
+    subscriptions: Vec<ManagedSubscription>,
     revision: u64,
 }
 
-impl KazumiWorker {
-    fn from_state(state: KazumiState) -> Self {
+impl SourceWorker {
+    fn from_state(state: KazumiState, subscription_records: Vec<SubscriptionRecord>) -> Self {
         Self {
             kazumi_plugins: state
                 .plugins
@@ -920,6 +1170,10 @@ impl KazumiWorker {
                 .map(manage_kazumi_plugin)
                 .collect(),
             kazumi_subscriptions: state.subscriptions,
+            subscriptions: subscription_records
+                .into_iter()
+                .map(manage_record)
+                .collect(),
             revision: 0,
         }
     }
@@ -930,6 +1184,10 @@ impl KazumiWorker {
 
     fn kazumi_subscriptions_json(&self) -> String {
         kazumi_subscriptions_snapshot_json(&self.kazumi_plugins, &self.kazumi_subscriptions)
+    }
+
+    fn subscription_snapshot_json(&self) -> String {
+        subscriptions_snapshot_json(&self.subscriptions)
     }
 
     fn publish(&self) {
@@ -952,6 +1210,15 @@ impl KazumiWorker {
                 arguments,
             });
         }
+        for subscription in &self.subscriptions {
+            for source in &subscription.sources {
+                sources.push(RegisteredSource {
+                    source_ref: source.source_ref.clone(),
+                    factory_id: source.factory_id.clone(),
+                    arguments: source.arguments.clone(),
+                });
+            }
+        }
         sources
     }
 
@@ -968,6 +1235,15 @@ impl KazumiWorker {
 
     fn subscription_enabled(&self, subscription_id: &str) -> bool {
         subscription_is_enabled(&self.kazumi_subscriptions, subscription_id)
+    }
+
+    fn persist_subscriptions(&self) -> Result<(), String> {
+        let records = self
+            .subscriptions
+            .iter()
+            .map(|subscription| subscription.record.clone())
+            .collect::<Vec<_>>();
+        save_records(&records)
     }
 
     fn collect_providers(&self, enabled: SourceProviders) -> Vec<(String, Box<dyn Provider>)> {
@@ -987,7 +1263,127 @@ impl KazumiWorker {
                 Box::new(SharedProvider(Arc::clone(provider))) as Box<dyn Provider>,
             ));
         }
+        for subscription in &self.subscriptions {
+            let subscription_name = subscription.display_name();
+            for source in &subscription.sources {
+                if !source.enabled || !source.supported {
+                    continue;
+                }
+                let Some(provider) = &source.provider else {
+                    continue;
+                };
+                providers.push((
+                    format!("{subscription_name} · {}", source.name),
+                    Box::new(SharedProvider(Arc::clone(provider))) as Box<dyn Provider>,
+                ));
+            }
+        }
         providers
+    }
+
+    fn refresh_subscription_url(&mut self, raw_url: &str) -> Result<(), String> {
+        let url = normalize_subscription_url(raw_url)?;
+        let id = subscription_id(&url);
+        let existing = self.subscriptions.iter().position(|subscription| {
+            subscription.record.id == id || subscription.record.url == url
+        });
+        let fetched = match fetch_subscription(&url) {
+            Ok(fetched) => fetched,
+            Err(error) => {
+                let message = error.message();
+                if let Some(index) = existing {
+                    self.subscriptions[index].record.error = message.clone();
+                    let _ = self.persist_subscriptions();
+                }
+                return Err(message);
+            }
+        };
+        let snapshot_json =
+            serde_json::to_string(&fetched).map_err(|error| format!("订阅序列化失败：{error}"))?;
+        let mut record = existing
+            .map(|index| self.subscriptions[index].record.clone())
+            .unwrap_or_else(|| SubscriptionRecord {
+                id: id.clone(),
+                url: url.clone(),
+                ..SubscriptionRecord::default()
+            });
+        record.id = id;
+        record.url = url;
+        record.snapshot_json = Some(snapshot_json);
+        record.updated_at = crate::store::now_secs();
+        record.error = String::new();
+        let managed = manage_record(record);
+        if let Some(index) = existing {
+            self.subscriptions[index] = managed;
+        } else {
+            self.subscriptions.push(managed);
+        }
+        self.revision = self.revision.wrapping_add(1);
+        self.publish();
+        self.persist_subscriptions()
+    }
+
+    fn refresh_all_subscriptions(&mut self) -> Result<(), String> {
+        let urls = self
+            .subscriptions
+            .iter()
+            .map(|subscription| subscription.record.url.clone())
+            .collect::<Vec<_>>();
+        let mut errors = Vec::new();
+        for url in urls {
+            if let Err(error) = self.refresh_subscription_url(&url) {
+                errors.push(error);
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("；"))
+        }
+    }
+
+    fn remove_subscription(&mut self, id: &str) -> Result<(), String> {
+        let before = self.subscriptions.len();
+        self.subscriptions
+            .retain(|subscription| subscription.record.id != id);
+        if self.subscriptions.len() == before {
+            return Err("这条订阅已经不存在".to_owned());
+        }
+        self.revision = self.revision.wrapping_add(1);
+        self.publish();
+        self.persist_subscriptions()
+    }
+
+    fn set_subscription_source_enabled(
+        &mut self,
+        source_ref: &str,
+        enabled: bool,
+    ) -> Result<(), String> {
+        let subscription_index = self
+            .subscriptions
+            .iter()
+            .position(|subscription| {
+                subscription
+                    .sources
+                    .iter()
+                    .any(|source| source.source_ref == source_ref)
+            })
+            .ok_or_else(|| "这个订阅源已经不存在".to_owned())?;
+        let subscription = &mut self.subscriptions[subscription_index];
+        let source_index = subscription
+            .sources
+            .iter()
+            .position(|source| source.source_ref == source_ref)
+            .ok_or_else(|| "这个订阅源已经不存在".to_owned())?;
+        if subscription.sources[source_index].enabled == enabled {
+            return Ok(());
+        }
+        subscription.sources[source_index].enabled = enabled;
+        let source_id = subscription.sources[source_index].source_id.clone();
+        subscription.record.enabled.insert(source_id, enabled);
+        self.revision = self.revision.wrapping_add(1);
+        self.publish();
+        self.persist_subscriptions()
     }
 
     fn find_kazumi_plugin_index(&self, id: &str) -> Option<usize> {
@@ -996,11 +1392,7 @@ impl KazumiWorker {
             .position(|plugin| plugin.record.id == id)
     }
 
-    fn replace_kazumi_record_at(
-        &mut self,
-        index: Option<usize>,
-        record: KazumiPluginRecord,
-    ) {
+    fn replace_kazumi_record_at(&mut self, index: Option<usize>, record: KazumiPluginRecord) {
         let managed = manage_kazumi_plugin(record);
         let new_id = managed.record.id.clone();
         match index {
@@ -1608,7 +2000,7 @@ fn builtin_providers(enabled: SourceProviders) -> Vec<(String, Box<dyn Provider>
     providers
 }
 
-fn spawn(events: Arc<Mutex<Vec<Event>>>, mut worker: KazumiWorker) -> Sender<Command> {
+fn spawn(events: Arc<Mutex<Vec<Event>>>, mut worker: SourceWorker) -> Sender<Command> {
     let (sender, receiver) = mpsc::channel();
     thread::Builder::new()
         .name("ani-qt-source".to_owned())
@@ -1730,9 +2122,74 @@ fn spawn(events: Arc<Mutex<Vec<Event>>>, mut worker: KazumiWorker) -> Sender<Com
                         push(&events, kazumi_event(&worker, result));
                     }
                     Command::SetKazumiSubscriptionEnabled { id, enabled } => {
-                        let result =
-                            worker.set_kazumi_subscription_enabled(&id, enabled);
+                        let result = worker.set_kazumi_subscription_enabled(&id, enabled);
                         push(&events, kazumi_event(&worker, result));
+                    }
+                    Command::AddSubscription { url } => {
+                        let result = worker.refresh_subscription_url(&url);
+                        push(
+                            &events,
+                            Event::Subscriptions {
+                                snapshot_json: worker.subscription_snapshot_json(),
+                                finished: true,
+                                error: result.err(),
+                            },
+                        );
+                    }
+                    Command::RefreshSubscription { id } => {
+                        let result = match worker
+                            .subscriptions
+                            .iter()
+                            .find(|subscription| subscription.record.id == id)
+                            .map(|subscription| subscription.record.url.clone())
+                        {
+                            Some(url) => worker.refresh_subscription_url(&url),
+                            None => Err("这条订阅已经不存在".to_owned()),
+                        };
+                        push(
+                            &events,
+                            Event::Subscriptions {
+                                snapshot_json: worker.subscription_snapshot_json(),
+                                finished: true,
+                                error: result.err(),
+                            },
+                        );
+                    }
+                    Command::RefreshAllSubscriptions => {
+                        let result = worker.refresh_all_subscriptions();
+                        push(
+                            &events,
+                            Event::Subscriptions {
+                                snapshot_json: worker.subscription_snapshot_json(),
+                                finished: true,
+                                error: result.err(),
+                            },
+                        );
+                    }
+                    Command::RemoveSubscription { id } => {
+                        let result = worker.remove_subscription(&id);
+                        push(
+                            &events,
+                            Event::Subscriptions {
+                                snapshot_json: worker.subscription_snapshot_json(),
+                                finished: true,
+                                error: result.err(),
+                            },
+                        );
+                    }
+                    Command::SetSubscriptionSourceEnabled {
+                        source_ref,
+                        enabled,
+                    } => {
+                        let result = worker.set_subscription_source_enabled(&source_ref, enabled);
+                        push(
+                            &events,
+                            Event::Subscriptions {
+                                snapshot_json: worker.subscription_snapshot_json(),
+                                finished: true,
+                                error: result.err(),
+                            },
+                        );
                     }
                     Command::Shutdown => break,
                 }
@@ -1748,7 +2205,7 @@ fn push(events: &Arc<Mutex<Vec<Event>>>, event: Event) {
     }
 }
 
-fn kazumi_event(worker: &KazumiWorker, result: Result<(), String>) -> Event {
+fn kazumi_event(worker: &SourceWorker, result: Result<(), String>) -> Event {
     Event::KazumiPlugins {
         snapshot_json: worker.kazumi_plugins_json(),
         subscriptions_json: worker.kazumi_subscriptions_json(),
@@ -1779,7 +2236,7 @@ fn normalize_titles(titles: Vec<String>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kazumi_plugins;
+    use crate::stream_registry;
     use httpmock::prelude::*;
 
     struct KazumiStoreEnv {
@@ -1809,6 +2266,37 @@ mod tests {
             dir.path().join("source-kazumi-plugins.json"),
         );
         KazumiStoreEnv {
+            _guard: guard,
+            _dir: dir,
+            previous,
+        }
+    }
+
+    struct SubscriptionStoreEnv {
+        _guard: std::sync::MutexGuard<'static, ()>,
+        _dir: tempfile::TempDir,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl Drop for SubscriptionStoreEnv {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(value) => std::env::set_var("ANI_SOURCE_SUBSCRIPTIONS_FILE", value),
+                None => std::env::remove_var("ANI_SOURCE_SUBSCRIPTIONS_FILE"),
+            }
+        }
+    }
+
+    fn subscription_test_env() -> SubscriptionStoreEnv {
+        static LOCK: Mutex<()> = Mutex::new(());
+        let guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let previous = std::env::var_os("ANI_SOURCE_SUBSCRIPTIONS_FILE");
+        std::env::set_var(
+            "ANI_SOURCE_SUBSCRIPTIONS_FILE",
+            dir.path().join("source-subscriptions.json"),
+        );
+        SubscriptionStoreEnv {
             _guard: guard,
             _dir: dir,
             previous,
@@ -1847,9 +2335,9 @@ mod tests {
 
     #[test]
     fn kazumi_import_registers_source_without_leaking_rule_json() {
-        let _registry = kazumi_plugins::registry_test_guard();
+        let _registry = stream_registry::registry_test_guard();
         let _env = kazumi_test_env();
-        let mut worker = KazumiWorker::from_state(KazumiState::default());
+        let mut worker = SourceWorker::from_state(KazumiState::default(), Vec::new());
         worker
             .add_kazumi_input(&synthetic_kazumi_rule("Synthetic Plugin").to_string())
             .expect("import rule");
@@ -1886,9 +2374,9 @@ mod tests {
 
     #[test]
     fn kazumi_toggle_refresh_error_and_remove_update_state() {
-        let _registry = kazumi_plugins::registry_test_guard();
+        let _registry = stream_registry::registry_test_guard();
         let _env = kazumi_test_env();
-        let mut worker = KazumiWorker::from_state(KazumiState::default());
+        let mut worker = SourceWorker::from_state(KazumiState::default(), Vec::new());
         worker
             .add_kazumi_input(&synthetic_kazumi_rule("Toggle Plugin").to_string())
             .expect("import rule");
@@ -1927,9 +2415,9 @@ mod tests {
 
     #[test]
     fn kazumi_rejects_empty_and_unsupported_rules() {
-        let _registry = kazumi_plugins::registry_test_guard();
+        let _registry = stream_registry::registry_test_guard();
         let _env = kazumi_test_env();
-        let mut worker = KazumiWorker::from_state(KazumiState::default());
+        let mut worker = SourceWorker::from_state(KazumiState::default(), Vec::new());
 
         assert!(worker.add_kazumi_input("   ").is_err());
 
@@ -1956,7 +2444,7 @@ mod tests {
 
     #[test]
     fn kazumi_subscription_manages_master_and_rule_switches() {
-        let _registry = kazumi_plugins::registry_test_guard();
+        let _registry = stream_registry::registry_test_guard();
         let _env = kazumi_test_env();
         let server = MockServer::start();
         let catalog = serde_json::json!([
@@ -1986,7 +2474,7 @@ mod tests {
         }
 
         let repository = format!("{}/repo/", server.base_url());
-        let mut worker = KazumiWorker::from_state(KazumiState::default());
+        let mut worker = SourceWorker::from_state(KazumiState::default(), Vec::new());
         worker
             .add_kazumi_input(&repository)
             .expect("import subscription");
@@ -2083,5 +2571,120 @@ mod tests {
         assert!(!is_kazumi_repository_url(&parse(
             "https://rules.example.test/repo/rule.json"
         )));
+    }
+
+    #[test]
+    fn subscription_snapshot_marks_supported_sources_without_leaking_arguments() {
+        let snapshot = serde_json::json!({
+            "schemaVersion": 2,
+            "name": "Synthetic subscription",
+            "mediaSources": [
+                {
+                    "id": "rss-1",
+                    "factoryId": "rss",
+                    "version": 1,
+                    "arguments": {
+                        "name": "Synthetic RSS",
+                        "searchConfig": {
+                            "searchUrl": "https://example.com/rss?q={keyword}"
+                        }
+                    }
+                },
+                {
+                    "id": "future-1",
+                    "factoryId": "future-factory",
+                    "version": 1,
+                    "arguments": { "name": "Future source" }
+                }
+            ]
+        })
+        .to_string();
+        let record = SubscriptionRecord {
+            id: "abc123".to_owned(),
+            url: "https://example.com/subscription.json".to_owned(),
+            snapshot_json: Some(snapshot),
+            ..SubscriptionRecord::default()
+        };
+        let managed = manage_record(record);
+        let value: serde_json::Value =
+            serde_json::from_str(&subscriptions_snapshot_json(&[managed])).expect("snapshot json");
+        assert_eq!(value[0]["name"], "Synthetic subscription");
+        assert_eq!(value[0]["sources"][0]["source_ref"], "sub:abc123:rss-1");
+        assert_eq!(value[0]["sources"][0]["supported"], true);
+        assert_eq!(value[0]["sources"][1]["supported"], false);
+        assert!(value[0]["sources"][1]["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("不支持"));
+        assert!(value[0].get("arguments").is_none());
+    }
+
+    #[test]
+    fn subscription_urls_must_be_http_or_https() {
+        assert!(normalize_subscription_url("https://example.com/sub.json").is_ok());
+        assert!(normalize_subscription_url("http://127.0.0.1:8080/sub.json").is_ok());
+        assert!(normalize_subscription_url("file:///tmp/sub.json").is_err());
+        assert!(normalize_subscription_url("").is_err());
+    }
+
+    #[test]
+    fn subscription_crud_updates_registry_and_store() {
+        let _registry = stream_registry::registry_test_guard();
+        let _env = subscription_test_env();
+        let server = MockServer::start();
+        let body = serde_json::json!({
+            "schemaVersion": 2,
+            "name": "Synthetic subscription",
+            "mediaSources": [{
+                "id": "rss-1",
+                "factoryId": "rss",
+                "version": 1,
+                "arguments": {
+                    "name": "Synthetic RSS",
+                    "searchConfig": {
+                        "searchUrl": "https://example.com/rss?q={keyword}"
+                    }
+                }
+            }]
+        })
+        .to_string();
+        server.mock(|when, then| {
+            when.method(GET).path("/sub.json");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(body.as_str());
+        });
+
+        let url = format!("{}/sub.json", server.base_url());
+        let mut worker = SourceWorker::from_state(KazumiState::default(), Vec::new());
+        worker
+            .refresh_subscription_url(&url)
+            .expect("add subscription");
+        assert_eq!(worker.subscriptions.len(), 1);
+        let subscription_id = worker.subscriptions[0].record.id.clone();
+        let source_ref = format!("sub:{subscription_id}:rss-1");
+        assert!(worker
+            .registered_sources()
+            .iter()
+            .any(|source| source.source_ref == source_ref));
+
+        let snapshot: serde_json::Value =
+            serde_json::from_str(&worker.subscription_snapshot_json()).expect("snapshot");
+        assert_eq!(snapshot[0]["sources"][0]["source_ref"], source_ref.as_str());
+        assert!(snapshot[0].get("arguments").is_none());
+
+        worker
+            .set_subscription_source_enabled(&source_ref, false)
+            .expect("disable source");
+        assert!(!worker.subscriptions[0].sources[0].enabled);
+        let stored = source_subscriptions::load_records();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].enabled.get("rss-1"), Some(&false));
+
+        worker
+            .remove_subscription(&subscription_id)
+            .expect("remove subscription");
+        assert!(worker.subscriptions.is_empty());
+        assert!(source_subscriptions::load_records().is_empty());
     }
 }

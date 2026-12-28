@@ -131,6 +131,8 @@ cargo test -p ani-bt
   `$XDG_CONFIG_HOME/ani-qt/source-prefs.json`）
 - `ANI_SOURCE_KAZUMI_PLUGINS_FILE`：覆盖 Kazumi 规则与订阅文件（默认
   `$XDG_CONFIG_HOME/ani-qt/source-kazumi-plugins.json`）
+- `ANI_SOURCE_SUBSCRIPTIONS_FILE`：覆盖 Animeko 订阅缓存与源开关文件（默认
+  `$XDG_CONFIG_HOME/ani-qt/source-subscriptions.json`）
 - `ANI_HISTORY_FILE`：覆盖观看历史文件（默认
   `$XDG_STATE_HOME/ani-qt/playback.json`）
 - `ANI_DOWNLOADS_FILE`：覆盖后台下载任务文件（默认

@@ -813,7 +813,7 @@ fn spawn_stream_resolve(
     let spawned = std::thread::Builder::new()
         .name("ani-qt-stream-resolve".to_owned())
         .spawn(move || {
-            let result = crate::kazumi_plugins::resolve_registered_stream(&stream)
+            let result = crate::stream_registry::resolve_registered_stream(&stream)
                 .map_err(|error| error.message());
             if let Ok(mut queue) = queue.lock() {
                 queue.push(StreamResolveEvent { generation, result });
@@ -3042,7 +3042,9 @@ impl qobject::Player {
                             .map(|candidate| candidate.key.clone())
                             .collect::<HashSet<_>>();
                         for candidate in candidates {
-                            if plan.candidates.len() >= AUTO_PLAN_LIMIT {
+                            if plan.candidates.len()
+                                >= source_plan::max_candidates(AUTO_PLAN_LIMIT)
+                            {
                                 break;
                             }
                             if existing.insert(candidate.key.clone()) {

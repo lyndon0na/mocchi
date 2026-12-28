@@ -215,6 +215,20 @@ Item {
             if (kazumiPlugin.enabled && kazumiPlugin.supported)
                 names.push(String(kazumiPlugin.name || "Kazumi 插件"))
         }
+        var subscriptions = []
+        try {
+            subscriptions = JSON.parse(source.subscriptionsJson || "[]")
+        } catch (error) {
+            subscriptions = []
+        }
+        for (var i = 0; i < subscriptions.length; ++i) {
+            var subscriptionSources = subscriptions[i].sources || []
+            for (var j = 0; j < subscriptionSources.length; ++j) {
+                var item = subscriptionSources[j]
+                if (item.enabled && item.supported)
+                    names.push(String(item.name || item.id || "订阅源"))
+            }
+        }
         return names
     }
     readonly property string enabledSourceSummary: enabledSourceNames.length > 0

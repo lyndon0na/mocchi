@@ -1,12 +1,10 @@
-//! Kazumi 规则插件的持久化记录与运行期源注册表。
+//! Kazumi 规则插件的持久化记录。
 //!
-//! 搜源桥接负责网络抓取与 provider 生命周期；播放器只通过这里的全局注册表
-//! 按 `source_ref` 找回插件配置，在后台 resolution 线程里取播放直链。
+//! 搜源桥接负责网络抓取与 provider 生命周期；运行期源注册与播放前解析统一在
+//! `stream_registry` 处理。
 
-use std::collections::{HashMap, HashSet};
-use std::sync::{OnceLock, RwLock};
+use std::collections::HashSet;
 
-use ani_source::{resolve_stream, SourceError, StreamRelease, StreamTarget};
 use serde::{Deserialize, Serialize};
 
 use crate::store;
@@ -67,13 +65,6 @@ struct KazumiStoreFile {
     plugins: Vec<KazumiPluginRecord>,
     #[serde(default)]
     subscriptions: Vec<KazumiSubscriptionRecord>,
-}
-
-#[derive(Debug, Clone)]
-pub struct RegisteredSource {
-    pub source_ref: String,
-    pub factory_id: String,
-    pub arguments: serde_json::Value,
 }
 
 fn default_enabled() -> bool {
@@ -142,157 +133,6 @@ pub fn kazumi_subscription_id(url: &str) -> String {
     fnv1a_hex(&format!("subscription:{}", url.trim()))
 }
 
-#[derive(Default)]
-struct RegistryState {
-    sources: HashMap<String, RegisteredSource>,
-    loaded: bool,
-}
-
-fn registry() -> &'static RwLock<RegistryState> {
-    static REGISTRY: OnceLock<RwLock<RegistryState>> = OnceLock::new();
-    REGISTRY.get_or_init(|| RwLock::new(RegistryState::default()))
-}
-
-pub fn publish_registry<I>(sources: I)
-where
-    I: IntoIterator<Item = RegisteredSource>,
-{
-    let mut next = HashMap::new();
-    for source in sources {
-        next.insert(source.source_ref.clone(), source);
-    }
-    let mut state = registry()
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    state.sources = next;
-    state.loaded = true;
-}
-
-fn disk_registered_sources() -> Vec<RegisteredSource> {
-    let mut sources = Vec::new();
-    for record in load_kazumi_state().plugins {
-        let Ok(arguments) = serde_json::from_str::<serde_json::Value>(&record.rule_json) else {
-            continue;
-        };
-        if !arguments.is_object() {
-            continue;
-        }
-        sources.push(RegisteredSource {
-            source_ref: format!("kz:{}", record.id),
-            factory_id: "kazumi".to_owned(),
-            arguments,
-        });
-    }
-    sources
-}
-
-pub fn lookup_registered(source_ref: &str) -> Option<RegisteredSource> {
-    if let Some(registered) = registry()
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .sources
-        .get(source_ref)
-        .cloned()
-    {
-        return Some(registered);
-    }
-
-    let mut state = registry()
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if !state.loaded {
-        state.sources = disk_registered_sources()
-            .into_iter()
-            .map(|source| (source.source_ref.clone(), source))
-            .collect();
-        state.loaded = true;
-    }
-    state.sources.get(source_ref).cloned()
-}
-
-/// 解析流媒体候选：候选已带直链时直接用，否则按注册表里的插件配置分发。
-pub fn resolve_registered_stream(stream: &StreamRelease) -> Result<StreamTarget, SourceError> {
-    if !stream.url.trim().is_empty() {
-        return Ok(StreamTarget {
-            url: stream.url.trim().to_owned(),
-            headers: stream.headers.clone(),
-        });
-    }
-    let registered = lookup_registered(&stream.source_ref).ok_or_else(|| {
-        SourceError::Parse("资源源不存在或已删除，请在设置中刷新后重新搜索资源".to_owned())
-    })?;
-    let factory_id = if registered.factory_id.trim().is_empty() {
-        stream.factory_id.as_str()
-    } else {
-        registered.factory_id.as_str()
-    };
-    if factory_id == "kazumi" {
-        return resolve_kazumi_stream(&registered.arguments, stream);
-    }
-    resolve_stream(factory_id, &registered.arguments, stream)
-}
-
-/// 先走静态解析；失败时用无头 WebView 加载播放页做通用嗅探。
-fn resolve_kazumi_stream(
-    arguments: &serde_json::Value,
-    stream: &StreamRelease,
-) -> Result<StreamTarget, SourceError> {
-    match resolve_stream("kazumi", arguments, stream) {
-        Ok(target) => Ok(target),
-        Err(static_error) => {
-            let request = match ani_source::kazumi::playback_page_request(arguments, stream) {
-                Ok(request) => request,
-                Err(_) => return Err(static_error),
-            };
-            match crate::kazumi_webview::sniff(&request.page_url, &request.headers) {
-                Ok(target) => {
-                    let mut headers = request.headers;
-                    for (name, value) in target.headers {
-                        merge_header(&mut headers, &name, &value);
-                    }
-                    Ok(StreamTarget {
-                        url: target.url,
-                        headers,
-                    })
-                }
-                Err(crate::kazumi_webview::SniffError::Unavailable) => Err(static_error),
-                Err(crate::kazumi_webview::SniffError::Failed(reason)) => {
-                    Err(SourceError::Parse(reason))
-                }
-            }
-        }
-    }
-}
-
-fn merge_header(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
-    let name = name.trim();
-    let value = value.trim();
-    let valid_name = !name.is_empty()
-        && name
-            .bytes()
-            .all(|byte| byte > 0x20 && byte != b':' && byte < 0x7f);
-    let valid_value = !value.is_empty() && !value.chars().any(char::is_control);
-    if !valid_name || !valid_value {
-        return;
-    }
-    if let Some((_, existing)) = headers
-        .iter_mut()
-        .find(|(existing, _)| existing.eq_ignore_ascii_case(name))
-    {
-        *existing = value.to_owned();
-    } else {
-        headers.push((name.to_owned(), value.to_owned()));
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn registry_test_guard() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| std::sync::Mutex::new(()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,30 +186,5 @@ mod tests {
         assert_eq!(read.subscriptions[0].url, "https://example.test/repo/");
         assert!(read.subscriptions[0].enabled);
         let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn direct_stream_targets_bypass_registry_and_missing_sources_error() {
-        let _guard = registry_test_guard();
-        publish_registry([RegisteredSource {
-            source_ref: "test:direct".to_owned(),
-            factory_id: "kazumi".to_owned(),
-            arguments: serde_json::json!({}),
-        }]);
-        let stream = StreamRelease {
-            source_ref: "test:direct".to_owned(),
-            url: "https://cdn.example.test/video.m3u8".to_owned(),
-            headers: vec![("Referer".to_owned(), "https://example.test/".to_owned())],
-            ..StreamRelease::default()
-        };
-        let target = resolve_registered_stream(&stream).expect("direct target");
-        assert_eq!(target.url, "https://cdn.example.test/video.m3u8");
-        assert_eq!(target.headers.len(), 1);
-
-        let missing = StreamRelease {
-            source_ref: "missing:source".to_owned(),
-            ..StreamRelease::default()
-        };
-        assert!(resolve_registered_stream(&missing).is_err());
     }
 }

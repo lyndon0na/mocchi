@@ -26,8 +26,8 @@ Item {
     }
     readonly property var currentCategory: catalog
         ? catalog.category(activeCategory) : null
-    readonly property real scrollGutter: root.theme
-        ? root.theme.scrollBarThickness : 10
+    readonly property real contentPadding: root.theme
+        ? root.theme.gapLg : 16
     readonly property int contentSlideDistance: root.theme
         ? Math.round(root.theme.motionPageSlide * 0.6) : 24
 
@@ -124,13 +124,13 @@ Item {
     ColumnLayout {
         anchors.fill: parent
         anchors.leftMargin: root.theme.gapLg
-        anchors.rightMargin: root.theme.gapLg
         anchors.topMargin: root.theme.gapLg
         anchors.bottomMargin: root.theme.gapLg
         spacing: root.theme.gapMd
 
         RowLayout {
             Layout.fillWidth: true
+            Layout.rightMargin: root.theme.gapLg
             spacing: 10
 
             ColumnLayout {
@@ -294,8 +294,9 @@ Item {
 
                 ColumnLayout {
                     id: pane
-                    x: 0
-                    width: Math.max(0, paneFlick.width - root.scrollGutter)
+                    x: root.contentPadding
+                    width: Math.max(0,
+                                    paneFlick.width - root.contentPadding * 2)
                     spacing: 0
 
                     transform: Translate {

@@ -2,7 +2,8 @@
 //!
 //! 规则完全来自用户导入的 Kazumi 规则 JSON；本模块不内置站点规则、域名或
 //! 默认仓库。本模块只做静态 HTTP 解析；需要 JavaScript 渲染的播放页由应用层
-//! 的无头 WebView 嗅探兜底，验证码等人工交互不在支持范围内。
+//! 的共享无头 WebView 嗅探兜底（与 Animeko `web-selector` 共用），验证码等
+//! 人工交互不在支持范围内。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -15,8 +16,11 @@ use serde_json::{json, Value};
 use url::Url;
 
 use crate::jsonpath;
-use crate::stream::stream_release;
-use crate::{Provider, Release, SearchOutcome, SourceError, SourceQuery, StreamRelease, StreamTarget};
+use crate::stream::{merge_headers, stream_release, upsert_header};
+use crate::{
+    PlaybackPageRequest, Provider, Release, SearchOutcome, SourceError, SourceQuery, StreamRelease,
+    StreamTarget,
+};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const SEARCH_BUDGET: Duration = Duration::from_secs(60);
@@ -1448,17 +1452,6 @@ fn playback_referer(rule: &KazumiRule) -> String {
     rule.referer().trim().to_owned()
 }
 
-fn upsert_header(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
-    if let Some(existing) = headers
-        .iter_mut()
-        .find(|(existing_name, _)| existing_name.eq_ignore_ascii_case(name))
-    {
-        existing.1 = value.to_owned();
-    } else {
-        headers.push((name.to_owned(), value.to_owned()));
-    }
-}
-
 struct HttpResponseData {
     status: u16,
     body: String,
@@ -1713,13 +1706,6 @@ fn headers_from_token(value: Option<&Value>) -> Vec<(String, String)> {
     headers
 }
 
-/// 播放页请求信息：静态解析与 WebView 嗅探共用的入口页和请求头。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlaybackPageRequest {
-    pub page_url: String,
-    pub headers: Vec<(String, String)>,
-}
-
 /// 提取一次流媒体播放请求需要的播放页地址与请求头。
 ///
 /// 规则头、token 头和候选自带的头按优先级合并，并补齐默认 User-Agent，
@@ -1738,12 +1724,8 @@ pub fn playback_page_request(
         .ok_or_else(|| parse_error("Kazumi 流媒体候选缺少播放页地址"))?
         .to_owned();
     let mut headers = playback_headers(&rule);
-    for (name, value) in headers_from_token(token.get("headers")) {
-        upsert_header(&mut headers, &name, &value);
-    }
-    for (name, value) in &stream.headers {
-        upsert_header(&mut headers, name.as_str(), value.as_str());
-    }
+    merge_headers(&mut headers, &headers_from_token(token.get("headers")));
+    merge_headers(&mut headers, &stream.headers);
     let headers = crate::kazumi_media::effective_headers(&headers);
     Ok(PlaybackPageRequest {
         page_url: page,

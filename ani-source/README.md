@@ -1,7 +1,8 @@
 # ani-source
 
 ani-qt 的资源搜索：Bangumi 番剧 → AniBT 公开 API 与多个公开 RSS 站的候选种子，
-以及 Kazumi 声明式规则插件的搜索 / 选集候选。
+以及 Kazumi 声明式规则插件和 Animeko 数据源订阅里的 RSS / JSON API / Web Selector
+候选。
 
 ```text
 Bangumi subject id + 集数 + 备用标题
@@ -20,8 +21,8 @@ Bangumi subject id + 集数 + 备用标题
 ## 边界
 
 - 只读公开 API / RSS，不需要账号、API Key 或 token。
-- 搜索阶段只返回候选，不下载；Kazumi 流媒体候选在播放前解析直链与请求头，
-  播放仍由内嵌 mpv 负责。
+- 搜索阶段只返回候选，不下载；Kazumi / Animeko 订阅的流媒体候选在播放前解析
+  直链与请求头，播放仍由内嵌 mpv 负责。
 - AniBT、AnimeGarden 与 Mikan by-id 有 Bangumi ID 映射；动漫花园、Mikan、Nyaa
   的直连只能按标题搜索，集数从标题解析。
 - Mikan by-id 的 ID 来自 bangumi-data 的 `sites` 数组，后台加载后缓存到
@@ -114,6 +115,38 @@ union）；API 配置支持 GET / POST、请求头、模板变量以及受限 JS
 `kazumi::resolve_stream`，由 `kazumi_media::resolve_page` 把播放页静态解析为
 `StreamTarget { url, headers }`：支持直链、`video` / `source` / `iframe` /
 `embed` / `object`、最多 3 层 iframe、脚本内转义 / 百分号编码 URL、通用
-`player_aaaa` 播放器配置解码和 HLS 优先。它不启动 WebView、不执行页面脚本；
-静态页面找不到媒体地址时返回提示，由应用层（根 crate 的 `src/kazumi_webview.rs`
-与 `cpp/kazumi_webview.cpp`）用临时无头 QtWebEngine 页面继续做通用嗅探。
+`player_aaaa` 播放器配置解码和 HLS 优先。`kazumi_media` 本身只做静态 HTTP
+解析、不执行页面脚本；静态页面找不到媒体地址时，由应用层经共享的
+`src/stream_webview.rs` 与 `cpp/stream_webview.cpp` 用临时无头 QtWebEngine 页面
+继续做通用嗅探，`web-selector` 复用同一路径。
+
+## Animeko 订阅与流媒体
+
+`subscription::parse_subscription` / `fetch_subscription` 读取 Animeko
+`schemaVersion ≤ 2` 的 JSON（`mediaSources`，以及旧格式
+`exportedMediaSourceDataList.mediaSources`）。`build_provider` 按 `factoryId`
+构建 provider 或返回明确错误；未知工厂、过高版本不会阻断同一订阅里的其它源。
+
+当前支持三类声明的数据源：
+
+- `rss`：按 `searchUrl` 的 `{keyword}` / `{page}` 请求 RSS，复用 `feed` 解析，
+  生成普通种子 / 磁力候选。
+- `json-api`：声明式 search → subject → play 请求，支持 GET / POST、模板变量、
+  线路与分集字段映射；播放前由 `resolve_stream` 请求播放阶段并生成请求头。
+- `web-selector`：HTTP 请求配合 CSS 选择器与 JSONPath 提取 HTML / JSON 页面，
+  支持线路分组、目标集过滤、`matchVideoUrl` 的 JS 风格前瞻 / 后顾正则、
+  `\/` / `\uXXXX` 转义地址与 iframe 播放页回退。
+
+流媒体候选会在 `Release::torrent_url` 里放一个稳定的 `anistream:v1:<hex>`
+引用，同时把解析所需的 token 放在 `Release::stream`。`stream::resolve_stream`
+在播放前按 `factory_id` 把 token 换成 `StreamTarget { url, headers }`；调用方
+只把当次解析出的直链交给播放器，不把签名直链写进历史。
+
+`kazumi` 与 `web-selector` 的静态播放页解析共用 `stream::PlaybackPageRequest`
+准备的入口页与请求头。模块内只做静态 HTTP 解析，不执行页面 JavaScript；静态
+页面找不到媒体地址时，由应用层（根 crate 的 `src/stream_registry.rs`、
+`src/stream_webview.rs` 与 `cpp/stream_webview.cpp`）用临时无头 QtWebEngine
+页面继续做通用嗅探（fetch / XHR 的 `#EXTM3U`、`<video>` / `<source>` /
+`<iframe>` 与媒体请求拦截）。嗅探不内置站点规则，也不执行规则 JSON 中的任意
+脚本；需要人工验证码或其它浏览器交互的站点仍会返回明确错误。`json-api` 直接
+走声明式 HTTP 解析，不使用 WebView。
