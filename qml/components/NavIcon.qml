@@ -16,6 +16,7 @@ Item {
     readonly property var pathData: ({
         "chevron-left": "M15 6l-6 6l6 6",
         "chevron-right": "M9 6l6 6l-6 6",
+        "chevron-down": "M6 9l6 6l6 -6",
         "skip-back": "M20 5v14l-12 -7z M4 5l0 14",
         "skip-forward": "M4 5v14l12 -7z M20 5l0 14",
         play: "M7 4v16l13 -8z",

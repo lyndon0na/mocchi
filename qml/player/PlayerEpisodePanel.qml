@@ -23,7 +23,56 @@ Rectangle {
     property bool commentsMode: false
     // 资源模式：选集列表临时被候选资源列表覆盖，选完自动回到选集。
     property bool sourceMode: false
-    readonly property var sourceRows: buildSourceRows(sources)
+    property string expandedGroupKey: ""
+    readonly property var sourceRows: buildSourceRows(sources, expandedGroupKey)
+    readonly property var activeSource: {
+        if (!Array.isArray(sources))
+            return null
+        for (var i = 0; i < sources.length; ++i) {
+            if (sources[i] && sources[i].active)
+                return sources[i]
+        }
+        return null
+    }
+    readonly property string currentSourceText: {
+        if (!activeSource)
+            return "尚未选择线路"
+        var groupKey = String(activeSource.groupKey || "").trim()
+        var channel = channelName(activeSource.channel || activeSource.label || "")
+        if (groupKey.length === 0)
+            return channel
+        var group = String(activeSource.groupLabel || "").trim() || "流媒体源"
+        return channel.length > 0 ? group + " / " + channel : group
+    }
+    readonly property string sourceCountText: {
+        if (!Array.isArray(sources) || sources.length === 0)
+            return ""
+        var seen = {}
+        var sourceCount = 0
+        var lineCount = 0
+        for (var i = 0; i < sources.length; ++i) {
+            var item = sources[i]
+            if (!item)
+                continue
+            lineCount++
+            var groupKey = String(item.groupKey || "").trim()
+            if (groupKey.length === 0) {
+                sourceCount++
+            } else if (!seen[groupKey]) {
+                seen[groupKey] = true
+                sourceCount++
+            }
+        }
+        return lineCount > 0
+            ? sourceCount + " 个来源 · " + lineCount + " 条线路" : ""
+    }
+    readonly property color sourceCardBg: theme
+        ? Qt.rgba(theme.textPrimary.r, theme.textPrimary.g,
+                  theme.textPrimary.b, 0.035)
+        : "transparent"
+    readonly property color sourceGroupCurrentBg: theme
+        ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.085)
+        : "transparent"
 
     signal episodeRequested(var item)
     signal sourceRequested(int index)
@@ -193,8 +242,18 @@ Rectangle {
     }
 
     onSourceModeChanged: {
-        if (sourceMode)
+        if (sourceMode) {
             commentsMode = false
+            syncExpandedGroup(true)
+            Qt.callLater(ensureExpandedVisible)
+        }
+    }
+
+    onSourcesChanged: {
+        if (!sourceMode)
+            return
+        syncExpandedGroup(false)
+        Qt.callLater(ensureExpandedVisible)
     }
 
     onCommentEpisodeIdChanged: {
@@ -228,6 +287,90 @@ Rectangle {
             ? "image://sourceicon/" + encodeURIComponent(text) : ""
     }
 
+    function channelName(value) {
+        var text = String(value || "").trim()
+        if (text.length === 0)
+            return ""
+        if (text.toLowerCase() === "chs")
+            return "简体中文"
+        if (text.toLowerCase() === "cht")
+            return "繁体中文"
+        var match = /^(?:播放)?线路\s*(\d+)$/.exec(text)
+        if (match)
+            return "线路 " + match[1]
+        return text
+    }
+
+    function activeGroupKey() {
+        if (!Array.isArray(sources))
+            return ""
+        var firstGroup = ""
+        for (var i = 0; i < sources.length; ++i) {
+            var item = sources[i]
+            if (!item)
+                continue
+            var groupKey = String(item.groupKey || "").trim()
+            if (item.active)
+                return groupKey
+            if (firstGroup.length === 0 && groupKey.length > 0)
+                firstGroup = groupKey
+        }
+        return firstGroup
+    }
+
+    function hasGroupKey(groupKey) {
+        if (!Array.isArray(sources) || groupKey.length === 0)
+            return false
+        for (var i = 0; i < sources.length; ++i) {
+            if (sources[i]
+                    && String(sources[i].groupKey || "").trim() === groupKey)
+                return true
+        }
+        return false
+    }
+
+    function syncExpandedGroup(forceActive) {
+        if (forceActive || !hasGroupKey(expandedGroupKey))
+            expandedGroupKey = activeGroupKey()
+    }
+
+    function toggleGroup(groupKey) {
+        var key = String(groupKey || "")
+        if (key.length === 0)
+            return
+        expandedGroupKey = expandedGroupKey === key ? "" : key
+        if (expandedGroupKey.length > 0)
+            Qt.callLater(ensureExpandedVisible)
+    }
+
+    function ensureExpandedVisible() {
+        if (!sourceMode || sourceList.height <= 0)
+            return
+        var target = -1
+        var rows = sourceRows
+        for (var i = 0; i < rows.length; ++i) {
+            if (rows[i].rowType === "group"
+                    && rows[i].groupKey === expandedGroupKey) {
+                target = i
+                break
+            }
+        }
+        if (target < 0) {
+            for (var j = 0; j < rows.length; ++j) {
+                if (rows[j].rowType === "item" && rows[j].active) {
+                    target = j
+                    break
+                }
+            }
+        }
+        if (target < 0)
+            return
+        Qt.callLater(function () {
+            if (sourceList.count > target)
+                sourceList.positionViewAtIndex(target, ListView.Center)
+        })
+    }
+
     function ensureCurrentVisible() {
         if (currentIndex < 0 || episodeList.height <= 0)
             return
@@ -257,6 +400,7 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
+            visible: !panel.sourceMode
             spacing: panel.theme ? panel.theme.gapSm : 8
 
             Item {
@@ -317,6 +461,7 @@ Rectangle {
         Rectangle {
             Layout.fillWidth: true
             Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
+            visible: !panel.sourceMode
             implicitHeight: currentColumn.implicitHeight
                 + (panel.theme ? panel.theme.gapSm * 2 : 16)
             radius: panel.theme ? panel.theme.radiusControl : 5
@@ -807,200 +952,409 @@ Rectangle {
             }
         }
 
-        RowLayout {
+        ColumnLayout {
             Layout.fillWidth: true
-            Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
+            Layout.fillHeight: true
             visible: panel.sourceMode
             spacing: panel.theme ? panel.theme.gapSm : 8
 
-            Label {
-                text: "选择资源"
-                color: panel.theme ? panel.theme.textPrimary : "transparent"
-                font.pixelSize: panel.theme ? panel.theme.fontMeta : 12
-                font.bold: true
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
+                spacing: panel.theme ? panel.theme.gapSm : 8
+
+                PlayerIconButton {
+                    Layout.preferredWidth: 26
+                    Layout.preferredHeight: 26
+                    Layout.alignment: Qt.AlignVCenter
+                    theme: panel.theme
+                    iconName: "chevron-left"
+                    iconSize: 16
+                    iconColor: panel.theme ? panel.theme.textSecondary : "transparent"
+                    hoverColor: panel.theme ? panel.theme.hover : "transparent"
+                    pressedColor: panel.theme ? panel.theme.selected : "transparent"
+                    Accessible.name: qsTr("返回选集")
+                    onClicked: panel.sourceMode = false
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignVCenter
+                    text: qsTr("选择播放线路")
+                    color: panel.theme ? panel.theme.textPrimary : "transparent"
+                    font.pixelSize: panel.theme ? panel.theme.fontBody : 13
+                    font.bold: true
+                    elide: Text.ElideRight
+                }
+
+                PlayerIconButton {
+                    Layout.preferredWidth: 26
+                    Layout.preferredHeight: 26
+                    Layout.alignment: Qt.AlignVCenter
+                    theme: panel.theme
+                    iconName: "refresh"
+                    iconSize: 16
+                    iconColor: panel.theme ? panel.theme.textSecondary : "transparent"
+                    hoverColor: panel.theme ? panel.theme.hover : "transparent"
+                    pressedColor: panel.theme ? panel.theme.selected : "transparent"
+                    enabled: !panel.searchBusy
+                    Accessible.name: qsTr("重新搜索本集资源")
+                    onClicked: panel.sourcesRequested()
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
+                spacing: panel.theme ? panel.theme.gapSm : 8
+
+                Rectangle {
+                    Layout.preferredWidth: 6
+                    Layout.preferredHeight: 6
+                    Layout.alignment: Qt.AlignVCenter
+                    radius: 3
+                    color: panel.theme ? panel.theme.accent : "transparent"
+                }
+
+                Label {
+                    Layout.alignment: Qt.AlignVCenter
+                    text: qsTr("当前线路")
+                    color: panel.theme ? panel.theme.textMuted : "transparent"
+                    font.pixelSize: panel.theme ? panel.theme.fontCaption : 11
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignVCenter
+                    text: panel.currentSourceText
+                    color: panel.theme ? panel.theme.textSecondary : "transparent"
+                    font.pixelSize: panel.theme ? panel.theme.fontCaption : 11
+                    elide: Text.ElideRight
+                }
+
+                Label {
+                    Layout.alignment: Qt.AlignVCenter
+                    visible: text.length > 0
+                    text: panel.sourceCountText
+                    color: panel.theme ? panel.theme.textMuted : "transparent"
+                    font.pixelSize: panel.theme ? panel.theme.fontCaption : 11
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
+                Layout.preferredHeight: 1
+                color: panel.theme ? panel.theme.hairline : "transparent"
             }
 
             Label {
-                text: panel.sources.length > 0
-                    ? panel.sources.length + " 条" : ""
-                color: panel.theme ? panel.theme.textMuted : "transparent"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
+                visible: panel.sources.length === 0 || panel.searchBusy
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                text: panel.searchBusy
+                    ? "正在搜索本集资源…"
+                    : (panel.backend && panel.backend.resolving
+                        ? "正在解析资源…"
+                        : (panel.searchFailed && panel.searchMessage.length > 0
+                            ? panel.searchMessage : "暂无可用资源"))
+                color: panel.searchFailed && panel.searchMessage.length > 0
+                    ? (panel.theme ? panel.theme.danger : "transparent")
+                    : (panel.theme ? panel.theme.textMuted : "transparent")
                 font.pixelSize: panel.theme ? panel.theme.fontCaption : 11
+                wrapMode: Text.Wrap
             }
 
-            Item { Layout.fillWidth: true }
-        }
+            Rectangle {
+                id: sourceCard
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
+                visible: panel.sources.length > 0 && !panel.searchBusy
+                color: panel.sourceCardBg
+                radius: panel.theme ? panel.theme.radiusSurface : 8
+                border.width: 1
+                border.color: panel.theme ? panel.theme.hairline : "transparent"
+                clip: true
 
-        Label {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
-            visible: panel.sourceMode
-                && (panel.sources.length === 0 || panel.searchBusy)
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            text: panel.searchBusy
-                ? "正在搜索本集资源…"
-                : (panel.backend && panel.backend.resolving
-                    ? "正在解析资源…"
-                    : (panel.searchFailed && panel.searchMessage.length > 0
-                        ? panel.searchMessage : "暂无可用资源"))
-            color: panel.searchFailed && panel.searchMessage.length > 0
-                ? (panel.theme ? panel.theme.danger : "transparent")
-                : (panel.theme ? panel.theme.textMuted : "transparent")
-            font.pixelSize: panel.theme ? panel.theme.fontCaption : 11
-            wrapMode: Text.Wrap
-        }
-
-        ListView {
-            id: sourceList
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            visible: panel.sourceMode && panel.sources.length > 0
-                && !panel.searchBusy
-            clip: true
-            spacing: 2
-            model: panel.sourceRows
-            boundsBehavior: Flickable.StopAtBounds
-
-            ScrollBar.vertical: KScrollBar { theme: panel.theme }
-
-            delegate: Rectangle {
-                id: sourceRow
-
-                required property var modelData
-
-                readonly property bool header: modelData.rowType === "group"
-                readonly property bool active: !header && !!modelData.active
-
-                width: ListView.view.width
-                height: header ? 26 : 40
-                radius: header ? 0 : (panel.theme ? panel.theme.radiusControl : 5)
-                color: header
-                    ? "transparent"
-                    : (active
-                        ? (panel.theme ? panel.theme.selected : "transparent")
-                        : (sourceHover.hovered && panel.theme
-                            ? panel.theme.hover : "transparent"))
-
-                HoverHandler {
-                    id: sourceHover
-                    cursorShape: sourceRow.header
-                        ? Qt.ArrowCursor : Qt.PointingHandCursor
+                onVisibleChanged: {
+                    if (visible)
+                        Qt.callLater(panel.ensureExpandedVisible)
                 }
 
-                TapHandler {
-                    enabled: !sourceRow.header
-                    onTapped: {
-                        if (sourceRow.active) {
-                            panel.sourceMode = false
-                        } else {
-                            panel.sourceRequested(sourceRow.modelData.index)
-                        }
-                    }
-                }
-
-                RowLayout {
-                    anchors.left: parent.left
-                    anchors.leftMargin: panel.theme ? panel.theme.gapSm : 8
-                    anchors.right: parent.right
-                    anchors.rightMargin: panel.theme
-                        ? panel.theme.gapSm + panel.theme.gapMd : 20
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: sourceRow.header
-                    spacing: 6
-
-                    Rectangle {
-                        id: sourceIconChip
-                        readonly property bool hasIcon:
-                            sourceIcon.status === Image.Ready
-                            && sourceIcon.implicitWidth > 1
-                            && sourceIcon.implicitHeight > 1
-
-                        Layout.preferredWidth: 16
-                        Layout.preferredHeight: 16
-                        Layout.alignment: Qt.AlignVCenter
-                        radius: 4
-                        color: panel.theme ? panel.theme.chipSurface : "transparent"
-                        clip: true
-
-                        Image {
-                            id: sourceIcon
-                            anchors.fill: parent
-                            source: panel.sourceIconUrl(modelData.iconUrl)
-                            fillMode: Image.PreserveAspectFit
-                            sourceSize.width: 32
-                            sourceSize.height: 32
-                            asynchronous: true
-                            cache: true
-                            visible: sourceIconChip.hasIcon
-                        }
-
-                        Label {
-                            anchors.centerIn: parent
-                            visible: !sourceIconChip.hasIcon
-                            text: String(modelData.label || "").trim().slice(0, 1).toUpperCase()
-                            color: panel.theme ? panel.theme.textSecondary : "transparent"
-                            font.pixelSize: panel.theme ? panel.theme.fontCaption : 11
-                            font.bold: true
-                        }
-                    }
-
-                    Label {
-                        Layout.fillWidth: true
-                        text: modelData.label
-                        color: panel.theme ? panel.theme.textMuted : "transparent"
-                        font.pixelSize: panel.theme ? panel.theme.fontCaption : 11
-                        font.bold: true
-                        elide: Text.ElideRight
-                    }
-                }
-
-                RowLayout {
-                    visible: !sourceRow.header
+                ListView {
+                    id: sourceList
                     anchors.fill: parent
-                    anchors.leftMargin: (panel.theme ? panel.theme.gapSm : 8)
-                        + (modelData.indent ? 14 : 0)
-                    anchors.rightMargin: panel.theme
-                        ? panel.theme.gapSm + panel.theme.gapMd : 20
-                    spacing: panel.theme ? panel.theme.gapSm : 8
+                    anchors.margins: 1
+                    clip: true
+                    spacing: 0
+                    model: panel.sourceRows
+                    boundsBehavior: Flickable.StopAtBounds
 
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        Layout.alignment: Qt.AlignVCenter
-                        spacing: 1
+                    onHeightChanged: panel.ensureExpandedVisible()
 
-                        Label {
-                            Layout.fillWidth: true
-                            text: sourceRow.modelData.label
-                            color: panel.theme ? panel.theme.textPrimary : "transparent"
-                            font.pixelSize: panel.theme ? panel.theme.fontMeta : 12
-                            wrapMode: Text.Wrap
-                            maximumLineCount: 2
-                            elide: Text.ElideRight
+                    ScrollBar.vertical: KScrollBar { theme: panel.theme }
+
+                    delegate: Item {
+                        id: sourceRow
+
+                        required property var modelData
+
+                        readonly property bool header: modelData.rowType === "group"
+                        readonly property bool active: !header && !!modelData.active
+                        readonly property bool flat: !!modelData.flat
+                        readonly property bool expanded: header && !!modelData.expanded
+                        readonly property bool activeGroup: header
+                            && !!modelData.activeGroup
+                        readonly property bool showDivider: !!modelData.divider
+
+                        width: ListView.view.width
+                        height: header ? 44 : (flat ? 54 : 38)
+
+                        HoverHandler {
+                            id: sourceHover
+                            cursorShape: Qt.PointingHandCursor
                         }
 
-                        Label {
-                            Layout.fillWidth: true
-                            visible: String(sourceRow.modelData.detail || "").length > 0
-                            text: String(sourceRow.modelData.detail || "")
-                            color: panel.theme ? panel.theme.textMuted : "transparent"
-                            font.pixelSize: panel.theme ? panel.theme.fontCaption : 11
-                            elide: Text.ElideRight
+                        TapHandler {
+                            onTapped: {
+                                if (sourceRow.header) {
+                                    panel.toggleGroup(String(
+                                        sourceRow.modelData.groupKey || ""))
+                                } else if (sourceRow.active) {
+                                    panel.sourceMode = false
+                                } else {
+                                    panel.sourceRequested(
+                                        sourceRow.modelData.index)
+                                }
+                            }
                         }
-                    }
 
-                    Label {
-                        text: sourceRow.active ? "✓" : ""
-                        color: panel.theme ? panel.theme.accent : "transparent"
-                        font.pixelSize: panel.theme ? panel.theme.fontMeta : 12
-                        visible: sourceRow.active
+                        Rectangle {
+                            anchors.fill: parent
+                            visible: sourceRow.header
+                            color: sourceRow.activeGroup
+                                ? panel.sourceGroupCurrentBg
+                                : (sourceHover.hovered && panel.theme
+                                    ? panel.theme.hover : "transparent")
+
+                            Behavior on color {
+                                ColorAnimation {
+                                    duration: panel.theme
+                                        ? panel.theme.motionFast : 120
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.leftMargin: 5
+                            anchors.rightMargin: 5
+                            anchors.topMargin: 1
+                            anchors.bottomMargin: 1
+                            visible: !sourceRow.header
+                            radius: panel.theme ? panel.theme.radiusControl : 5
+                            color: sourceRow.active
+                                ? (panel.theme ? panel.theme.selected : "transparent")
+                                : (sourceHover.hovered && panel.theme
+                                    ? panel.theme.hover : "transparent")
+
+                            Behavior on color {
+                                ColorAnimation {
+                                    duration: panel.theme
+                                        ? panel.theme.motionFast : 120
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            visible: sourceRow.active
+                            width: 3
+                            height: sourceRow.flat ? 24 : 20
+                            radius: 1.5
+                            anchors.left: parent.left
+                            anchors.leftMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: panel.theme ? panel.theme.accent : "transparent"
+                        }
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 12
+                            visible: sourceRow.header
+                            spacing: 8
+
+                            Rectangle {
+                                id: sourceIconChip
+                                readonly property bool hasIcon:
+                                    sourceIcon.status === Image.Ready
+                                    && sourceIcon.implicitWidth > 1
+                                    && sourceIcon.implicitHeight > 1
+
+                                Layout.preferredWidth: 20
+                                Layout.preferredHeight: 20
+                                Layout.alignment: Qt.AlignVCenter
+                                radius: 5
+                                color: panel.theme
+                                    ? panel.theme.chipSurface : "transparent"
+                                border.width: 1
+                                border.color: sourceRow.activeGroup && panel.theme
+                                    ? Qt.rgba(panel.theme.accent.r,
+                                              panel.theme.accent.g,
+                                              panel.theme.accent.b, 0.36)
+                                    : (panel.theme
+                                        ? panel.theme.hairline : "transparent")
+                                clip: true
+
+                                Image {
+                                    id: sourceIcon
+                                    anchors.fill: parent
+                                    source: panel.sourceIconUrl(
+                                        sourceRow.modelData.iconUrl)
+                                    fillMode: Image.PreserveAspectFit
+                                    sourceSize.width: 40
+                                    sourceSize.height: 40
+                                    asynchronous: true
+                                    cache: true
+                                    visible: sourceIconChip.hasIcon
+                                }
+
+                                Label {
+                                    anchors.centerIn: parent
+                                    visible: !sourceIconChip.hasIcon
+                                    text: String(sourceRow.modelData.label || "")
+                                        .trim().slice(0, 1).toUpperCase()
+                                    color: panel.theme
+                                        ? panel.theme.textSecondary : "transparent"
+                                    font.pixelSize: panel.theme
+                                        ? panel.theme.fontCaption : 11
+                                    font.bold: true
+                                }
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                Layout.alignment: Qt.AlignVCenter
+                                text: sourceRow.modelData.label || ""
+                                color: panel.theme
+                                    ? panel.theme.textPrimary : "transparent"
+                                opacity: sourceRow.activeGroup ? 1 : 0.86
+                                font.pixelSize: panel.theme
+                                    ? panel.theme.fontMeta : 12
+                                font.bold: true
+                                elide: Text.ElideRight
+                            }
+
+                            Label {
+                                Layout.alignment: Qt.AlignVCenter
+                                visible: sourceRow.activeGroup
+                                text: qsTr("当前")
+                                color: panel.theme
+                                    ? panel.theme.accent : "transparent"
+                                font.pixelSize: panel.theme
+                                    ? panel.theme.fontCaption : 11
+                                font.bold: true
+                            }
+
+                            Label {
+                                Layout.alignment: Qt.AlignVCenter
+                                visible: !sourceRow.activeGroup
+                                text: (sourceRow.modelData.count || 0) + " 条"
+                                color: panel.theme
+                                    ? panel.theme.textMuted : "transparent"
+                                font.pixelSize: panel.theme
+                                    ? panel.theme.fontCaption : 11
+                            }
+
+                            NavIcon {
+                                Layout.preferredWidth: 13
+                                Layout.preferredHeight: 13
+                                Layout.alignment: Qt.AlignVCenter
+                                name: "chevron-down"
+                                color: panel.theme
+                                    ? panel.theme.textMuted : "transparent"
+                                rotation: sourceRow.expanded ? 180 : 0
+
+                                Behavior on rotation {
+                                    NumberAnimation {
+                                        duration: panel.theme
+                                            ? panel.theme.motionFast : 120
+                                        easing.type: Easing.OutQuad
+                                    }
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 18
+                            anchors.rightMargin: 12
+                            visible: !sourceRow.header
+                            spacing: 8
+
+                            Rectangle {
+                                Layout.preferredWidth: 14
+                                Layout.preferredHeight: 14
+                                Layout.alignment: Qt.AlignVCenter
+                                radius: 7
+                                color: "transparent"
+                                border.width: sourceRow.active ? 1.8 : 1.3
+                                border.color: panel.theme
+                                    ? (sourceRow.active
+                                        ? panel.theme.accent
+                                        : Qt.rgba(panel.theme.textPrimary.r,
+                                                  panel.theme.textPrimary.g,
+                                                  panel.theme.textPrimary.b, 0.30))
+                                    : "transparent"
+
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: 6
+                                    height: 6
+                                    radius: 3
+                                    visible: sourceRow.active
+                                    color: panel.theme
+                                        ? panel.theme.accent : "transparent"
+                                }
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                Layout.alignment: Qt.AlignVCenter
+                                text: sourceRow.modelData.label || ""
+                                color: panel.theme
+                                    ? panel.theme.textPrimary : "transparent"
+                                opacity: sourceRow.active ? 1 : 0.88
+                                font.pixelSize: panel.theme
+                                    ? panel.theme.fontMeta : 12
+                                font.bold: sourceRow.active
+                                wrapMode: sourceRow.flat
+                                    ? Text.Wrap : Text.NoWrap
+                                maximumLineCount: sourceRow.flat ? 2 : 1
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        Rectangle {
+                            visible: sourceRow.showDivider
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            height: 1
+                            color: panel.theme
+                                ? panel.theme.hairline : "transparent"
+                        }
                     }
                 }
             }
         }
     }
 
-    function buildSourceRows(items) {
+    function buildSourceRows(items, expandedKey) {
         if (!Array.isArray(items))
             return []
         var entries = []
@@ -1014,11 +1368,11 @@ Rectangle {
             if (groupKey.length === 0) {
                 entries.push({
                     rowType: "item",
+                    flat: true,
                     label: String(item.label || ""),
-                    detail: "",
                     active: !!item.active,
                     index: index,
-                    indent: false
+                    divider: true
                 })
                 continue
             }
@@ -1027,37 +1381,63 @@ Rectangle {
             if (!group) {
                 group = {
                     rowType: "group",
-                    label: String(item.groupLabel || "流媒体源"),
+                    groupKey: groupKey,
+                    label: String(item.groupLabel || "").trim() || "流媒体源",
                     iconUrl: String(item.iconUrl || ""),
+                    activeGroup: false,
                     children: []
                 }
                 groups[slot] = group
                 entries.push(group)
             }
+            if (group.iconUrl.length === 0 && item.iconUrl)
+                group.iconUrl = String(item.iconUrl)
+            var active = !!item.active
+            if (active)
+                group.activeGroup = true
             group.children.push({
                 rowType: "item",
-                label: String(item.channel || item.label || ""),
-                detail: String(item.detail || ""),
-                active: !!item.active,
-                index: index,
-                indent: true
+                flat: false,
+                label: channelName(item.channel || item.label || ""),
+                active: active,
+                index: index
             })
         }
         var rows = []
+        var expanded = String(expandedKey || "")
         for (var e = 0; e < entries.length; ++e) {
             var entry = entries[e]
             if (entry.rowType === "group") {
+                var isExpanded = entry.groupKey === expanded
                 rows.push({
                     rowType: "group",
+                    groupKey: entry.groupKey,
                     label: entry.label,
-                    iconUrl: entry.iconUrl
+                    iconUrl: entry.iconUrl,
+                    count: entry.children.length,
+                    activeGroup: entry.activeGroup,
+                    expanded: isExpanded,
+                    divider: !isExpanded
                 })
-                for (var c = 0; c < entry.children.length; ++c)
-                    rows.push(entry.children[c])
+                if (isExpanded) {
+                    for (var c = 0; c < entry.children.length; ++c) {
+                        var child = entry.children[c]
+                        rows.push({
+                            rowType: "item",
+                            flat: false,
+                            label: child.label,
+                            active: child.active,
+                            index: child.index,
+                            divider: c === entry.children.length - 1
+                        })
+                    }
+                }
             } else {
                 rows.push(entry)
             }
         }
+        if (rows.length > 0)
+            rows[rows.length - 1].divider = false
         return rows
     }
 }
