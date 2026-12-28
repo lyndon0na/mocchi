@@ -226,7 +226,7 @@ ApplicationWindow {
             subjectPage.cancelAutoPlay()
             if (wasFullscreen)
                 root.visibility = Window.Windowed
-            if (backend.hasVideo)
+            if (backend.hasVideo || backend.preparing)
                 stopVideoTimer.restart()
         }
         if (!wasFullscreen)

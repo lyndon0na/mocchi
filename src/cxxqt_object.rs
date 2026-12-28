@@ -38,7 +38,7 @@ const AUTO_PIKPAK_TIMEOUT: Duration = Duration::from_secs(25);
 const AUTO_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 /// BT 拿到 metadata / 首帧的上限；超时视为「慢失败」，不自动换源。
 const AUTO_BT_START_TIMEOUT: Duration = Duration::from_secs(20);
-/// 流媒体候选取直链的超时；provider 内部单次请求通常 15 秒。
+/// 流媒体候选取直链与起播的超时；provider 内部单次请求通常 15 秒。
 const STREAM_RESOLVE_TIMEOUT: Duration = Duration::from_secs(45);
 /// 流媒体候选总时长低于该阈值时，视为错误提示/占位视频而不是正片。
 const MIN_PLAUSIBLE_STREAM_DURATION: f64 = 15.0;
@@ -100,6 +100,7 @@ pub mod qobject {
         #[qproperty(bool, bt_picker_visible, cxx_name = "btPickerVisible", READ, NOTIFY = changed)]
         #[qproperty(bool, resolving, READ, NOTIFY = changed)]
         #[qproperty(bool, stream_resolving, cxx_name = "streamResolving", READ, NOTIFY = changed)]
+        #[qproperty(bool, preparing, READ, NOTIFY = changed)]
         #[qproperty(QString, resolve_status, cxx_name = "resolveStatus", READ, NOTIFY = changed)]
         #[qproperty(i32, context_subject_id, cxx_name = "contextSubjectId", READ, NOTIFY = changed)]
         #[qproperty(f64, context_episode, cxx_name = "contextEpisode", READ, NOTIFY = changed)]
@@ -543,6 +544,8 @@ pub struct PlayerRust {
     stream_events: Arc<Mutex<Vec<StreamResolveEvent>>>,
     stream_resolving: bool,
     stream_deadline: Option<Instant>,
+    /// 流媒体已取到直链并启动 mpv，但尚未收到 Ready；加载层保持“准备播放”。
+    preparing: bool,
     initial_path: String,
 }
 
@@ -648,6 +651,7 @@ impl Default for PlayerRust {
             stream_events: Arc::new(Mutex::new(Vec::new())),
             stream_resolving: false,
             stream_deadline: None,
+            preparing: false,
             initial_path: std::env::args().nth(1).unwrap_or_default(),
         }
     }
@@ -947,6 +951,7 @@ impl PlayerRust {
         self.status = QString::from(start.status);
         self.stream_resolving = false;
         self.stream_deadline = None;
+        self.preparing = false;
         self.embed_generation
     }
 
@@ -1028,6 +1033,7 @@ impl PlayerRust {
         self.paused = false;
         self.buffering = false;
         self.has_video = false;
+        self.preparing = false;
         self.ended = false;
         self.position = 0.0;
         self.duration = 0.0;
@@ -1742,6 +1748,8 @@ impl PlayerRust {
                         changed = true;
                         continue;
                     }
+                    self.preparing = false;
+                    self.has_video = true;
                     self.playing = true;
                     self.paused = false;
                     self.buffering = false;
@@ -1776,6 +1784,7 @@ impl PlayerRust {
                     self.paused = false;
                     self.buffering = false;
                     self.has_video = false;
+                    self.preparing = false;
                     self.bt_active = false;
                     self.bt_picker_json = QString::default();
                     self.bt_picker_hint = 0.0;
@@ -1830,6 +1839,7 @@ impl PlayerRust {
                     self.paused = false;
                     self.buffering = false;
                     self.has_video = false;
+                    self.preparing = false;
                     self.bt_active = false;
                     self.bt_picker_json = QString::default();
                     self.bt_picker_hint = 0.0;
@@ -1862,7 +1872,12 @@ impl PlayerRust {
                         }
                     }
                 }
-                StartEvent::Cancelled => {}
+                StartEvent::Cancelled => {
+                    if self.preparing {
+                        self.preparing = false;
+                        changed = true;
+                    }
+                }
             }
         }
 
@@ -1938,15 +1953,23 @@ impl PlayerRust {
                     ) {
                         Ok(_) => {
                             self.title = QString::from(title.as_str());
-                            self.has_video = true;
+                            self.has_video = false;
+                            self.preparing = true;
                             self.buffering = true;
                             self.ended = false;
                             self.playback_source = "流媒体".to_owned();
-                            self.status = QString::from("流媒体播放中");
+                            self.status = QString::from("正在准备流媒体播放…");
                             self.error = QString::default();
+                            if let Some(plan) = self.auto_plan.as_mut() {
+                                if plan.phase == AutoPhase::Starting {
+                                    plan.stage_deadline =
+                                        Some(Instant::now() + STREAM_RESOLVE_TIMEOUT);
+                                }
+                            }
                         }
                         Err(reason) => {
                             self.has_video = false;
+                            self.preparing = false;
                             self.buffering = false;
                             self.current = None;
                             self.error = QString::from(reason.as_str());
@@ -1964,6 +1987,7 @@ impl PlayerRust {
                 }
                 Err(reason) => {
                     self.has_video = false;
+                    self.preparing = false;
                     self.buffering = false;
                     self.current = None;
                     self.error = QString::from(reason.as_str());
@@ -2075,9 +2099,14 @@ impl PlayerRust {
             changed = true;
         } else if stage_expired {
             eprintln!("[ani-qt] 自动选源：当前资源启动超时，尝试下一个候选");
+            let was_preparing = self.preparing;
             worker::service().cancel_playback();
             if let Some(session) = self.bt.take() {
                 session.stop();
+            }
+            if was_preparing {
+                embed::stop();
+                self.embed_generation = self.embed_generation.wrapping_add(1);
             }
             self.pikpak_generation = 0;
             self.resolving = false;
@@ -2094,6 +2123,7 @@ impl PlayerRust {
             self.current = None;
             self.pikpak_proxy.take();
             self.has_video = false;
+            self.preparing = false;
             self.buffering = false;
             if let Some(plan) = self.auto_plan.as_mut() {
                 plan.stage_deadline = None;
@@ -3784,6 +3814,7 @@ impl qobject::Player {
             rust.paused = false;
             rust.buffering = false;
             rust.has_video = false;
+            rust.preparing = false;
             rust.ended = false;
             rust.status = QString::from("已停止");
         }

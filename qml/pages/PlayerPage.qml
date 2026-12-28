@@ -178,6 +178,8 @@ Item {
             return backend.error
         if (backend.resolving)
             return backend.resolveStatus
+        if (backend.preparing)
+            return backend.status
         if (backend.btActive && !backend.hasVideo)
             return backend.btStatus
         if (backend.hasVideo && backend.fileName.length > 0
@@ -219,14 +221,15 @@ Item {
         ? enabledSourceNames.join(" / ") : "未启用资源站，请到设置开启"
 
     readonly property bool loadingVisible: backend !== null && !backend.hasVideo
-        && (episodeSearchBusy || backend.resolving || backend.btActive)
+        && (episodeSearchBusy || backend.resolving || backend.btActive
+            || backend.preparing)
     readonly property bool loadingSourceActive: episodeSearchBusy
     readonly property bool loadingStreamActive: !episodeSearchBusy && backend !== null
-        && (backend.resolving || backend.btActive)
+        && (backend.resolving || backend.btActive || backend.preparing)
     readonly property bool loadingResolveActive: !episodeSearchBusy && backend !== null
         && backend.resolving
-    readonly property bool loadingCacheActive: !episodeSearchBusy && backend !== null
-        && backend.btActive
+    readonly property bool loadingPrepareActive: !episodeSearchBusy && backend !== null
+        && (backend.btActive || backend.preparing)
     readonly property bool loadingWaitingCandidates: loadingResolveActive
         && backend.resolveStatus === "当前资源不可用，继续检索其他来源…"
 
@@ -246,6 +249,8 @@ Item {
             return backend.resolveStatus
         if (backend !== null && backend.btActive && backend.btStatus.length > 0)
             return backend.btStatus
+        if (backend !== null && backend.preparing && backend.status.length > 0)
+            return backend.status
         return displayTitle
     }
     readonly property var searchCandidates: {
@@ -284,7 +289,7 @@ Item {
                 return qsTr("当前资源")
             if (loadingWaitingCandidates)
                 return qsTr("等待更多候选")
-            if (loadingResolveActive || loadingCacheActive) {
+            if (loadingResolveActive || loadingPrepareActive) {
                 for (var i = 0; i < sources.length; ++i) {
                     if (sources[i].active && !sources[i].failed)
                         return qsTr("第 %1 / %2 条").arg(i + 1).arg(sources.length)
@@ -317,7 +322,8 @@ Item {
             }
             return []
         }
-        if (backend === null || (!backend.resolving && !backend.btActive))
+        if (backend === null
+                || (!backend.resolving && !backend.btActive && !backend.preparing))
             return []
         var name = backend.resourceName || ""
         return name.length > 0
@@ -328,15 +334,17 @@ Item {
             return qsTr("等待更多候选")
         if (loadingResolveActive)
             return backend.streamResolving ? qsTr("流媒体播放") : qsTr("PikPak 播放")
-        if (loadingCacheActive)
-            return qsTr("BT 播放")
+        if (loadingPrepareActive)
+            return backend.preparing ? qsTr("流媒体播放") : qsTr("BT 播放")
         if (episodeSearchBusy)
             return qsTr("自动选择来源")
         return qsTr("等待候选资源")
     }
-    readonly property string loadingCacheDetail: {
-        if (loadingCacheActive && backend !== null && backend.btStatus.length > 0)
+    readonly property string loadingPrepareDetail: {
+        if (loadingPrepareActive && backend !== null && backend.btStatus.length > 0)
             return backend.btStatus
+        if (backend !== null && backend.preparing && backend.status.length > 0)
+            return backend.status
         if (loadingResolveActive)
             return backend.streamResolving ? qsTr("等待直链") : qsTr("等待取链")
         if (episodeSearchBusy)
@@ -1654,6 +1662,7 @@ Item {
             spacing: 8
             visible: !page.backend.hasVideo && !page.backend.btActive
                      && !page.backend.resolving
+                     && !page.backend.preparing
                      && !page.episodeSearchBusy && !page.episodeSearchFailed
                      && page.pendingNext === null
 
@@ -1786,18 +1795,18 @@ Item {
                             title: "解析资源"
                             statusText: page.loadingResolveActive
                                 ? "解析中"
-                                : (page.loadingCacheActive ? "已完成" : "等待")
+                                : (page.loadingPrepareActive ? "已完成" : "等待")
                             detail: page.loadingResolveDetail
                             active: page.loadingResolveActive
-                            done: page.loadingCacheActive
+                            done: page.loadingPrepareActive
                         }
 
                         LoadingStageTile {
                             Layout.fillWidth: true
                             title: "准备播放"
-                            statusText: page.loadingCacheActive ? "准备中" : "等待"
-                            detail: page.loadingCacheDetail
-                            active: page.loadingCacheActive
+                            statusText: page.loadingPrepareActive ? "准备中" : "等待"
+                            detail: page.loadingPrepareDetail
+                            active: page.loadingPrepareActive
                             done: false
                         }
                     }
@@ -2101,6 +2110,7 @@ Item {
             visible: page.episodeSearchFailed
                      && !page.backend.hasVideo
                      && !page.backend.resolving && !page.backend.btActive
+                     && !page.backend.preparing
 
             Column {
                 id: failedColumn
@@ -3230,7 +3240,8 @@ Item {
         PlayerMenuItem {
             text: "停止播放"
             icon.name: "media-playback-stop"
-            enabled: page.backend.hasVideo || page.backend.btActive || page.backend.resolving
+            enabled: page.backend.hasVideo || page.backend.btActive
+                     || page.backend.resolving || page.backend.preparing
             onTriggered: page.backend.stop()
         }
     }
