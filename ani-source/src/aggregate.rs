@@ -162,30 +162,32 @@ impl Sources {
             drop(sender);
 
             let mut results: Vec<SearchSlot> = (0..total).map(|_| None).collect();
-            let mut live = Vec::new();
             let mut completed = 0;
             while completed < total {
                 let Ok((index, name, joined)) = receiver.recv() else {
                     break;
                 };
                 completed += 1;
-                if progress.is_some() {
-                    if let Ok(Ok(outcome)) = &joined {
-                        live.extend(outcome.releases.iter().cloned());
-                    }
+                results[index] = Some((name, joined));
+                if let Some(progress) = progress {
                     if completed < total {
-                        let mut snapshot = merge_releases(live.clone());
+                        // 按 provider 下标拼装快照，避免各站返回顺序不同导致同分候选
+                        // 在每次进度刷新时来回重排。
+                        let mut live = Vec::new();
+                        for slot in results.iter().flatten() {
+                            if let Ok(Ok(outcome)) = &slot.1 {
+                                live.extend(outcome.releases.iter().cloned());
+                            }
+                        }
+                        let mut snapshot = merge_releases(live);
                         for release in &mut snapshot {
                             release.source_episode = query.source_episode(release);
                         }
                         rank_for_episodes(&mut snapshot, &episodes);
                         snapshot.truncate(MERGED_LIMIT);
-                        if let Some(progress) = progress {
-                            progress(snapshot, completed, total);
-                        }
+                        progress(snapshot, completed, total);
                     }
                 }
-                results[index] = Some((name, joined));
             }
             results
         });

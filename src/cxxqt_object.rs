@@ -2954,8 +2954,10 @@ impl qobject::Player {
                 Action::Waiting => {
                     rust.refresh_auto_props();
                     rust.error = QString::from(reason.as_str());
-                    rust.status = QString::from("当前资源不可用，继续检索其他来源…");
-                    rust.resolving = false;
+                    rust.resolve_status =
+                        QString::from("当前资源不可用，继续检索其他来源…");
+                    rust.status = rust.resolve_status.clone();
+                    rust.resolving = true;
                     rust.resolve_deadline = None;
                     Action::Waiting
                 }
@@ -2992,22 +2994,23 @@ impl qobject::Player {
                 };
                 let current_key = plan.current_key.clone();
                 if !candidates.is_empty() {
-                    let mut next_candidates = candidates;
-                    if let Some(key) = current_key.as_deref() {
-                        if !next_candidates
+                    if plan.candidates.is_empty() {
+                        plan.candidates = candidates;
+                    } else {
+                        let mut existing = plan
+                            .candidates
                             .iter()
-                            .any(|candidate| candidate.key.as_str() == key)
-                        {
-                            if let Some(current) = plan
-                                .candidates
-                                .iter()
-                                .find(|candidate| candidate.key.as_str() == key)
-                            {
-                                next_candidates.push(current.clone());
+                            .map(|candidate| candidate.key.clone())
+                            .collect::<HashSet<_>>();
+                        for candidate in candidates {
+                            if plan.candidates.len() >= AUTO_PLAN_LIMIT {
+                                break;
+                            }
+                            if existing.insert(candidate.key.clone()) {
+                                plan.candidates.push(candidate);
                             }
                         }
                     }
-                    plan.candidates = next_candidates;
                     if let Some(key) = current_key.as_deref() {
                         if let Some(index) = plan
                             .candidates
@@ -3037,6 +3040,11 @@ impl qobject::Player {
                 (next, exhausted)
             };
             if exhausted {
+                rust.resolving = false;
+                rust.stream_resolving = false;
+                rust.resolve_deadline = None;
+                rust.stream_deadline = None;
+                rust.resolve_status = QString::default();
                 rust.status = QString::from("当前资源不可用，可以手动换源");
             }
             rust.refresh_auto_props();

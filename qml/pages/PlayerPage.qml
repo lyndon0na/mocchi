@@ -227,6 +227,8 @@ Item {
         && backend.resolving
     readonly property bool loadingCacheActive: !episodeSearchBusy && backend !== null
         && backend.btActive
+    readonly property bool loadingWaitingCandidates: loadingResolveActive
+        && backend.resolveStatus === "当前资源不可用，继续检索其他来源…"
 
     readonly property string loadingTitle: {
         if (episodeSearchBusy)
@@ -277,27 +279,43 @@ Item {
             return searchCandidates.length > 0
                 ? qsTr("已找到 %1 条 · 检索中").arg(searchCandidates.length)
                 : qsTr("检索中")
-        if (sources.length > 0)
-            return manualSourceSelected
-                ? qsTr("当前资源") : qsTr("%1 条候选").arg(sources.length)
+        if (sources.length > 0) {
+            if (manualSourceSelected)
+                return qsTr("当前资源")
+            if (loadingWaitingCandidates)
+                return qsTr("等待更多候选")
+            if (loadingResolveActive || loadingCacheActive) {
+                for (var i = 0; i < sources.length; ++i) {
+                    if (sources[i].active && !sources[i].failed)
+                        return qsTr("第 %1 / %2 条").arg(i + 1).arg(sources.length)
+                }
+            }
+            return qsTr("%1 条候选").arg(sources.length)
+        }
         if (backend !== null && backend.resourceName.length > 0)
             return qsTr("当前资源")
         return qsTr("准备中")
     }
+    readonly property int loadingCandidateRowHeight: 42
+    readonly property int loadingCandidateSpacing: 8
+    readonly property int loadingCandidateVisibleRows: 3
+    readonly property int loadingCandidateViewportHeight:
+        loadingCandidateRowHeight * loadingCandidateVisibleRows
+        + loadingCandidateSpacing * (loadingCandidateVisibleRows - 1)
+    property int lastActiveCandidateRow: -1
     readonly property var loadingCandidates: {
         if (episodeSearchBusy)
             return searchCandidates
         if (sources.length > 0) {
-            if (manualSourceSelected) {
-                var active = []
-                for (var i = 0; i < sources.length; ++i) {
-                    if (sources[i].active)
-                        active.push(sources[i])
-                }
-                if (active.length > 0)
-                    return active
+            for (var i = 0; i < sources.length; ++i) {
+                if (sources[i] && sources[i].active && !sources[i].failed)
+                    return [sources[i]]
             }
-            return sources
+            for (var j = 0; j < sources.length; ++j) {
+                if (sources[j] && sources[j].active)
+                    return [sources[j]]
+            }
+            return []
         }
         if (backend === null || (!backend.resolving && !backend.btActive))
             return []
@@ -306,6 +324,8 @@ Item {
             ? [{ index: 0, label: name, title: "", active: true }] : []
     }
     readonly property string loadingResolveDetail: {
+        if (loadingWaitingCandidates)
+            return qsTr("等待更多候选")
         if (loadingResolveActive)
             return backend.streamResolving ? qsTr("流媒体播放") : qsTr("PikPak 播放")
         if (loadingCacheActive)
@@ -507,8 +527,34 @@ Item {
         return unique
     }
 
+    function updateCandidateRow(pos, item, itemKey, indexValue) {
+        var current = candidateModel.get(pos)
+        var currentKey = current.rowKey || candidateKey(current)
+        if (currentKey !== itemKey)
+            candidateModel.setProperty(pos, "rowKey", itemKey)
+        if (current.candidateIndex !== indexValue)
+            candidateModel.setProperty(pos, "candidateIndex", indexValue)
+        var label = item.label || ""
+        if (current.label !== label)
+            candidateModel.setProperty(pos, "label", label)
+        var title = item.title || ""
+        if (current.title !== title)
+            candidateModel.setProperty(pos, "title", title)
+        if (current.active !== !!item.active)
+            candidateModel.setProperty(pos, "active", !!item.active)
+        if (current.failed !== !!item.failed)
+            candidateModel.setProperty(pos, "failed", !!item.failed)
+    }
+
     function syncLoadingCandidates() {
         var next = uniqueLoadingCandidates(page.loadingCandidates || [])
+        if (candidateModel.count === 1 && next.length === 1) {
+            var single = next[0]
+            updateCandidateRow(0, single, candidateKey(single),
+                single.index !== undefined ? single.index : 0)
+            Qt.callLater(page.ensureActiveCandidateVisible)
+            return
+        }
         var seenRows = {}
         for (var i = candidateModel.count - 1; i >= 0; --i) {
             var row = candidateModel.get(i)
@@ -586,24 +632,34 @@ Item {
                 continue
             if (found !== pos)
                 candidateModel.move(found, pos, 1)
-            var current = candidateModel.get(pos)
-            if (currentKey !== itemKey) {
-                candidateModel.setProperty(pos, "rowKey", itemKey)
-                currentKey = itemKey
-            }
-            if (current.candidateIndex !== indexValue)
-                candidateModel.setProperty(pos, "candidateIndex", indexValue)
-            var label = item.label || ""
-            if (current.label !== label)
-                candidateModel.setProperty(pos, "label", label)
-            var title = item.title || ""
-            if (current.title !== title)
-                candidateModel.setProperty(pos, "title", title)
-            if (current.active !== !!item.active)
-                candidateModel.setProperty(pos, "active", !!item.active)
-            if (current.failed !== !!item.failed)
-                candidateModel.setProperty(pos, "failed", !!item.failed)
+            updateCandidateRow(pos, item, itemKey, indexValue)
         }
+        Qt.callLater(page.ensureActiveCandidateVisible)
+    }
+
+    function activeCandidateRowIndex() {
+        for (var i = 0; i < candidateModel.count; ++i) {
+            var row = candidateModel.get(i)
+            if (row && row.active && !row.failed)
+                return i
+        }
+        return -1
+    }
+
+    function ensureActiveCandidateVisible() {
+        if (!page.loadingVisible) {
+            page.lastActiveCandidateRow = -1
+            return
+        }
+        var index = page.activeCandidateRowIndex()
+        if (index < 0) {
+            page.lastActiveCandidateRow = -1
+            return
+        }
+        if (index === page.lastActiveCandidateRow)
+            return
+        page.lastActiveCandidateRow = index
+        candidateListView.positionViewAtIndex(index, ListView.Contain)
     }
 
     function refreshChapters() {
@@ -1798,7 +1854,12 @@ Item {
                             id: candidateListBox
                             Layout.fillWidth: true
                             visible: candidateModel.count > 0
-                            implicitHeight: visible ? candidateListView.contentHeight : 0
+                                || page.loadingCandidates.length > 0
+                            implicitHeight: visible
+                                ? (page.episodeSearchBusy
+                                    ? page.loadingCandidateViewportHeight
+                                    : page.loadingCandidateRowHeight)
+                                : 0
 
                             Behavior on implicitHeight {
                                 NumberAnimation {
@@ -1809,13 +1870,14 @@ Item {
 
                             ListView {
                                 id: candidateListView
-                                anchors.top: parent.top
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                height: contentHeight
-                                interactive: false
-                                spacing: 8
+                                anchors.fill: parent
+                                clip: true
+                                interactive: contentHeight > height
+                                boundsBehavior: Flickable.StopAtBounds
+                                spacing: page.loadingCandidateSpacing
                                 model: candidateModel
+
+                                ScrollBar.vertical: KScrollBar { theme: page.theme }
 
                                 add: Transition {
                                     NumberAnimation {
@@ -1865,7 +1927,7 @@ Item {
                                         && page.sources.length > 1
 
                                     width: ListView.view.width
-                                    height: 42
+                                    height: page.loadingCandidateRowHeight
                                     radius: page.theme.radiusControl
                                     opacity: candidateRow.failed ? 0.45 : 1
                                     color: candidateRow.failed
@@ -1976,11 +2038,13 @@ Item {
                                 required property int index
 
                                 Layout.fillWidth: true
+                                Layout.preferredHeight: page.loadingCandidateRowHeight
                                 spacing: 10
 
                                 Rectangle {
                                     Layout.preferredWidth: 44
                                     Layout.preferredHeight: 30
+                                    Layout.alignment: Qt.AlignVCenter
                                     radius: 4
                                     color: page.theme.mediaText
                                     opacity: loadingState.skeletonPulse * 0.85
@@ -1988,6 +2052,7 @@ Item {
 
                                 ColumnLayout {
                                     Layout.fillWidth: true
+                                    Layout.alignment: Qt.AlignVCenter
                                     spacing: 6
 
                                     Rectangle {
@@ -2012,6 +2077,7 @@ Item {
                                 Rectangle {
                                     Layout.preferredWidth: 44
                                     Layout.preferredHeight: 20
+                                    Layout.alignment: Qt.AlignVCenter
                                     radius: 10
                                     color: page.theme.mediaText
                                     opacity: loadingState.skeletonPulse * 0.7
