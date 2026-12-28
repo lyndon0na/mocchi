@@ -23,8 +23,7 @@ Rectangle {
     property bool commentsMode: false
     // 资源模式：选集列表临时被候选资源列表覆盖，选完自动回到选集。
     property bool sourceMode: false
-    property string expandedGroupKey: ""
-    readonly property var sourceRows: buildSourceRows(sources, expandedGroupKey)
+    readonly property var sourceRows: buildSourceRows(sources)
     readonly property var activeSource: {
         if (!Array.isArray(sources))
             return null
@@ -73,6 +72,14 @@ Rectangle {
         : "transparent"
     readonly property color sourceGroupCurrentBg: theme
         ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.085)
+        : "transparent"
+    readonly property color sourceChipBg: theme
+        ? Qt.rgba(theme.textPrimary.r, theme.textPrimary.g,
+                  theme.textPrimary.b, 0.075)
+        : "transparent"
+    readonly property color sourceChipHoverBg: theme
+        ? Qt.rgba(theme.textPrimary.r, theme.textPrimary.g,
+                  theme.textPrimary.b, 0.12)
         : "transparent"
 
     signal episodeRequested(var item)
@@ -245,16 +252,13 @@ Rectangle {
     onSourceModeChanged: {
         if (sourceMode) {
             commentsMode = false
-            syncExpandedGroup(true)
-            Qt.callLater(ensureExpandedVisible)
+            Qt.callLater(ensureActiveSourceVisible)
         }
     }
 
     onSourcesChanged: {
-        if (!sourceMode)
-            return
-        syncExpandedGroup(false)
-        Qt.callLater(ensureExpandedVisible)
+        if (sourceMode)
+            Qt.callLater(ensureActiveSourceVisible)
     }
 
     onCommentEpisodeIdChanged: {
@@ -302,66 +306,18 @@ Rectangle {
         return text
     }
 
-    function activeGroupKey() {
-        if (!Array.isArray(sources))
-            return ""
-        var firstGroup = ""
-        for (var i = 0; i < sources.length; ++i) {
-            var item = sources[i]
-            if (!item)
-                continue
-            var groupKey = String(item.groupKey || "").trim()
-            if (item.active)
-                return groupKey
-            if (firstGroup.length === 0 && groupKey.length > 0)
-                firstGroup = groupKey
-        }
-        return firstGroup
-    }
-
-    function hasGroupKey(groupKey) {
-        if (!Array.isArray(sources) || groupKey.length === 0)
-            return false
-        for (var i = 0; i < sources.length; ++i) {
-            if (sources[i]
-                    && String(sources[i].groupKey || "").trim() === groupKey)
-                return true
-        }
-        return false
-    }
-
-    function syncExpandedGroup(forceActive) {
-        if (forceActive || !hasGroupKey(expandedGroupKey))
-            expandedGroupKey = activeGroupKey()
-    }
-
-    function toggleGroup(groupKey) {
-        var key = String(groupKey || "")
-        if (key.length === 0)
-            return
-        expandedGroupKey = expandedGroupKey === key ? "" : key
-        if (expandedGroupKey.length > 0)
-            Qt.callLater(ensureExpandedVisible)
-    }
-
-    function ensureExpandedVisible() {
+    function ensureActiveSourceVisible() {
         if (!sourceMode || sourceList.height <= 0)
             return
         var target = -1
         var rows = sourceRows
         for (var i = 0; i < rows.length; ++i) {
-            if (rows[i].rowType === "group"
-                    && rows[i].groupKey === expandedGroupKey) {
+            var row = rows[i]
+            if (!row)
+                continue
+            if (row.rowType === "group" ? !!row.activeGroup : !!row.active) {
                 target = i
                 break
-            }
-        }
-        if (target < 0) {
-            for (var j = 0; j < rows.length; ++j) {
-                if (rows[j].rowType === "item" && rows[j].active) {
-                    target = j
-                    break
-                }
             }
         }
         if (target < 0)
@@ -1083,7 +1039,7 @@ Rectangle {
 
                 onVisibleChanged: {
                     if (visible)
-                        Qt.callLater(panel.ensureExpandedVisible)
+                        Qt.callLater(panel.ensureActiveSourceVisible)
                 }
 
                 ListView {
@@ -1095,7 +1051,7 @@ Rectangle {
                     model: panel.sourceRows
                     boundsBehavior: Flickable.StopAtBounds
 
-                    onHeightChanged: panel.ensureExpandedVisible()
+                    onHeightChanged: panel.ensureActiveSourceVisible()
 
                     ScrollBar.vertical: KScrollBar { theme: panel.theme }
 
@@ -1104,257 +1060,421 @@ Rectangle {
 
                         required property var modelData
 
-                        readonly property bool header: modelData.rowType === "group"
-                        readonly property bool active: !header && !!modelData.active
-                        readonly property bool failed: !header && !!modelData.failed
-                        readonly property bool flat: !!modelData.flat
-                        readonly property bool expanded: header && !!modelData.expanded
-                        readonly property bool activeGroup: header
+                        readonly property bool group: modelData.rowType === "group"
+                        readonly property bool activeGroup: group
                             && !!modelData.activeGroup
+                        readonly property bool active: !group && !!modelData.active
+                        readonly property bool failed: !group && !!modelData.failed
                         readonly property bool showDivider: !!modelData.divider
+                        readonly property real groupHeight:
+                            10 + groupHeader.height + 7 + lineFlow.height + 10
+                        readonly property real contentHeight:
+                            group ? groupHeight : 54
+                        readonly property real chipMaxWidth:
+                            Math.max(0, width - 38 - 12)
 
                         width: ListView.view.width
-                        height: header ? 44 : (flat ? 54 : 38)
+                        height: contentHeight + (showDivider ? 1 : 0)
                         opacity: failed ? 0.45 : 1
 
-                        HoverHandler {
-                            id: sourceHover
-                            cursorShape: sourceRow.failed
-                                ? Qt.ArrowCursor : Qt.PointingHandCursor
-                        }
-
-                        TapHandler {
-                            enabled: !sourceRow.failed
-                            onTapped: {
-                                if (sourceRow.header) {
-                                    panel.toggleGroup(String(
-                                        sourceRow.modelData.groupKey || ""))
-                                } else if (sourceRow.active) {
-                                    panel.sourceMode = false
-                                } else {
-                                    panel.sourceRequested(
-                                        sourceRow.modelData.index)
-                                }
-                            }
-                        }
-
                         Rectangle {
-                            anchors.fill: parent
-                            visible: sourceRow.header
-                            color: sourceRow.activeGroup
-                                ? panel.sourceGroupCurrentBg
-                                : (sourceHover.hovered && panel.theme
-                                    ? panel.theme.hover : "transparent")
-
-                            Behavior on color {
-                                ColorAnimation {
-                                    duration: panel.theme
-                                        ? panel.theme.motionFast : 120
-                                }
-                            }
-                        }
-
-                        Rectangle {
-                            anchors.fill: parent
-                            anchors.leftMargin: 5
-                            anchors.rightMargin: 5
-                            anchors.topMargin: 1
-                            anchors.bottomMargin: 1
-                            visible: !sourceRow.header
-                            radius: panel.theme ? panel.theme.radiusControl : 5
-                            color: sourceRow.failed
-                                ? "transparent"
-                                : (sourceRow.active
-                                    ? (panel.theme ? panel.theme.selected : "transparent")
-                                    : (sourceHover.hovered && panel.theme
-                                        ? panel.theme.hover : "transparent"))
-
-                            Behavior on color {
-                                ColorAnimation {
-                                    duration: panel.theme
-                                        ? panel.theme.motionFast : 120
-                                }
-                            }
-                        }
-
-                        Rectangle {
-                            visible: sourceRow.active && !sourceRow.failed
-                            width: 3
-                            height: sourceRow.flat ? 24 : 20
-                            radius: 1.5
                             anchors.left: parent.left
-                            anchors.leftMargin: 8
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: panel.theme ? panel.theme.accent : "transparent"
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            height: sourceRow.groupHeight
+                            visible: sourceRow.activeGroup
+                            color: panel.sourceGroupCurrentBg
                         }
 
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 10
-                            anchors.rightMargin: 12
-                            visible: sourceRow.header
-                            spacing: 8
+                        Item {
+                            id: groupContent
+                            width: parent.width
+                            height: sourceRow.groupHeight
+                            visible: sourceRow.group
 
-                            Rectangle {
-                                id: sourceIconChip
-                                readonly property bool hasIcon:
-                                    sourceIcon.status === Image.Ready
-                                    && sourceIcon.implicitWidth > 1
-                                    && sourceIcon.implicitHeight > 1
+                            RowLayout {
+                                id: groupHeader
+                                x: 10
+                                y: 10
+                                width: parent.width - 22
+                                height: 24
+                                spacing: 8
 
-                                Layout.preferredWidth: 20
-                                Layout.preferredHeight: 20
-                                Layout.alignment: Qt.AlignVCenter
-                                radius: 5
-                                color: panel.theme
-                                    ? panel.theme.chipSurface : "transparent"
-                                border.width: 1
-                                border.color: sourceRow.activeGroup && panel.theme
-                                    ? Qt.rgba(panel.theme.accent.r,
-                                              panel.theme.accent.g,
-                                              panel.theme.accent.b, 0.36)
-                                    : (panel.theme
-                                        ? panel.theme.hairline : "transparent")
-                                clip: true
+                                Rectangle {
+                                    id: sourceIconChip
+                                    readonly property bool hasIcon:
+                                        sourceIcon.status === Image.Ready
+                                        && sourceIcon.implicitWidth > 1
+                                        && sourceIcon.implicitHeight > 1
 
-                                Image {
-                                    id: sourceIcon
-                                    anchors.fill: parent
-                                    source: panel.sourceIconUrl(
-                                        sourceRow.modelData.iconUrl)
-                                    fillMode: Image.PreserveAspectFit
-                                    sourceSize.width: 40
-                                    sourceSize.height: 40
-                                    asynchronous: true
-                                    cache: true
-                                    visible: sourceIconChip.hasIcon
+                                    Layout.preferredWidth: 20
+                                    Layout.preferredHeight: 20
+                                    Layout.alignment: Qt.AlignVCenter
+                                    radius: 5
+                                    color: panel.theme
+                                        ? panel.theme.chipSurface : "transparent"
+                                    border.width: 1
+                                    border.color: sourceRow.activeGroup
+                                        && panel.theme
+                                        ? Qt.rgba(panel.theme.accent.r,
+                                                  panel.theme.accent.g,
+                                                  panel.theme.accent.b, 0.36)
+                                        : (panel.theme
+                                            ? panel.theme.hairline : "transparent")
+                                    clip: true
+
+                                    Image {
+                                        id: sourceIcon
+                                        anchors.fill: parent
+                                        source: panel.sourceIconUrl(
+                                            sourceRow.modelData.iconUrl)
+                                        fillMode: Image.PreserveAspectFit
+                                        sourceSize.width: 40
+                                        sourceSize.height: 40
+                                        asynchronous: true
+                                        cache: true
+                                        visible: sourceIconChip.hasIcon
+                                    }
+
+                                    Label {
+                                        anchors.centerIn: parent
+                                        visible: !sourceIconChip.hasIcon
+                                        text: String(
+                                            sourceRow.modelData.label
+                                                || "")
+                                            .trim().slice(0, 1).toUpperCase()
+                                        color: panel.theme
+                                            ? panel.theme.textSecondary
+                                            : "transparent"
+                                        font.pixelSize: panel.theme
+                                            ? panel.theme.fontCaption : 11
+                                        font.bold: true
+                                    }
                                 }
 
                                 Label {
-                                    anchors.centerIn: parent
-                                    visible: !sourceIconChip.hasIcon
-                                    text: String(sourceRow.modelData.label || "")
-                                        .trim().slice(0, 1).toUpperCase()
+                                    Layout.fillWidth: true
+                                    Layout.alignment: Qt.AlignVCenter
+                                    text: sourceRow.modelData.label || ""
                                     color: panel.theme
-                                        ? panel.theme.textSecondary : "transparent"
+                                        ? panel.theme.textPrimary : "transparent"
+                                    opacity: sourceRow.activeGroup ? 1 : 0.86
+                                    font.pixelSize: panel.theme
+                                        ? panel.theme.fontMeta : 12
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+
+                                Label {
+                                    Layout.alignment: Qt.AlignVCenter
+                                    visible: sourceRow.activeGroup
+                                    text: qsTr("当前")
+                                    color: panel.theme
+                                        ? panel.theme.accent : "transparent"
                                     font.pixelSize: panel.theme
                                         ? panel.theme.fontCaption : 11
                                     font.bold: true
                                 }
+
+                                Label {
+                                    Layout.alignment: Qt.AlignVCenter
+                                    visible: !sourceRow.activeGroup
+                                    text: (sourceRow.modelData.count || 0) + " 条"
+                                    color: panel.theme
+                                        ? panel.theme.textMuted : "transparent"
+                                    font.pixelSize: panel.theme
+                                        ? panel.theme.fontCaption : 11
+                                }
                             }
 
-                            Label {
-                                Layout.fillWidth: true
-                                Layout.alignment: Qt.AlignVCenter
-                                text: sourceRow.modelData.label || ""
-                                color: panel.theme
-                                    ? panel.theme.textPrimary : "transparent"
-                                opacity: sourceRow.activeGroup ? 1 : 0.86
-                                font.pixelSize: panel.theme
-                                    ? panel.theme.fontMeta : 12
-                                font.bold: true
-                                elide: Text.ElideRight
-                            }
+                            Flow {
+                                id: lineFlow
+                                x: 38
+                                y: groupHeader.y + groupHeader.height + 7
+                                width: parent.width - 38 - 12
+                                height: childrenRect.height
+                                spacing: 6
 
-                            Label {
-                                Layout.alignment: Qt.AlignVCenter
-                                visible: sourceRow.activeGroup
-                                text: qsTr("当前")
-                                color: panel.theme
-                                    ? panel.theme.accent : "transparent"
-                                font.pixelSize: panel.theme
-                                    ? panel.theme.fontCaption : 11
-                                font.bold: true
-                            }
+                                Repeater {
+                                    model: sourceRow.modelData.children || []
 
-                            Label {
-                                Layout.alignment: Qt.AlignVCenter
-                                visible: !sourceRow.activeGroup
-                                text: (sourceRow.modelData.count || 0) + " 条"
-                                color: panel.theme
-                                    ? panel.theme.textMuted : "transparent"
-                                font.pixelSize: panel.theme
-                                    ? panel.theme.fontCaption : 11
-                            }
+                                    delegate: Rectangle {
+                                        id: lineChip
 
-                            NavIcon {
-                                Layout.preferredWidth: 13
-                                Layout.preferredHeight: 13
-                                Layout.alignment: Qt.AlignVCenter
-                                name: "chevron-down"
-                                color: panel.theme
-                                    ? panel.theme.textMuted : "transparent"
-                                rotation: sourceRow.expanded ? 180 : 0
+                                        required property var modelData
 
-                                Behavior on rotation {
-                                    NumberAnimation {
-                                        duration: panel.theme
-                                            ? panel.theme.motionFast : 120
-                                        easing.type: Easing.OutQuad
+                                        readonly property bool selected:
+                                            !!modelData.active
+                                            && !modelData.failed
+                                        readonly property bool failed:
+                                            !!modelData.failed
+
+                                        TextMetrics {
+                                            id: chipTextMetrics
+                                            font.pixelSize: panel.theme
+                                                ? panel.theme.fontMeta : 12
+                                            font.bold: lineChip.selected
+                                            text: String(
+                                                lineChip.modelData.label || "")
+                                        }
+
+                                        TextMetrics {
+                                            id: chipFailedMetrics
+                                            font.pixelSize: panel.theme
+                                                ? panel.theme.fontCaption : 11
+                                            text: qsTr("不可用")
+                                        }
+
+                                        readonly property int hPadding: 10
+                                        readonly property int checkSize: 10
+                                        readonly property int itemGap: 5
+                                        readonly property real idealWidth:
+                                            hPadding * 2
+                                            + (selected
+                                                ? checkSize + itemGap : 0)
+                                            + Math.ceil(chipTextMetrics.width)
+                                            + (failed
+                                                ? itemGap + Math.ceil(
+                                                    chipFailedMetrics.width)
+                                                : 0)
+
+                                        width: Math.min(
+                                            idealWidth, sourceRow.chipMaxWidth)
+                                        height: 26
+                                        radius: panel.theme
+                                            ? panel.theme.radiusButton : 8
+                                        opacity: failed ? 0.45 : 1
+                                        color: failed
+                                            ? "transparent"
+                                            : (selected
+                                                ? (panel.theme
+                                                    ? panel.theme.selected
+                                                    : "transparent")
+                                                : (chipHover.hovered
+                                                    ? panel.sourceChipHoverBg
+                                                    : panel.sourceChipBg))
+                                        border.width: selected ? 1 : 0
+                                        border.color: panel.theme
+                                            ? Qt.rgba(
+                                                panel.theme.accent.r,
+                                                panel.theme.accent.g,
+                                                panel.theme.accent.b, 0.58)
+                                            : "transparent"
+
+                                        Behavior on color {
+                                            ColorAnimation {
+                                                duration: panel.theme
+                                                    ? panel.theme.motionFast
+                                                    : 120
+                                            }
+                                        }
+
+                                        HoverHandler {
+                                            id: chipHover
+                                            cursorShape: lineChip.failed
+                                                ? Qt.ArrowCursor
+                                                : Qt.PointingHandCursor
+                                        }
+
+                                        TapHandler {
+                                            enabled: !lineChip.failed
+                                            onTapped: {
+                                                if (lineChip.selected) {
+                                                    panel.sourceMode = false
+                                                } else {
+                                                    panel.sourceRequested(
+                                                        lineChip.modelData.index)
+                                                }
+                                            }
+                                        }
+
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: lineChip.hPadding
+                                            anchors.rightMargin: lineChip.hPadding
+                                            spacing: lineChip.itemGap
+
+                                            NavIcon {
+                                                Layout.preferredWidth:
+                                                    lineChip.checkSize
+                                                Layout.preferredHeight:
+                                                    lineChip.checkSize
+                                                Layout.alignment:
+                                                    Qt.AlignVCenter
+                                                visible: lineChip.selected
+                                                name: "check"
+                                                color: panel.theme
+                                                    ? panel.theme.accent
+                                                    : "transparent"
+                                            }
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                Layout.alignment:
+                                                    Qt.AlignVCenter
+                                                text: String(
+                                                    lineChip.modelData.label
+                                                        || "")
+                                                color: panel.theme
+                                                    ? panel.theme.textPrimary
+                                                    : "transparent"
+                                                opacity: lineChip.selected
+                                                    ? 1 : 0.88
+                                                font.pixelSize: panel.theme
+                                                    ? panel.theme.fontMeta : 12
+                                                font.bold: lineChip.selected
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Label {
+                                                Layout.alignment:
+                                                    Qt.AlignVCenter
+                                                visible: lineChip.failed
+                                                text: qsTr("不可用")
+                                                color: panel.theme
+                                                    ? panel.theme.textMuted
+                                                    : "transparent"
+                                                font.pixelSize: panel.theme
+                                                    ? panel.theme.fontCaption
+                                                    : 11
+                                            }
+                                        }
+
+                                        Accessible.role: Accessible.RadioButton
+                                        Accessible.checkable: true
+                                        Accessible.checked: lineChip.selected
+                                        Accessible.name: String(
+                                            lineChip.modelData.label || "")
                                     }
                                 }
                             }
                         }
 
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 18
-                            anchors.rightMargin: 12
-                            visible: !sourceRow.header
-                            spacing: 8
+                        Item {
+                            id: flatRow
+                            width: parent.width
+                            height: 54
+                            visible: !sourceRow.group
 
                             Rectangle {
-                                Layout.preferredWidth: 14
-                                Layout.preferredHeight: 14
-                                Layout.alignment: Qt.AlignVCenter
-                                radius: 7
-                                color: "transparent"
-                                border.width: sourceRow.active && !sourceRow.failed
-                                    ? 1.8 : 1.3
-                                border.color: panel.theme
-                                    ? (sourceRow.active && !sourceRow.failed
-                                        ? panel.theme.accent
-                                        : Qt.rgba(panel.theme.textPrimary.r,
-                                                  panel.theme.textPrimary.g,
-                                                  panel.theme.textPrimary.b,
-                                                  sourceRow.failed ? 0.18 : 0.30))
-                                    : "transparent"
+                                anchors.fill: parent
+                                anchors.leftMargin: 5
+                                anchors.rightMargin: 5
+                                anchors.topMargin: 1
+                                anchors.bottomMargin: 1
+                                radius: panel.theme
+                                    ? panel.theme.radiusControl : 5
+                                color: sourceRow.failed
+                                    ? "transparent"
+                                    : (sourceRow.active
+                                        ? (panel.theme
+                                            ? panel.theme.selected
+                                            : "transparent")
+                                        : (flatHover.hovered && panel.theme
+                                            ? panel.theme.hover
+                                            : "transparent"))
 
-                                Rectangle {
-                                    anchors.centerIn: parent
-                                    width: 6
-                                    height: 6
-                                    radius: 3
-                                    visible: sourceRow.active && !sourceRow.failed
-                                    color: panel.theme
-                                        ? panel.theme.accent : "transparent"
+                                Behavior on color {
+                                    ColorAnimation {
+                                        duration: panel.theme
+                                            ? panel.theme.motionFast : 120
+                                    }
                                 }
                             }
 
-                            Label {
-                                Layout.fillWidth: true
-                                Layout.alignment: Qt.AlignVCenter
-                                text: sourceRow.modelData.label || ""
+                            Rectangle {
+                                visible: sourceRow.active && !sourceRow.failed
+                                width: 3
+                                height: 24
+                                radius: 1.5
+                                anchors.left: parent.left
+                                anchors.leftMargin: 8
+                                anchors.verticalCenter: parent.verticalCenter
                                 color: panel.theme
-                                    ? panel.theme.textPrimary : "transparent"
-                                opacity: sourceRow.active ? 1 : 0.88
-                                font.pixelSize: panel.theme
-                                    ? panel.theme.fontMeta : 12
-                                font.bold: sourceRow.active
-                                wrapMode: sourceRow.flat
-                                    ? Text.Wrap : Text.NoWrap
-                                maximumLineCount: sourceRow.flat ? 2 : 1
-                                elide: Text.ElideRight
+                                    ? panel.theme.accent : "transparent"
                             }
 
-                            Label {
-                                Layout.alignment: Qt.AlignVCenter
-                                visible: sourceRow.failed
-                                text: qsTr("不可用")
-                                color: panel.theme
-                                    ? panel.theme.textMuted : "transparent"
-                                font.pixelSize: panel.theme
-                                    ? panel.theme.fontCaption : 11
+                            HoverHandler {
+                                id: flatHover
+                                cursorShape: sourceRow.failed
+                                    ? Qt.ArrowCursor : Qt.PointingHandCursor
+                            }
+
+                            TapHandler {
+                                enabled: !sourceRow.failed
+                                onTapped: {
+                                    if (sourceRow.active) {
+                                        panel.sourceMode = false
+                                    } else {
+                                        panel.sourceRequested(
+                                            sourceRow.modelData.index)
+                                    }
+                                }
+                            }
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 18
+                                anchors.rightMargin: 12
+                                spacing: 8
+
+                                Rectangle {
+                                    Layout.preferredWidth: 14
+                                    Layout.preferredHeight: 14
+                                    Layout.alignment: Qt.AlignVCenter
+                                    radius: 7
+                                    color: "transparent"
+                                    border.width: sourceRow.active
+                                        && !sourceRow.failed ? 1.8 : 1.3
+                                    border.color: panel.theme
+                                        ? (sourceRow.active
+                                                && !sourceRow.failed
+                                            ? panel.theme.accent
+                                            : Qt.rgba(
+                                                panel.theme.textPrimary.r,
+                                                panel.theme.textPrimary.g,
+                                                panel.theme.textPrimary.b,
+                                                sourceRow.failed
+                                                    ? 0.18 : 0.30))
+                                        : "transparent"
+
+                                    Rectangle {
+                                        anchors.centerIn: parent
+                                        width: 6
+                                        height: 6
+                                        radius: 3
+                                        visible: sourceRow.active
+                                            && !sourceRow.failed
+                                        color: panel.theme
+                                            ? panel.theme.accent : "transparent"
+                                    }
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    Layout.alignment: Qt.AlignVCenter
+                                    text: sourceRow.modelData.label || ""
+                                    color: panel.theme
+                                        ? panel.theme.textPrimary
+                                        : "transparent"
+                                    opacity: sourceRow.active ? 1 : 0.88
+                                    font.pixelSize: panel.theme
+                                        ? panel.theme.fontMeta : 12
+                                    font.bold: sourceRow.active
+                                    wrapMode: Text.Wrap
+                                    maximumLineCount: 2
+                                    elide: Text.ElideRight
+                                }
+
+                                Label {
+                                    Layout.alignment: Qt.AlignVCenter
+                                    visible: sourceRow.failed
+                                    text: qsTr("不可用")
+                                    color: panel.theme
+                                        ? panel.theme.textMuted : "transparent"
+                                    font.pixelSize: panel.theme
+                                        ? panel.theme.fontCaption : 11
+                                }
                             }
                         }
 
@@ -1373,7 +1493,7 @@ Rectangle {
         }
     }
 
-    function buildSourceRows(items, expandedKey) {
+    function buildSourceRows(items) {
         if (!Array.isArray(items))
             return []
         var entries = []
@@ -1391,8 +1511,7 @@ Rectangle {
                     label: String(item.label || ""),
                     active: !!item.active,
                     failed: !!item.failed,
-                    index: index,
-                    divider: true
+                    index: index
                 })
                 continue
             }
@@ -1417,8 +1536,6 @@ Rectangle {
             if (active && !failed)
                 group.activeGroup = true
             group.children.push({
-                rowType: "item",
-                flat: false,
                 label: channelName(item.channel || item.label || ""),
                 active: active,
                 failed: failed,
@@ -1426,41 +1543,13 @@ Rectangle {
             })
         }
         var rows = []
-        var expanded = String(expandedKey || "")
         for (var e = 0; e < entries.length; ++e) {
             var entry = entries[e]
-            if (entry.rowType === "group") {
-                var isExpanded = entry.groupKey === expanded
-                rows.push({
-                    rowType: "group",
-                    groupKey: entry.groupKey,
-                    label: entry.label,
-                    iconUrl: entry.iconUrl,
-                    count: entry.children.length,
-                    activeGroup: entry.activeGroup,
-                    expanded: isExpanded,
-                    divider: !isExpanded
-                })
-                if (isExpanded) {
-                    for (var c = 0; c < entry.children.length; ++c) {
-                        var child = entry.children[c]
-                        rows.push({
-                            rowType: "item",
-                            flat: false,
-                            label: child.label,
-                            active: child.active,
-                            failed: child.failed,
-                            index: child.index,
-                            divider: c === entry.children.length - 1
-                        })
-                    }
-                }
-            } else {
-                rows.push(entry)
-            }
+            if (entry.rowType === "group")
+                entry.count = entry.children.length
+            entry.divider = e < entries.length - 1
+            rows.push(entry)
         }
-        if (rows.length > 0)
-            rows[rows.length - 1].divider = false
         return rows
     }
 }
