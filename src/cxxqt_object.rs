@@ -1,5 +1,6 @@
 //! QML 播放器桥接：只暴露最小控制面，播放线程通过事件队列回投。
 
+use std::collections::HashSet;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -228,6 +229,14 @@ pub mod qobject {
             episode_label: QString,
             cover: QString,
             episode_id: i32,
+        );
+
+        #[qinvokable]
+        #[cxx_name = "updateAutoSources"]
+        fn update_auto_sources(
+            self: Pin<&mut Self>,
+            releases_json: QString,
+            search_pending: bool,
         );
 
         /// 只把候选资源装进选源计划供面板预览，不开始播放，也不打断当前播放。
@@ -722,6 +731,12 @@ struct AutoPlan {
     stage_deadline: Option<Instant>,
     /// 只加载候选给界面预览，还没有真正开始播放。
     preview: bool,
+    /// 自动失败后是否继续尝试其他候选；手动点选后关闭。
+    auto_select: bool,
+    /// 搜索仍在进行；当前候选耗尽时先等待后续结果而不是直接停止。
+    search_pending: bool,
+    tried_keys: HashSet<String>,
+    current_key: Option<String>,
 }
 
 /// `tick` 各阶段汇总出的跨阶段动作，统一在借用结束后处理。
@@ -2630,6 +2645,10 @@ impl qobject::Player {
                 probe_deadline: probing.then(|| Instant::now() + AUTO_PROBE_TIMEOUT),
                 stage_deadline: None,
                 preview: false,
+                auto_select: true,
+                search_pending: false,
+                tried_keys: HashSet::new(),
+                current_key: None,
             });
             rust.refresh_auto_props();
         }
@@ -2718,6 +2737,10 @@ impl qobject::Player {
                 probe_deadline: None,
                 stage_deadline: None,
                 preview: true,
+                auto_select: false,
+                search_pending: false,
+                tried_keys: HashSet::new(),
+                current_key: None,
             });
             rust.refresh_auto_props();
         }
@@ -2736,6 +2759,8 @@ impl qobject::Player {
                 }
                 let candidate = plan.candidates[index].clone();
                 plan.index = index;
+                plan.current_key = Some(candidate.key.clone());
+                plan.tried_keys.insert(candidate.key.clone());
                 plan.preview = false;
                 plan.phase = AutoPhase::Starting;
                 plan.probe_deadline = None;
@@ -2816,39 +2841,145 @@ impl qobject::Player {
     }
 
     fn advance_auto(mut self: Pin<&mut Self>, reason: String) {
-        let next = {
+        enum Action {
+            Start(usize),
+            Waiting,
+            Stopped,
+        }
+        let action = {
             let mut rust = self.as_mut().rust_mut();
-            let (has_next, index) = {
-                let Some(plan) = rust.auto_plan.as_ref() else {
+            let next_action = {
+                let Some(plan) = rust.auto_plan.as_mut() else {
                     return;
                 };
                 if plan.phase != AutoPhase::Starting {
                     return;
                 }
-                (plan.index + 1 < plan.candidates.len(), plan.index)
-            };
-            if !has_next {
-                if let Some(plan) = rust.auto_plan.as_mut() {
+                if plan.auto_select {
+                    let tried = &plan.tried_keys;
+                    if let Some(index) = plan
+                        .candidates
+                        .iter()
+                        .position(|candidate| !tried.contains(&candidate.key))
+                    {
+                        plan.stage_deadline = None;
+                        Action::Start(index)
+                    } else if plan.search_pending {
+                        plan.phase = AutoPhase::Stopped;
+                        plan.stage_deadline = None;
+                        Action::Waiting
+                    } else {
+                        plan.phase = AutoPhase::Stopped;
+                        plan.stage_deadline = None;
+                        Action::Stopped
+                    }
+                } else {
                     plan.phase = AutoPhase::Stopped;
                     plan.stage_deadline = None;
+                    Action::Stopped
                 }
-                rust.refresh_auto_props();
-                rust.error = QString::from(reason.as_str());
-                rust.status = QString::from("当前资源不可用，可以手动换源");
-                rust.resolving = false;
-                rust.resolve_deadline = None;
-                drop(rust);
-                self.as_mut().notify();
-                return;
+            };
+            match next_action {
+                Action::Start(index) => {
+                    rust.error = QString::default();
+                    rust.status = QString::from(format!("{reason}，正在尝试下一个资源…").as_str());
+                    Action::Start(index)
+                }
+                Action::Waiting => {
+                    rust.refresh_auto_props();
+                    rust.error = QString::from(reason.as_str());
+                    rust.status = QString::from("当前资源不可用，继续检索其他来源…");
+                    rust.resolving = false;
+                    rust.resolve_deadline = None;
+                    Action::Waiting
+                }
+                Action::Stopped => {
+                    rust.refresh_auto_props();
+                    rust.error = QString::from(reason.as_str());
+                    rust.status = QString::from("当前资源不可用，可以手动换源");
+                    rust.resolving = false;
+                    rust.resolve_deadline = None;
+                    Action::Stopped
+                }
             }
-            if let Some(plan) = rust.auto_plan.as_mut() {
-                plan.stage_deadline = None;
-            }
-            rust.error = QString::default();
-            rust.status = QString::from(format!("{reason}，正在尝试下一个资源…").as_str());
-            index + 1
         };
-        self.as_mut().start_auto_candidate(next, Some(reason));
+        match action {
+            Action::Start(index) => {
+                self.as_mut().start_auto_candidate(index, Some(reason));
+                self.as_mut().notify();
+            }
+            Action::Waiting | Action::Stopped => self.as_mut().notify(),
+        }
+    }
+
+    pub fn update_auto_sources(
+        mut self: Pin<&mut Self>,
+        releases_json: QString,
+        search_pending: bool,
+    ) {
+        let candidates = source_plan::plan(&releases_json.to_string(), AUTO_PLAN_LIMIT);
+        let next = {
+            let mut rust = self.as_mut().rust_mut();
+            let (next, exhausted) = {
+                let Some(plan) = rust.auto_plan.as_mut() else {
+                    return;
+                };
+                let current_key = plan.current_key.clone();
+                if !candidates.is_empty() {
+                    let mut next_candidates = candidates;
+                    if let Some(key) = current_key.as_deref() {
+                        if !next_candidates
+                            .iter()
+                            .any(|candidate| candidate.key.as_str() == key)
+                        {
+                            if let Some(current) = plan
+                                .candidates
+                                .iter()
+                                .find(|candidate| candidate.key.as_str() == key)
+                            {
+                                next_candidates.push(current.clone());
+                            }
+                        }
+                    }
+                    plan.candidates = next_candidates;
+                    if let Some(key) = current_key.as_deref() {
+                        if let Some(index) = plan
+                            .candidates
+                            .iter()
+                            .position(|candidate| candidate.key.as_str() == key)
+                        {
+                            plan.index = index;
+                        }
+                    }
+                }
+                plan.search_pending = search_pending;
+                let next = if plan.auto_select
+                    && !plan.preview
+                    && plan.phase == AutoPhase::Stopped
+                {
+                    let tried = &plan.tried_keys;
+                    plan.candidates
+                        .iter()
+                        .position(|candidate| !tried.contains(&candidate.key))
+                } else {
+                    None
+                };
+                let exhausted = next.is_none()
+                    && plan.auto_select
+                    && !plan.preview
+                    && plan.phase == AutoPhase::Stopped
+                    && !search_pending;
+                (next, exhausted)
+            };
+            if exhausted {
+                rust.status = QString::from("当前资源不可用，可以手动换源");
+            }
+            rust.refresh_auto_props();
+            next
+        };
+        if let Some(index) = next {
+            self.as_mut().start_auto_candidate(index, None);
+        }
         self.as_mut().notify();
     }
 
@@ -2861,6 +2992,7 @@ impl qobject::Player {
             if plan.index + 1 >= plan.candidates.len() {
                 return;
             }
+            plan.auto_select = false;
             plan.index + 1
         };
         self.as_mut().start_auto_candidate(next, None);
@@ -2880,6 +3012,7 @@ impl qobject::Player {
             if index >= plan.candidates.len() {
                 return;
             }
+            plan.auto_select = false;
         }
         self.as_mut().start_auto_candidate(index, None);
         self.as_mut().notify();

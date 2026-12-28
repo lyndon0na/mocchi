@@ -60,6 +60,8 @@ Item {
     // 点击播放时立即写入的上下文，播放器右栏不必等搜源/开播后才出现。
     property var playContext: null
     property bool autoPlayPending: false
+    // 流媒体模式首个候选已开始播放，剩余来源继续在后台检索。
+    property bool streamingAutoStarted: false
     // 只拉候选资源给播放器面板换源用，不自动开播。
     property bool sourceListPending: false
     property var sourceListRequest: null
@@ -620,6 +622,7 @@ Item {
     function startAutoPlay(number, sourceNumber, label, titles, episodeId, meta, episodeType) {
         var cancelPending = autoPlayPending || sourceListPending
         autoPlayPending = false
+        streamingAutoStarted = false
         sourceListPending = false
         sourceListRequest = null
         if (cancelPending && source)
@@ -669,6 +672,7 @@ Item {
 
     function beginEpisodeSearch() {
         autoPlayPending = true
+        streamingAutoStarted = false
         sourceListPending = false
         sourceListRequest = null
         episodeSearchBusy = true
@@ -719,21 +723,55 @@ Item {
         }, 0)
     }
 
+    function allBuiltinSourcesDisabled() {
+        return !!source
+            && !source.anibtEnabled
+            && !source.animegardenEnabled
+            && !source.mikanByIdEnabled
+            && !source.dmhyEnabled
+            && !source.mikanEnabled
+            && !source.nyaaEnabled
+    }
+
     function finishAutoPlay() {
         if (sourceListPending) {
             finishSourceList()
             return
         }
-        if (!autoPlayPending || !source || source.busy)
+        if ((!autoPlayPending && !streamingAutoStarted) || !source || !backend)
             return
         if (!episodeRequest
                 || source.subjectId !== episodeRequest.subjectId
                 || source.episode !== episodeRequest.episode) {
             autoPlayPending = false
+            streamingAutoStarted = false
             episodeSearchBusy = false
             return
         }
         var request = episodeRequest
+        var candidates = parseItems(source.releasesJson)
+        if (autoPlayPending && !streamingAutoStarted
+                && allBuiltinSourcesDisabled() && candidates.length > 0) {
+            streamingAutoStarted = true
+            episodeSearchBusy = false
+            episodeSearchFailed = false
+            episodeSearchMessage = ""
+            backend.playBest(source.releasesJson, request.playTitle, request.subjectId,
+                             request.episode, request.sourceEpisode || request.episode, 0,
+                             request.subjectTitle, request.episodeLabel, request.cover,
+                             request.episodeId)
+        }
+        if (streamingAutoStarted) {
+            backend.updateAutoSources(source.releasesJson, source.busy)
+            if (source.busy)
+                return
+            autoPlayPending = false
+            streamingAutoStarted = false
+            episodeSearchBusy = false
+            return
+        }
+        if (source.busy)
+            return
         autoPlayPending = false
         episodeSearchBusy = false
         if (source.error.length > 0) {
@@ -741,7 +779,6 @@ Item {
             episodeSearchMessage = source.error
             return
         }
-        var candidates = parseItems(source.releasesJson)
         if (candidates.length === 0) {
             episodeSearchFailed = true
             episodeSearchMessage = source.note.length > 0
@@ -763,6 +800,7 @@ Item {
         if (!request || !source || source.busy)
             return
         autoPlayPending = true
+        streamingAutoStarted = false
         sourceListPending = false
         sourceListRequest = null
         episodeSearchBusy = true
@@ -870,7 +908,10 @@ Item {
 
     function cancelAutoPlay() {
         var pending = autoPlayPending || sourceListPending
+        var streamingStarted = streamingAutoStarted
+        var releasesJson = source ? String(source.releasesJson || "[]") : "[]"
         autoPlayPending = false
+        streamingAutoStarted = false
         sourceListPending = false
         sourceListRequest = null
         historyPlayPending = false
@@ -879,6 +920,11 @@ Item {
         episodeSearchMessage = ""
         if (pending && source)
             source.clear()
+        if (streamingStarted && backend) {
+            backend.updateAutoSources(releasesJson, false)
+            if (!backend.hasVideo)
+                backend.stop()
+        }
         episodeRequest = null
         playContext = null
     }
