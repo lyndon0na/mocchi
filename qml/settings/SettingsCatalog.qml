@@ -366,7 +366,7 @@ QtObject {
         },
         sources: {
             id: "sources",
-            label: "资源源",
+            label: "搜源",
             icon: "search",
             summary: function () {
                 var total = 0
