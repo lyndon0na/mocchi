@@ -23,6 +23,7 @@ Rectangle {
     property bool commentsMode: false
     // 资源模式：选集列表临时被候选资源列表覆盖，选完自动回到选集。
     property bool sourceMode: false
+    readonly property bool gridMode: backend ? !!backend.episodeGrid : false
     readonly property var sourceRows: buildSourceRows(sources)
     readonly property var activeSource: {
         if (!Array.isArray(sources))
@@ -329,14 +330,23 @@ Rectangle {
     }
 
     function ensureCurrentVisible() {
-        if (currentIndex < 0 || episodeList.height <= 0)
+        if (currentIndex < 0)
             return
         Qt.callLater(function () {
-            episodeList.positionViewAtIndex(currentIndex, ListView.Center)
+            if (panel.gridMode) {
+                if (episodeGrid.height > 0
+                        && episodeGrid.count > panel.currentIndex)
+                    episodeGrid.positionViewAtIndex(panel.currentIndex,
+                                                    GridView.Center)
+            } else if (episodeList.height > 0
+                       && episodeList.count > panel.currentIndex) {
+                episodeList.positionViewAtIndex(panel.currentIndex, ListView.Center)
+            }
         })
     }
 
     onCurrentIndexChanged: ensureCurrentVisible()
+    onGridModeChanged: ensureCurrentVisible()
     Component.onCompleted: ensureCurrentVisible()
 
     Rectangle {
@@ -787,8 +797,6 @@ Rectangle {
             visible: !panel.commentsMode && !panel.sourceMode
             spacing: panel.theme ? panel.theme.gapSm : 8
 
-            Item { Layout.fillWidth: true }
-
             Label {
                 text: panel.mainEpisodes.length > 0
                     ? "已看 " + panel.watchedCount + " / " + panel.mainEpisodes.length : ""
@@ -802,19 +810,42 @@ Rectangle {
                 running: panel.searchBusy
                 visible: running
             }
+
+            Item { Layout.fillWidth: true }
+
+            PlayerIconButton {
+                Layout.preferredWidth: 26
+                Layout.preferredHeight: 26
+                Layout.alignment: Qt.AlignVCenter
+                theme: panel.theme
+                iconName: panel.gridMode ? "list" : "layout-grid"
+                iconSize: 15
+                iconColor: panel.theme ? panel.theme.textSecondary : "transparent"
+                hoverColor: panel.theme ? panel.theme.hover : "transparent"
+                pressedColor: panel.theme ? panel.theme.selected : "transparent"
+                Accessible.name: panel.gridMode
+                    ? qsTr("切换为列表视图") : qsTr("切换为网格视图")
+                ToolTip.visible: hovered
+                ToolTip.text: panel.gridMode
+                    ? qsTr("切换为列表视图") : qsTr("切换为网格视图")
+                onClicked: if (panel.backend) {
+                    panel.backend.setEpisodeGrid(!panel.gridMode)
+                }
+            }
         }
 
         ListView {
             id: episodeList
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: !panel.commentsMode && !panel.sourceMode
+            visible: !panel.commentsMode && !panel.sourceMode && !panel.gridMode
             clip: true
             spacing: 2
             model: panel.mainEpisodes
             boundsBehavior: Flickable.StopAtBounds
 
             onHeightChanged: panel.ensureCurrentVisible()
+            onVisibleChanged: if (visible) panel.ensureCurrentVisible()
 
             ScrollBar.vertical: KScrollBar { theme: panel.theme }
 
@@ -906,6 +937,107 @@ Rectangle {
                         visible: episodeRow.watched
                     }
                 }
+            }
+        }
+
+        GridView {
+            id: episodeGrid
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
+            visible: !panel.commentsMode && !panel.sourceMode && panel.gridMode
+            clip: true
+            model: panel.mainEpisodes
+            boundsBehavior: Flickable.StopAtBounds
+            readonly property real gridGap: panel.theme ? panel.theme.gapXs + 2 : 6
+            readonly property int gridColumns: Math.max(4, Math.min(6,
+                Math.floor(width / 54)))
+            readonly property real columnWidth:
+                Math.max(1, Math.floor(width / gridColumns))
+            readonly property real tileWidth:
+                Math.max(0, columnWidth - gridGap)
+            readonly property real tileHeight: 40
+            cellWidth: columnWidth
+            cellHeight: tileHeight + gridGap
+
+            onHeightChanged: panel.ensureCurrentVisible()
+            onVisibleChanged: if (visible) panel.ensureCurrentVisible()
+
+            ScrollBar.vertical: KScrollBar { theme: panel.theme }
+
+            delegate: Rectangle {
+                id: episodeTile
+
+                required property var modelData
+
+                readonly property bool current: panel.currentEpisode !== null
+                    && modelData.id === panel.currentEpisode.id
+                readonly property bool watched: panel.watchedStates[modelData.id] === 2
+                readonly property bool unaired: panel.isUnaired(modelData)
+
+                width: episodeGrid.tileWidth
+                height: episodeGrid.tileHeight
+                radius: panel.theme ? panel.theme.radiusControl : 5
+                color: current
+                    ? (panel.theme ? panel.theme.selected : "transparent")
+                    : (episodeHover.hovered && !unaired && panel.theme
+                        ? panel.theme.chipSurface
+                        : (panel.theme ? panel.theme.base : "transparent"))
+                border.width: 1
+                border.color: current || (episodeHover.hovered && !unaired)
+                    ? (panel.theme ? panel.theme.accent : "transparent")
+                    : (panel.theme ? panel.theme.hairline : "transparent")
+                opacity: unaired ? 0.45 : 1
+
+                Accessible.role: Accessible.Button
+                Accessible.name: "第 " + modelData.number + " 集 "
+                    + panel.episodeTitle(modelData)
+                    + (watched ? "，已看" : "") + (unaired ? "，未开播" : "")
+                Accessible.onPressAction: if (!unaired && !current)
+                    panel.episodeRequested(modelData)
+
+                HoverHandler {
+                    id: episodeHover
+                    cursorShape: episodeTile.unaired || episodeTile.current
+                        ? Qt.ArrowCursor : Qt.PointingHandCursor
+                }
+
+                TapHandler {
+                    enabled: !episodeTile.unaired && !episodeTile.current
+                    onTapped: panel.episodeRequested(episodeTile.modelData)
+                }
+
+                Label {
+                    anchors.centerIn: parent
+                    width: parent.width - 8
+                    horizontalAlignment: Text.AlignHCenter
+                    text: episodeTile.modelData.number
+                    color: episodeTile.current && panel.theme
+                        ? panel.theme.textPrimary
+                        : (episodeTile.watched && panel.theme
+                            ? panel.theme.textMuted
+                            : (panel.theme ? panel.theme.textSecondary : "transparent"))
+                    font.pixelSize: panel.theme ? panel.theme.fontBody : 13
+                    font.bold: episodeTile.current
+                    elide: Text.ElideRight
+                }
+
+                Label {
+                    anchors.top: parent.top
+                    anchors.right: parent.right
+                    anchors.topMargin: 2
+                    anchors.rightMargin: 4
+                    visible: episodeTile.watched
+                    text: "✓"
+                    color: panel.theme ? panel.theme.accent : "transparent"
+                    font.pixelSize: panel.theme ? panel.theme.fontCaption - 1 : 10
+                    font.bold: true
+                }
+
+                ToolTip.visible: episodeHover.hovered
+                ToolTip.delay: 350
+                ToolTip.text: panel.episodeTitle(episodeTile.modelData)
+                    + (episodeTile.unaired ? " · 未开播" : "")
             }
         }
 

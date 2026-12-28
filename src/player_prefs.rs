@@ -63,6 +63,9 @@ pub struct PlayerPrefs {
     pub local_watch_uncollected: bool,
     #[serde(default = "default_true")]
     pub auto_play_next: bool,
+    /// 播放器右侧选集面板是否使用网格布局。
+    #[serde(default)]
+    pub episode_grid: bool,
     /// 是否优先使用 PikPak 秒传取链；关闭后磁力一律走 BT。
     #[serde(default = "default_true")]
     pub pikpak_enabled: bool,
@@ -109,6 +112,7 @@ impl Default for PlayerPrefs {
             auto_mark_watched: true,
             local_watch_uncollected: true,
             auto_play_next: true,
+            episode_grid: false,
             pikpak_enabled: true,
             show_nsfw: true,
             nsfw_blur: true,
@@ -232,6 +236,7 @@ mod tests {
                 auto_mark_watched: false,
                 local_watch_uncollected: false,
                 auto_play_next: false,
+                episode_grid: true,
                 pikpak_enabled: false,
                 show_nsfw: false,
                 nsfw_blur: false,
@@ -258,6 +263,7 @@ mod tests {
         assert!(!reloaded.prefs().auto_mark_watched);
         assert!(!reloaded.prefs().local_watch_uncollected);
         assert!(!reloaded.prefs().auto_play_next);
+        assert!(reloaded.prefs().episode_grid);
         assert!(!reloaded.prefs().pikpak_enabled);
         assert!(!reloaded.prefs().show_nsfw);
         assert!(!reloaded.prefs().nsfw_blur);
@@ -339,6 +345,7 @@ mod tests {
         assert!(prefs.auto_mark_watched);
         assert!(prefs.local_watch_uncollected);
         assert!(prefs.auto_play_next);
+        assert!(!prefs.episode_grid);
         assert!(prefs.pikpak_enabled);
         assert!(prefs.show_nsfw);
         assert!(prefs.nsfw_blur);

@@ -84,6 +84,7 @@ pub mod qobject {
         #[qproperty(bool, auto_mark_watched, cxx_name = "autoMarkWatched", READ, NOTIFY = changed)]
         #[qproperty(bool, local_watch_uncollected, cxx_name = "localWatchUncollected", READ, NOTIFY = changed)]
         #[qproperty(bool, auto_play_next, cxx_name = "autoPlayNext", READ, NOTIFY = changed)]
+        #[qproperty(bool, episode_grid, cxx_name = "episodeGrid", READ, NOTIFY = changed)]
         #[qproperty(bool, pikpak_enabled, cxx_name = "pikpakEnabled", READ, NOTIFY = changed)]
         #[qproperty(bool, show_nsfw, cxx_name = "showNsfw", READ, NOTIFY = changed)]
         #[qproperty(bool, nsfw_blur, cxx_name = "nsfwBlur", READ, NOTIFY = changed)]
@@ -375,6 +376,10 @@ pub mod qobject {
         fn set_auto_play_next(self: Pin<&mut Self>, enabled: bool);
 
         #[qinvokable]
+        #[cxx_name = "setEpisodeGrid"]
+        fn set_episode_grid(self: Pin<&mut Self>, enabled: bool);
+
+        #[qinvokable]
         #[cxx_name = "setPikPakEnabled"]
         fn set_pikpak_enabled(self: Pin<&mut Self>, enabled: bool);
 
@@ -481,6 +486,7 @@ pub struct PlayerRust {
     auto_mark_watched: bool,
     local_watch_uncollected: bool,
     auto_play_next: bool,
+    episode_grid: bool,
     pikpak_enabled: bool,
     show_nsfw: bool,
     nsfw_blur: bool,
@@ -588,6 +594,7 @@ impl Default for PlayerRust {
             auto_mark_watched: saved.auto_mark_watched,
             local_watch_uncollected: saved.local_watch_uncollected,
             auto_play_next: saved.auto_play_next,
+            episode_grid: saved.episode_grid,
             pikpak_enabled: saved.pikpak_enabled,
             show_nsfw: saved.show_nsfw,
             nsfw_blur: saved.nsfw_blur,
@@ -952,6 +959,7 @@ impl PlayerRust {
             auto_mark_watched: self.auto_mark_watched,
             local_watch_uncollected: self.local_watch_uncollected,
             auto_play_next: self.auto_play_next,
+            episode_grid: self.episode_grid,
             pikpak_enabled: self.pikpak_enabled,
             show_nsfw: self.show_nsfw,
             nsfw_blur: self.nsfw_blur,
@@ -3654,6 +3662,18 @@ impl qobject::Player {
                 return;
             }
             rust.auto_play_next = enabled;
+            rust.save_prefs();
+        }
+        self.as_mut().notify();
+    }
+
+    pub fn set_episode_grid(mut self: Pin<&mut Self>, enabled: bool) {
+        {
+            let mut rust = self.as_mut().rust_mut();
+            if rust.episode_grid == enabled {
+                return;
+            }
+            rust.episode_grid = enabled;
             rust.save_prefs();
         }
         self.as_mut().notify();
