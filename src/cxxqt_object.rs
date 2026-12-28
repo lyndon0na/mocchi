@@ -39,6 +39,8 @@ const AUTO_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 const AUTO_BT_START_TIMEOUT: Duration = Duration::from_secs(20);
 /// 流媒体候选取直链的超时；provider 内部单次请求通常 15 秒。
 const STREAM_RESOLVE_TIMEOUT: Duration = Duration::from_secs(45);
+/// 流媒体候选总时长低于该阈值时，视为错误提示/占位视频而不是正片。
+const MIN_PLAUSIBLE_STREAM_DURATION: f64 = 15.0;
 /// 自动播放最多保留的候选数，手动换源也受这个上限约束。
 const AUTO_PLAN_LIMIT: usize = 6;
 /// PikPak 串流的前向 demuxer 缓存：够覆盖网络抖动，又不会预取几分钟。
@@ -962,6 +964,9 @@ impl PlayerRust {
     }
 
     fn record_progress(&mut self, position: u64, duration: u64, completed: bool) -> bool {
+        if self.is_short_stream_video(duration as f64) {
+            return false;
+        }
         let Some(meta) = self.current.as_ref().map(|context| context.meta.clone()) else {
             return false;
         };
@@ -970,6 +975,64 @@ impl PlayerRust {
         }
         self.continue_json = history_json(&self.history);
         self.sync_downloads_history();
+        true
+    }
+
+    fn is_short_stream_video(&self, duration: f64) -> bool {
+        self.playback_source == "流媒体"
+            && duration.is_finite()
+            && duration > 0.0
+            && duration < MIN_PLAUSIBLE_STREAM_DURATION
+    }
+
+    /// 短流媒体通常是站点返回的错误提示/占位视频，不能当正片记录或连播。
+    fn reject_short_stream(&mut self, duration: f64, effects: &mut TickEffects) -> bool {
+        if !self.is_short_stream_video(duration) {
+            return false;
+        }
+        let seconds = duration.round().max(0.0) as u64;
+        let reason = format!("流媒体片源异常（视频仅 {seconds} 秒）");
+        eprintln!("[ani-qt] {reason}，跳过该候选");
+        embed::stop();
+        // 让当前批次中旧会话剩下的 Progress / Stopped 事件全部失效。
+        self.embed_generation = self.embed_generation.wrapping_add(1);
+        if let Some(session) = self.bt.take() {
+            session.stop();
+        }
+        self.playing = false;
+        self.paused = false;
+        self.buffering = false;
+        self.has_video = false;
+        self.ended = false;
+        self.position = 0.0;
+        self.duration = 0.0;
+        self.bt_active = false;
+        self.bt_picker_json = QString::default();
+        self.bt_picker_hint = 0.0;
+        self.bt_picker_visible = false;
+        self.current = None;
+        self.pikpak_proxy.take();
+        self.playback_source.clear();
+        self.error = QString::from(reason.as_str());
+        let can_advance = self.auto_plan.as_mut().is_some_and(|plan| {
+            if plan.preview {
+                return false;
+            }
+            match plan.phase {
+                AutoPhase::Starting | AutoPhase::Playing => {
+                    plan.phase = AutoPhase::Starting;
+                    plan.stage_deadline = None;
+                    true
+                }
+                _ => false,
+            }
+        });
+        if can_advance {
+            effects.auto_advance = Some(reason);
+            self.status = QString::from("流媒体片源异常，正在尝试下一个资源…");
+        } else {
+            self.status = QString::from("流媒体片源异常");
+        }
         true
     }
 
@@ -984,6 +1047,9 @@ impl PlayerRust {
     /// 记录当前进度；达到完成条件时返回对应剧集，供调用方在借用结束后通知 QML。
     fn flush_progress(&mut self, completed: bool) -> Option<PlaybackMeta> {
         if !self.has_video {
+            return None;
+        }
+        if self.is_short_stream_video(self.duration) {
             return None;
         }
         let duration = self.duration.max(0.0).floor() as u64;
@@ -1608,6 +1674,10 @@ impl PlayerRust {
             }
             match event {
                 StartEvent::Ready { subtitle_note } => {
+                    if self.reject_short_stream(self.duration, effects) {
+                        changed = true;
+                        continue;
+                    }
                     self.playing = true;
                     self.paused = false;
                     self.buffering = false;
@@ -1655,6 +1725,13 @@ impl PlayerRust {
                     changed = true;
                 }
                 StartEvent::Stopped { progress, end } => {
+                    let observed_duration = progress
+                        .map(|progress| progress.duration as f64)
+                        .unwrap_or(self.duration);
+                    if self.reject_short_stream(observed_duration, effects) {
+                        changed = true;
+                        continue;
+                    }
                     let meta = self.current.as_ref().map(|context| context.meta.clone());
                     let mut finished = false;
                     let mut natural_end = false;
@@ -1704,6 +1781,10 @@ impl PlayerRust {
                     changed = true;
                 }
                 StartEvent::Progress { progress } => {
+                    if self.reject_short_stream(progress.duration as f64, effects) {
+                        changed = true;
+                        continue;
+                    }
                     let completed = is_finished(progress.seconds, progress.duration);
                     if self.record_progress(progress.seconds, progress.duration, completed) {
                         changed = true;
@@ -2021,6 +2102,10 @@ impl PlayerRust {
         if self.has_video {
             let position = embed::position().unwrap_or(0.0);
             let duration = embed::duration().unwrap_or(0.0);
+            if self.playing && self.is_short_stream_video(duration) {
+                self.reject_short_stream(duration, effects);
+                return true;
+            }
             let paused = embed::is_paused();
             let buffering = embed::buffering();
             let volume = embed::volume();
