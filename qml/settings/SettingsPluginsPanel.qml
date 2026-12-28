@@ -8,6 +8,10 @@ Item {
 
     property var plugins: []
     property var subscriptions: []
+    property var pluginIds: []
+    property var pluginDataById: ({})
+    property var subscriptionIds: []
+    property var subscriptionDataById: ({})
     property var theme
     property bool busy: false
     property string errorText: ""
@@ -50,6 +54,56 @@ Item {
     signal subscriptionRemoveRequested(var subscription)
 
     implicitHeight: layout.implicitHeight
+
+    function sameIds(left, right) {
+        if (!left || !right || left.length !== right.length)
+            return false
+        for (var i = 0; i < left.length; ++i) {
+            if (String(left[i]) !== String(right[i]))
+                return false
+        }
+        return true
+    }
+
+    function syncPlugins() {
+        var items = root.plugins || []
+        var nextIds = []
+        var nextData = {}
+        for (var i = 0; i < items.length; ++i) {
+            var item = items[i] || {}
+            var id = String(item.id || "")
+            var key = id.length > 0 ? id : "index:" + String(i)
+            nextIds.push(key)
+            nextData[key] = item
+        }
+        root.pluginDataById = nextData
+        if (!sameIds(root.pluginIds, nextIds))
+            root.pluginIds = nextIds
+    }
+
+    function syncSubscriptions() {
+        var items = root.subscriptions || []
+        var nextIds = []
+        var nextData = {}
+        for (var i = 0; i < items.length; ++i) {
+            var item = items[i] || {}
+            var id = String(item.id || item.url || "")
+            var key = id.length > 0 ? id : "index:" + String(i)
+            nextIds.push(key)
+            nextData[key] = item
+        }
+        root.subscriptionDataById = nextData
+        if (!sameIds(root.subscriptionIds, nextIds))
+            root.subscriptionIds = nextIds
+    }
+
+    onPluginsChanged: syncPlugins()
+    onSubscriptionsChanged: syncSubscriptions()
+
+    Component.onCompleted: {
+        syncPlugins()
+        syncSubscriptions()
+    }
 
     function addPlugin() {
         var text = pluginInput.text.trim()
@@ -136,18 +190,20 @@ Item {
             spacing: 8
 
             Repeater {
-                model: root.subscriptions
+                model: root.subscriptionIds
 
                 delegate: Rectangle {
                     id: subscriptionCard
 
                     required property var modelData
+                    readonly property var subscriptionData:
+                        root.subscriptionDataById[String(modelData || "")] || ({})
                     readonly property string urlText: String(
-                        modelData.url || "")
+                        subscriptionData.url || "")
                     readonly property string metaText: String(
-                        Number(modelData.ruleCount || 0))
+                        Number(subscriptionData.ruleCount || 0))
                         + " 条规则 · "
-                        + String(Number(modelData.enabledRuleCount || 0))
+                        + String(Number(subscriptionData.enabledRuleCount || 0))
                         + " 启用"
 
                     Layout.fillWidth: true
@@ -193,7 +249,7 @@ Item {
                             Label {
                                 Layout.fillWidth: true
                                 Layout.alignment: Qt.AlignVCenter
-                                text: String(modelData.name || "Kazumi 订阅")
+                                text: String(subscriptionData.name || "Kazumi 订阅")
                                 color: root.theme
                                     ? root.theme.textPrimary : palette.windowText
                                 font.pixelSize: root.theme
@@ -212,16 +268,16 @@ Item {
                                 text: ""
                                 enabled: !root.busy
                                 Accessible.name: "启用订阅 "
-                                    + String(modelData.name || "")
+                                    + String(subscriptionData.name || "")
                                 onToggled: root.subscriptionToggleRequested(
-                                    subscriptionCard.modelData, checked)
+                                    subscriptionCard.subscriptionData, checked)
                             }
                         }
 
                         Binding {
                             target: subscriptionSwitch
                             property: "checked"
-                            value: !!subscriptionCard.modelData.enabled
+                            value: !!subscriptionCard.subscriptionData.enabled
                             restoreMode: Binding.RestoreNone
                         }
 
@@ -265,7 +321,7 @@ Item {
                                     ? root.theme.fontMeta : 12
                                 enabled: !root.busy
                                 onClicked: root.subscriptionRefreshRequested(
-                                    subscriptionCard.modelData)
+                                    subscriptionCard.subscriptionData)
                             }
 
                             KFlatButton {
@@ -276,16 +332,16 @@ Item {
                                     ? root.theme.fontMeta : 12
                                 enabled: !root.busy
                                 onClicked: root.subscriptionRemoveRequested(
-                                    subscriptionCard.modelData)
+                                    subscriptionCard.subscriptionData)
                             }
                         }
 
                         Label {
                             Layout.fillWidth: true
                             visible: String(
-                                subscriptionCard.modelData.error || "").length > 0
+                                subscriptionCard.subscriptionData.error || "").length > 0
                             text: String(
-                                subscriptionCard.modelData.error || "")
+                                subscriptionCard.subscriptionData.error || "")
                             color: root.theme
                                 ? root.theme.danger : palette.windowText
                             font.pixelSize: root.theme
@@ -318,25 +374,29 @@ Item {
                 spacing: root.gridGap
 
                 Repeater {
-                    model: root.plugins
+                    model: root.pluginIds
 
                     delegate: Rectangle {
                         id: pluginCard
 
                         required property var modelData
-                        readonly property string urlText: String(modelData.sourceUrl || "")
-                        readonly property string metaText: String(modelData.meta || "")
+                        readonly property var pluginData:
+                            root.pluginDataById[String(modelData || "")] || ({})
+                        readonly property string urlText: String(
+                            pluginData.sourceUrl || "")
+                        readonly property string metaText: String(
+                            pluginData.meta || "")
                         readonly property bool managed: String(
-                            modelData.subscriptionId || "").length > 0
+                            pluginData.subscriptionId || "").length > 0
                         readonly property bool subscriptionEnabled:
-                            modelData.subscriptionEnabled !== false
+                            pluginData.subscriptionEnabled !== false
                         readonly property string originText: managed
                             ? "订阅 · " + String(
-                                modelData.subscriptionName || "Kazumi")
+                                pluginData.subscriptionName || "Kazumi")
                             : (urlText.length > 0 ? urlText : "本地导入")
-                        readonly property string issueText: !modelData.supported
-                            ? "不可用：" + String(modelData.reason || "未知原因")
-                            : String(modelData.error || "")
+                        readonly property string issueText: !pluginData.supported
+                            ? "不可用：" + String(pluginData.reason || "未知原因")
+                            : String(pluginData.error || "")
 
                         width: root.cardWidth
                         implicitHeight: content.implicitHeight + 16
@@ -368,7 +428,7 @@ Item {
                                     Label {
                                         id: kindLabel
                                         anchors.centerIn: parent
-                                        text: String(pluginCard.modelData.kindLabel || "")
+                                        text: String(pluginCard.pluginData.kindLabel || "")
                                         color: root.theme
                                             ? root.theme.accentText
                                             : palette.highlightedText
@@ -381,7 +441,7 @@ Item {
                                 Label {
                                     Layout.fillWidth: true
                                     Layout.alignment: Qt.AlignVCenter
-                                    text: String(pluginCard.modelData.name || "未命名规则")
+                                    text: String(pluginCard.pluginData.name || "未命名规则")
                                     color: root.theme
                                         ? root.theme.textPrimary : palette.windowText
                                     font.pixelSize: root.theme
@@ -398,20 +458,20 @@ Item {
                                     Layout.alignment: Qt.AlignVCenter
                                     theme: root.theme
                                     text: ""
-                                    enabled: !!pluginCard.modelData.supported
+                                    enabled: !!pluginCard.pluginData.supported
                                         && pluginCard.subscriptionEnabled
                                         && !root.busy
                                     Accessible.name: "启用 "
-                                        + String(pluginCard.modelData.name || "插件")
+                                        + String(pluginCard.pluginData.name || "插件")
                                     onToggled: root.pluginToggleRequested(
-                                        pluginCard.modelData, checked)
+                                        pluginCard.pluginData, checked)
                                 }
                             }
 
                             Binding {
                                 target: pluginSwitch
                                 property: "checked"
-                                value: !!pluginCard.modelData.ownEnabled
+                                value: !!pluginCard.pluginData.ownEnabled
                                 restoreMode: Binding.RestoreNone
                             }
 
@@ -460,7 +520,7 @@ Item {
                                         ? root.theme.fontMeta : 12
                                     enabled: !root.busy
                                     onClicked: root.pluginRefreshRequested(
-                                        pluginCard.modelData)
+                                        pluginCard.pluginData)
                                 }
 
                                 KFlatButton {
@@ -472,7 +532,7 @@ Item {
                                         ? root.theme.fontMeta : 12
                                     enabled: !root.busy
                                     onClicked: root.pluginRemoveRequested(
-                                        pluginCard.modelData)
+                                        pluginCard.pluginData)
                                 }
                             }
 
