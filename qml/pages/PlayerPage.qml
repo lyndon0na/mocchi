@@ -52,6 +52,7 @@ Item {
     property bool chromeVisible: true
     property string lastSourcesJson: ""
     property var sources: []
+    readonly property var sourceMenuRows: groupCandidateRows(sources)
     property var sourceMenuAnchor: null
     readonly property real sourceMenuPreferredWidth: {
         var itemPadding = page.theme.gapSm * 2
@@ -361,6 +362,78 @@ Item {
         if (key.length > 0)
             return key
         return "fallback:" + (item.label || "") + "\u0001" + (item.title || "")
+    }
+
+    function groupCandidateRows(items) {
+        if (!Array.isArray(items))
+            return []
+        var entries = []
+        var groups = {}
+        for (var i = 0; i < items.length; ++i) {
+            var item = items[i]
+            if (!item)
+                continue
+            var groupKey = String(item.groupKey || "").trim()
+            if (groupKey.length > 0) {
+                var slot = "g:" + groupKey
+                var group = groups[slot]
+                if (!group) {
+                    group = {
+                        rowType: "group",
+                        rowKey: "group:" + groupKey,
+                        candidateIndex: -1,
+                        label: String(item.groupLabel || "流媒体源"),
+                        iconUrl: String(item.iconUrl || ""),
+                        title: "",
+                        active: false,
+                        indent: false,
+                        children: []
+                    }
+                    groups[slot] = group
+                    entries.push(group)
+                }
+                group.children.push({
+                    rowType: "item",
+                    rowKey: candidateKey(item),
+                    candidateIndex: item.index !== undefined ? item.index : i,
+                    label: String(item.channel || item.label || ""),
+                    title: String(item.detail || item.title || ""),
+                    active: !!item.active,
+                    indent: true
+                })
+                continue
+            }
+            entries.push({
+                rowType: "item",
+                rowKey: candidateKey(item),
+                candidateIndex: item.index !== undefined ? item.index : i,
+                label: String(item.label || ""),
+                title: String(item.title || ""),
+                active: !!item.active,
+                indent: false
+            })
+        }
+        var rows = []
+        for (var e = 0; e < entries.length; ++e) {
+            var entry = entries[e]
+            if (entry.rowType === "group") {
+                rows.push({
+                    rowType: "group",
+                    rowKey: entry.rowKey,
+                    candidateIndex: -1,
+                    label: entry.label,
+                    iconUrl: entry.iconUrl,
+                    title: "",
+                    active: false,
+                    indent: false
+                })
+                for (var c = 0; c < entry.children.length; ++c)
+                    rows.push(entry.children[c])
+            } else {
+                rows.push(entry)
+            }
+        }
+        return rows
     }
 
     function normalizedCandidateTitle(item) {
@@ -1262,10 +1335,16 @@ Item {
     component PlayerMenuItem: MenuItem {
         id: control
 
-        padding: page.theme.gapSm
-        spacing: page.theme.gapSm
-
         property bool elideText: false
+        property bool sectionHeader: false
+        property bool nested: false
+        readonly property bool hasIconSource: String(control.icon.source || "").length > 0
+
+        leftPadding: page.theme.gapSm + (nested ? 14 : 0)
+        rightPadding: page.theme.gapSm
+        topPadding: sectionHeader ? page.theme.gapXs : page.theme.gapSm
+        bottomPadding: sectionHeader ? page.theme.gapXs : page.theme.gapSm
+        spacing: page.theme.gapSm
 
         FontMetrics {
             id: itemMetrics
@@ -1276,17 +1355,28 @@ Item {
             spacing: control.spacing
             display: control.display
             icon.name: control.icon.name
-            icon.width: 20
-            icon.height: 20
-            icon.color: control.enabled ? page.theme.mediaText : page.theme.mediaTextMuted
+            icon.source: control.icon.source
+            icon.width: control.hasIconSource || String(control.icon.name || "").length > 0
+                ? (control.icon.width > 0 ? control.icon.width : 20) : 0
+            icon.height: control.hasIconSource || String(control.icon.name || "").length > 0
+                ? (control.icon.height > 0 ? control.icon.height : 20) : 0
+            icon.color: control.hasIconSource
+                ? "transparent"
+                : (control.enabled ? page.theme.mediaText : page.theme.mediaTextMuted)
             text: control.elideText
                 ? itemMetrics.elidedText(control.text, Text.ElideRight,
                     Math.max(0, control.availableWidth
                         - ((control.icon.name || "").length > 0
                             ? control.icon.width + control.spacing : 0)))
                 : control.text
-            font: control.font
-            color: control.enabled ? page.theme.mediaText : page.theme.mediaTextMuted
+            font.family: control.font.family
+            font.pixelSize: control.sectionHeader
+                ? page.theme.fontCaption : control.font.pixelSize
+            font.weight: control.sectionHeader
+                ? Font.DemiBold : control.font.weight
+            color: control.sectionHeader
+                ? page.theme.mediaTextMuted
+                : (control.enabled ? page.theme.mediaText : page.theme.mediaTextMuted)
             mirrored: control.mirrored
             alignment: Qt.AlignLeft | Qt.AlignVCenter
             leftPadding: control.checkable ? control.indicator.width + control.spacing : 0
@@ -1303,11 +1393,13 @@ Item {
 
         background: Rectangle {
             implicitWidth: 184
-            implicitHeight: 30
+            implicitHeight: control.sectionHeader ? 24 : 30
             radius: page.theme.radiusControl
-            color: control.down
+            color: control.sectionHeader
+                ? "transparent"
+                : (control.down
                 ? page.theme.mediaPressed
-                : (control.highlighted ? page.theme.mediaHover : "transparent")
+                : (control.highlighted ? page.theme.mediaHover : "transparent"))
 
             Behavior on color {
                 ColorAnimation { duration: page.theme.motionFast }
@@ -2946,16 +3038,27 @@ Item {
         }
 
         Repeater {
-            model: page.sources
+            model: page.sourceMenuRows
 
             delegate: PlayerMenuItem {
                 required property var modelData
 
+                readonly property bool isHeader: modelData.rowType === "group"
+
                 text: modelData.label
                 elideText: true
-                checkable: true
-                checked: modelData.active
-                onTriggered: page.chooseSource(modelData.index)
+                sectionHeader: isHeader
+                nested: !!modelData.indent
+                icon.source: modelData.iconUrl || ""
+                icon.width: isHeader && String(modelData.iconUrl || "").length > 0 ? 16 : 0
+                icon.height: isHeader && String(modelData.iconUrl || "").length > 0 ? 16 : 0
+                enabled: !isHeader
+                checkable: !isHeader
+                checked: !isHeader && !!modelData.active
+                onTriggered: {
+                    if (!isHeader)
+                        page.chooseSource(modelData.candidateIndex)
+                }
             }
         }
     }

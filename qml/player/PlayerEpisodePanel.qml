@@ -23,6 +23,7 @@ Rectangle {
     property bool commentsMode: false
     // 资源模式：选集列表临时被候选资源列表覆盖，选完自动回到选集。
     property bool sourceMode: false
+    readonly property var sourceRows: buildSourceRows(sources)
 
     signal episodeRequested(var item)
     signal sourceRequested(int index)
@@ -852,7 +853,7 @@ Rectangle {
                 && !panel.searchBusy
             clip: true
             spacing: 2
-            model: panel.sources
+            model: panel.sourceRows
             boundsBehavior: Flickable.StopAtBounds
 
             ScrollBar.vertical: KScrollBar { theme: panel.theme }
@@ -862,22 +863,27 @@ Rectangle {
 
                 required property var modelData
 
-                readonly property bool active: !!modelData.active
+                readonly property bool header: modelData.rowType === "group"
+                readonly property bool active: !header && !!modelData.active
 
                 width: ListView.view.width
-                height: 40
-                radius: panel.theme ? panel.theme.radiusControl : 5
-                color: active
-                    ? (panel.theme ? panel.theme.selected : "transparent")
-                    : (sourceHover.hovered && panel.theme
-                        ? panel.theme.hover : "transparent")
+                height: header ? 26 : 40
+                radius: header ? 0 : (panel.theme ? panel.theme.radiusControl : 5)
+                color: header
+                    ? "transparent"
+                    : (active
+                        ? (panel.theme ? panel.theme.selected : "transparent")
+                        : (sourceHover.hovered && panel.theme
+                            ? panel.theme.hover : "transparent"))
 
                 HoverHandler {
                     id: sourceHover
-                    cursorShape: Qt.PointingHandCursor
+                    cursorShape: sourceRow.header
+                        ? Qt.ArrowCursor : Qt.PointingHandCursor
                 }
 
                 TapHandler {
+                    enabled: !sourceRow.header
                     onTapped: {
                         if (sourceRow.active) {
                             panel.sourceMode = false
@@ -888,20 +894,87 @@ Rectangle {
                 }
 
                 RowLayout {
-                    anchors.fill: parent
+                    anchors.left: parent.left
                     anchors.leftMargin: panel.theme ? panel.theme.gapSm : 8
+                    anchors.right: parent.right
+                    anchors.rightMargin: panel.theme
+                        ? panel.theme.gapSm + panel.theme.gapMd : 20
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: sourceRow.header
+                    spacing: 6
+
+                    Rectangle {
+                        Layout.preferredWidth: 16
+                        Layout.preferredHeight: 16
+                        Layout.alignment: Qt.AlignVCenter
+                        radius: 4
+                        color: panel.theme ? panel.theme.chipSurface : "transparent"
+                        clip: true
+
+                        Image {
+                            id: sourceIcon
+                            anchors.fill: parent
+                            source: String(modelData.iconUrl || "")
+                            fillMode: Image.PreserveAspectFit
+                            sourceSize.width: 32
+                            sourceSize.height: 32
+                            asynchronous: true
+                            cache: true
+                            visible: status === Image.Ready
+                        }
+
+                        Label {
+                            anchors.centerIn: parent
+                            visible: sourceIcon.status !== Image.Ready
+                            text: String(modelData.label || "").trim().slice(0, 1).toUpperCase()
+                            color: panel.theme ? panel.theme.textSecondary : "transparent"
+                            font.pixelSize: panel.theme ? panel.theme.fontCaption : 11
+                            font.bold: true
+                        }
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: modelData.label
+                        color: panel.theme ? panel.theme.textMuted : "transparent"
+                        font.pixelSize: panel.theme ? panel.theme.fontCaption : 11
+                        font.bold: true
+                        elide: Text.ElideRight
+                    }
+                }
+
+                RowLayout {
+                    visible: !sourceRow.header
+                    anchors.fill: parent
+                    anchors.leftMargin: (panel.theme ? panel.theme.gapSm : 8)
+                        + (modelData.indent ? 14 : 0)
                     anchors.rightMargin: panel.theme
                         ? panel.theme.gapSm + panel.theme.gapMd : 20
                     spacing: panel.theme ? panel.theme.gapSm : 8
 
-                    Label {
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        text: sourceRow.modelData.label
-                        color: panel.theme ? panel.theme.textPrimary : "transparent"
-                        font.pixelSize: panel.theme ? panel.theme.fontMeta : 12
-                        wrapMode: Text.Wrap
-                        maximumLineCount: 2
-                        elide: Text.ElideRight
+                        Layout.alignment: Qt.AlignVCenter
+                        spacing: 1
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: sourceRow.modelData.label
+                            color: panel.theme ? panel.theme.textPrimary : "transparent"
+                            font.pixelSize: panel.theme ? panel.theme.fontMeta : 12
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            visible: String(sourceRow.modelData.detail || "").length > 0
+                            text: String(sourceRow.modelData.detail || "")
+                            color: panel.theme ? panel.theme.textMuted : "transparent"
+                            font.pixelSize: panel.theme ? panel.theme.fontCaption : 11
+                            elide: Text.ElideRight
+                        }
                     }
 
                     Label {
@@ -913,5 +986,66 @@ Rectangle {
                 }
             }
         }
+    }
+
+    function buildSourceRows(items) {
+        if (!Array.isArray(items))
+            return []
+        var entries = []
+        var groups = {}
+        for (var i = 0; i < items.length; ++i) {
+            var item = items[i]
+            if (!item)
+                continue
+            var groupKey = String(item.groupKey || "").trim()
+            var index = item.index !== undefined ? item.index : i
+            if (groupKey.length === 0) {
+                entries.push({
+                    rowType: "item",
+                    label: String(item.label || ""),
+                    detail: "",
+                    active: !!item.active,
+                    index: index,
+                    indent: false
+                })
+                continue
+            }
+            var slot = "g:" + groupKey
+            var group = groups[slot]
+            if (!group) {
+                group = {
+                    rowType: "group",
+                    label: String(item.groupLabel || "流媒体源"),
+                    iconUrl: String(item.iconUrl || ""),
+                    children: []
+                }
+                groups[slot] = group
+                entries.push(group)
+            }
+            group.children.push({
+                rowType: "item",
+                label: String(item.channel || item.label || ""),
+                detail: String(item.detail || ""),
+                active: !!item.active,
+                index: index,
+                indent: true
+            })
+        }
+        var rows = []
+        for (var e = 0; e < entries.length; ++e) {
+            var entry = entries[e]
+            if (entry.rowType === "group") {
+                rows.push({
+                    rowType: "group",
+                    label: entry.label,
+                    iconUrl: entry.iconUrl
+                })
+                for (var c = 0; c < entry.children.length; ++c)
+                    rows.push(entry.children[c])
+            } else {
+                rows.push(entry)
+            }
+        }
+        return rows
     }
 }

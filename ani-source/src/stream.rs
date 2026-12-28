@@ -26,6 +26,9 @@ pub struct StreamRelease {
     /// 线路名称（用于展示与排序）。
     #[serde(default)]
     pub channel: String,
+    /// 来源图标地址；为空时界面显示占位图。
+    #[serde(default)]
+    pub icon_url: String,
     #[serde(default)]
     pub resolution: String,
     /// 字幕语言标签，例如 `CHS`。

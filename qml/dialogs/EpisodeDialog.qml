@@ -23,6 +23,7 @@ Dialog {
     property var titles: []
     property var releases: []
     property bool searchOnOpen: true
+    readonly property var releaseRows: buildReleaseRows(releases)
 
     signal playRequested()
 
@@ -233,7 +234,7 @@ Dialog {
                 visible: dialog.showList
                 clip: true
                 spacing: 8
-                model: dialog.releases
+                model: dialog.releaseRows
                 boundsBehavior: Flickable.StopAtBounds
 
                 ScrollBar.vertical: KScrollBar { theme: dialog.theme }
@@ -244,25 +245,36 @@ Dialog {
                     required property var modelData
                     required property int index
 
+                    readonly property bool header: modelData.rowType === "group"
+                    readonly property var releaseData: modelData.release || ({})
+                    readonly property int releaseIndex:
+                        modelData.releaseIndex !== undefined
+                            ? modelData.releaseIndex : index
+                    readonly property bool indented:
+                        !header && !!modelData.indent
                     readonly property bool externalSubtitle:
-                        dialog.isExternalSubtitle(modelData)
-                    readonly property bool batch: dialog.isBatch(modelData)
+                        dialog.isExternalSubtitle(releaseData)
+                    readonly property bool batch: dialog.isBatch(releaseData)
                     readonly property string resolutionText:
-                        String(modelData.resolution || "").trim()
+                        String(releaseData.resolution || "").trim()
                     readonly property string subtitleText:
-                        dialog.subtitleLabel(modelData.subtitle)
+                        dialog.subtitleLabel(releaseData.subtitle)
 
                     width: ListView.view.width
-                    implicitHeight: 80
-                    radius: dialog.theme.radiusButton
-                    color: hover.hovered
-                        ? dialog.theme.selected : dialog.theme.chipSurface
-                    border.width: 1
-                    border.color: hover.hovered
+                    implicitHeight: header ? 26 : 80
+                    radius: header ? 0 : dialog.theme.radiusButton
+                    color: header
+                        ? "transparent"
+                        : (hover.hovered
+                            ? dialog.theme.selected : dialog.theme.chipSurface)
+                    border.width: header ? 0 : 1
+                    border.color: header
+                        ? "transparent"
+                        : (hover.hovered
                         ? Qt.rgba(dialog.theme.accent.r,
                                   dialog.theme.accent.g,
                                   dialog.theme.accent.b, 0.38)
-                        : dialog.theme.hairline
+                        : dialog.theme.hairline)
 
                     Behavior on color {
                         ColorAnimation { duration: dialog.theme.motionFast }
@@ -274,16 +286,68 @@ Dialog {
 
                     HoverHandler {
                         id: hover
-                        cursorShape: Qt.PointingHandCursor
+                        cursorShape: releaseRow.header
+                            ? Qt.ArrowCursor : Qt.PointingHandCursor
                     }
 
                     TapHandler {
-                        onTapped: dialog.play(releaseRow.modelData)
+                        enabled: !releaseRow.header
+                        onTapped: dialog.play(releaseRow.releaseData)
                     }
 
                     RowLayout {
+                        anchors.left: parent.left
+                        anchors.leftMargin: dialog.theme.gapSm
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: releaseRow.header
+                        spacing: 6
+
+                        Rectangle {
+                            Layout.preferredWidth: 16
+                            Layout.preferredHeight: 16
+                            Layout.alignment: Qt.AlignVCenter
+                            radius: 4
+                            color: dialog.theme.chipSurface
+                            clip: true
+
+                            Image {
+                                id: sourceIcon
+                                anchors.fill: parent
+                                source: String(modelData.iconUrl || "")
+                                fillMode: Image.PreserveAspectFit
+                                sourceSize.width: 32
+                                sourceSize.height: 32
+                                asynchronous: true
+                                cache: true
+                                visible: status === Image.Ready
+                            }
+
+                            Label {
+                                anchors.centerIn: parent
+                                visible: sourceIcon.status !== Image.Ready
+                                text: String(modelData.label || "").trim().slice(0, 1).toUpperCase()
+                                color: dialog.theme.textSecondary
+                                font.pixelSize: dialog.theme.fontCaption
+                                font.bold: true
+                            }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: modelData.label
+                            color: dialog.theme.textSecondary
+                            font.pixelSize: dialog.theme.fontCaption
+                            font.bold: true
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    RowLayout {
+                        visible: !releaseRow.header
                         anchors.fill: parent
                         anchors.leftMargin: dialog.theme.gapMd
+                            + (releaseRow.indented ? 14 : 0)
                         anchors.rightMargin: dialog.theme.gapMd
                         spacing: dialog.theme.gapMd
 
@@ -292,10 +356,10 @@ Dialog {
                             Layout.preferredHeight: 34
                             Layout.alignment: Qt.AlignVCenter
                             radius: 10
-                            color: releaseRow.index === 0
+                            color: releaseRow.releaseIndex === 0
                                 ? dialog.theme.selected : dialog.theme.chipSurface
                             border.width: 1
-                            border.color: releaseRow.index === 0
+                            border.color: releaseRow.releaseIndex === 0
                                 ? Qt.rgba(dialog.theme.accent.r,
                                           dialog.theme.accent.g,
                                           dialog.theme.accent.b, 0.32)
@@ -303,8 +367,8 @@ Dialog {
 
                             Label {
                                 anchors.centerIn: parent
-                                text: releaseRow.index + 1
-                                color: releaseRow.index === 0
+                                text: releaseRow.releaseIndex + 1
+                                color: releaseRow.releaseIndex === 0
                                     ? dialog.theme.accentText
                                     : dialog.theme.textSecondary
                                 font.pixelSize: dialog.theme.fontBody
@@ -328,7 +392,7 @@ Dialog {
                                         anchors.left: parent.left
                                         anchors.right: parent.right
                                         anchors.verticalCenter: parent.verticalCenter
-                                        text: releaseRow.modelData.group || "未知字幕组"
+                                        text: releaseRow.releaseData.group || "未知字幕组"
                                         color: dialog.theme.textPrimary
                                         font.pixelSize: dialog.theme.fontBody
                                         font.bold: true
@@ -396,7 +460,7 @@ Dialog {
                                         Label {
                                             id: batchBadgeText
                                             anchors.centerIn: parent
-                                            text: dialog.batchLabel(releaseRow.modelData)
+                                            text: dialog.batchLabel(releaseRow.releaseData)
                                             color: dialog.theme.textSecondary
                                             font.pixelSize: dialog.theme.fontCaption
                                         }
@@ -411,7 +475,7 @@ Dialog {
 
                             Label {
                                 Layout.fillWidth: true
-                                text: releaseRow.modelData.title || "未命名资源"
+                                text: releaseRow.releaseData.title || "未命名资源"
                                 color: dialog.theme.textSecondary
                                 font.pixelSize: dialog.theme.fontMeta
                                 elide: Text.ElideRight
@@ -419,7 +483,7 @@ Dialog {
 
                             Label {
                                 Layout.fillWidth: true
-                                text: dialog.metaText(releaseRow.modelData)
+                                text: dialog.metaText(releaseRow.releaseData)
                                 color: dialog.theme.textMuted
                                 font.pixelSize: dialog.theme.fontCaption
                                 elide: Text.ElideRight
@@ -785,6 +849,65 @@ Dialog {
         if (gb >= 1)
             return gb.toFixed(gb >= 10 ? 1 : 2) + " GB"
         return Math.max(1, Math.round(bytes / 1048576)) + " MB"
+    }
+
+    function buildReleaseRows(items) {
+        if (!Array.isArray(items))
+            return []
+        var entries = []
+        var groups = {}
+        for (var i = 0; i < items.length; ++i) {
+            var release = items[i]
+            if (!release)
+                continue
+            if (!release.stream) {
+                entries.push({
+                    rowType: "item",
+                    release: release,
+                    releaseIndex: i,
+                    indent: false
+                })
+                continue
+            }
+            var sourceRef = String(release.stream.source_ref || "").trim()
+            var groupKey = sourceRef.length > 0
+                ? sourceRef : String(release.source || "").trim()
+            var slot = "g:" + groupKey
+            var group = groups[slot]
+            if (!group) {
+                var groupLabel = String(release.source || "").trim()
+                group = {
+                    rowType: "group",
+                    label: groupLabel.length > 0 ? groupLabel : "流媒体源",
+                    iconUrl: String(release.stream.icon_url || ""),
+                    children: []
+                }
+                groups[slot] = group
+                entries.push(group)
+            }
+            group.children.push({
+                rowType: "item",
+                release: release,
+                releaseIndex: i,
+                indent: true
+            })
+        }
+        var rows = []
+        for (var e = 0; e < entries.length; ++e) {
+            var entry = entries[e]
+            if (entry.rowType === "group") {
+                rows.push({
+                    rowType: "group",
+                    label: entry.label,
+                    iconUrl: entry.iconUrl
+                })
+                for (var c = 0; c < entry.children.length; ++c)
+                    rows.push(entry.children[c])
+            } else {
+                rows.push(entry)
+            }
+        }
+        return rows
     }
 
     function localPath(url) {

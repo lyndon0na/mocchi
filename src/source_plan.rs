@@ -1,9 +1,10 @@
 //! 自动选源：把已排序的 RSS 候选转成播放器可直接尝试的清单。
 //!
-//! 这里只做「过滤、去重、标注 PikPak 是否可用」，不探测网络。播放阶段按
-//! 排序逐条尝试候选，直到成功或没有剩余候选。
+//! 这里只做「过滤、非流媒体去重、标注 PikPak 是否可用」，不探测网络。
+//! 流媒体候选保留所有来源和线路；播放阶段按排序逐条尝试，直到成功或没有
+//! 剩余候选。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use ani_source::Release;
 
@@ -16,6 +17,14 @@ pub struct PlannedSource {
     pub key: String,
     pub label: String,
     pub title: String,
+    /// 流媒体来源分组；非流媒体为空，保持原来的扁平列表。
+    pub group_key: String,
+    pub group_label: String,
+    pub icon_url: String,
+    /// 流媒体线路名。
+    pub channel: String,
+    /// 流媒体线路的补充信息（分辨率、字幕等）。
+    pub detail: String,
     pub prefer_pikpak: bool,
     /// 这条候选在种子 / 磁力里对应的集号。
     pub episode: Option<u32>,
@@ -29,6 +38,7 @@ pub fn plan(releases_json: &str, limit: usize) -> Vec<PlannedSource> {
 pub fn from_releases(releases: &[Release], limit: usize) -> Vec<PlannedSource> {
     let mut seen_sources = HashSet::new();
     let mut seen_keys = HashSet::new();
+    let mut stream_key_counts: HashMap<String, usize> = HashMap::new();
     releases
         .iter()
         .filter_map(|release| {
@@ -48,19 +58,72 @@ pub fn from_releases(releases: &[Release], limit: usize) -> Vec<PlannedSource> {
                     (!url.is_empty()).then(|| url.to_owned())
                 })
             }?;
-            let key = candidate_key(release, &source);
-            if !seen_sources.insert(source.clone()) || !seen_keys.insert(key.clone()) {
-                return None;
-            }
+            let key = if release.stream.is_some() {
+                let base = candidate_key(release, &source);
+                let count = stream_key_counts.entry(base.clone()).or_insert(0);
+                *count += 1;
+                if *count == 1 {
+                    base
+                } else {
+                    format!("{base}#{}", *count)
+                }
+            } else {
+                let key = candidate_key(release, &source);
+                if !seen_sources.insert(source.clone()) || !seen_keys.insert(key.clone()) {
+                    return None;
+                }
+                key
+            };
             let external = release.subtitle.eq_ignore_ascii_case("EXTERNAL");
+            let stream = release.stream.as_ref();
+            let group_key = stream
+                .map(|stream| {
+                    let source_ref = stream.source_ref.trim();
+                    if source_ref.is_empty() {
+                        release.source.trim()
+                    } else {
+                        source_ref
+                    }
+                })
+                .unwrap_or("")
+                .to_owned();
+            let group_label = stream
+                .map(|_| {
+                    let source = release.source.trim();
+                    if source.is_empty() {
+                        "流媒体源"
+                    } else {
+                        source
+                    }
+                })
+                .unwrap_or("")
+                .to_owned();
+            let icon_url = stream
+                .map(|stream| stream.icon_url.trim().to_owned())
+                .unwrap_or_default();
+            let channel = stream
+                .map(|stream| {
+                    let channel = stream.channel.trim();
+                    if channel.is_empty() {
+                        release.group.trim()
+                    } else {
+                        channel
+                    }
+                })
+                .unwrap_or("")
+                .to_owned();
+            let detail = stream.map(|_| stream_detail(release)).unwrap_or_default();
             Some(PlannedSource {
-                prefer_pikpak: release.stream.is_none()
-                    && source.starts_with("magnet:")
-                    && !external,
+                prefer_pikpak: stream.is_none() && source.starts_with("magnet:") && !external,
                 source,
                 key,
                 label: label(release),
                 title: release.title.trim().to_owned(),
+                group_key,
+                group_label,
+                icon_url,
+                channel,
+                detail,
                 episode: EpisodeRef::from_optional(release.episode, release.source_episode)
                     .source_number(),
             })
@@ -100,6 +163,18 @@ fn label(release: &Release) -> String {
     if release.is_batch() && !release.episode_key.trim().is_empty() {
         parts.push(format!("合集 {}", release.episode_key.trim()));
     }
+    parts.join(" · ")
+}
+
+fn stream_detail(release: &Release) -> String {
+    let mut parts = Vec::new();
+    if !release.resolution.trim().is_empty() {
+        parts.push(release.resolution.trim().to_owned());
+    }
+    if !release.languages.is_empty() {
+        parts.push(release.languages.join("/"));
+    }
+    parts.push("流媒体".to_owned());
     parts.join(" · ")
 }
 
@@ -289,9 +364,15 @@ mod tests {
         assert!(!sources[0].prefer_pikpak);
         assert!(sources[0].label.contains("流媒体"), "{}", sources[0].label);
         assert!(sources[0].key.starts_with("stream:"));
+        assert_eq!(sources[0].group_key, "kz:abc");
+        assert_eq!(sources[0].group_label, "测试插件");
+        assert_eq!(sources[0].channel, "线路 A");
+        assert_eq!(sources[0].detail, "1080P · CHS · 流媒体");
         assert_eq!(sources[0].episode, Some(2));
 
         let duplicate = from_releases(&[release.clone(), release], 10);
-        assert_eq!(duplicate.len(), 1);
+        assert_eq!(duplicate.len(), 2);
+        assert_ne!(duplicate[0].key, duplicate[1].key);
+        assert_eq!(duplicate[0].group_key, duplicate[1].group_key);
     }
 }

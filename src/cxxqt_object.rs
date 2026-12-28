@@ -1106,6 +1106,11 @@ impl PlayerRust {
                     "key": candidate.key,
                     "label": candidate.label,
                     "title": candidate.title,
+                    "groupKey": candidate.group_key,
+                    "groupLabel": candidate.group_label,
+                    "iconUrl": candidate.icon_url,
+                    "channel": candidate.channel,
+                    "detail": candidate.detail,
                     "active": if plan.preview {
                         playing_source.as_deref() == Some(candidate.source.as_str())
                     } else {

@@ -170,6 +170,32 @@ impl KazumiRule {
         known_api_string(self.value(), "baseURL")
     }
 
+    fn icon_url(&self) -> String {
+        let base = Url::parse(&self.base_url()).ok();
+        let explicit = {
+            let icon = known_api_string(self.value(), "icon");
+            if icon.is_empty() {
+                known_api_string(self.value(), "ico")
+            } else {
+                icon
+            }
+        };
+        if !explicit.is_empty() {
+            let parsed = Url::parse(&explicit).ok().or_else(|| {
+                base.as_ref()
+                    .and_then(|base_url| base_url.join(&explicit).ok())
+            });
+            if let Some(url) = parsed.filter(|url| matches!(url.scheme(), "http" | "https")) {
+                return url.to_string();
+            }
+            return String::new();
+        }
+        base.and_then(|base_url| base_url.join("/favicon.ico").ok())
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
+            .map(|url| url.to_string())
+            .unwrap_or_default()
+    }
+
     fn search_url(&self) -> String {
         known_api_string(self.value(), "searchURL")
     }
@@ -980,7 +1006,6 @@ impl KazumiProvider {
         targets: &[u32],
     ) -> Vec<Release> {
         let mut releases = Vec::new();
-        let mut seen_urls = HashSet::new();
         let playback_headers = playback_headers_value(&self.rule);
         for road in roads {
             for episode in road.episodes {
@@ -988,9 +1013,6 @@ impl KazumiProvider {
                     continue;
                 };
                 let number = matched.number;
-                if !seen_urls.insert(episode.url.clone()) {
-                    continue;
-                }
                 let token = json!({
                     "url": episode.url.clone(),
                     "page_url": episode.url.clone(),
@@ -1006,6 +1028,7 @@ impl KazumiProvider {
                     factory_id: "kazumi".to_owned(),
                     token,
                     channel: road.name.clone(),
+                    icon_url: self.rule.icon_url(),
                     resolution: "1080P".to_owned(),
                     languages: vec!["CHS".to_owned()],
                     url: String::new(),

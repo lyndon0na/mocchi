@@ -293,28 +293,10 @@ fn merge_releases(releases: Vec<Release>) -> Vec<Release> {
     let mut merged: Vec<Release> = Vec::new();
     let mut by_hash: HashMap<String, usize> = HashMap::new();
     let mut by_title: HashMap<String, usize> = HashMap::new();
-    let mut by_stream: HashMap<String, usize> = HashMap::new();
     for release in releases {
         if release.stream.is_some() {
-            let key = if release.torrent_url.trim().is_empty() {
-                release
-                    .stream
-                    .as_ref()
-                    .map(crate::encode_stream_uri)
-                    .unwrap_or_default()
-            } else {
-                release.torrent_url.clone()
-            };
-            if !key.is_empty() {
-                if let Some(&position) = by_stream.get(&key) {
-                    merge_missing(&mut merged[position], release);
-                    continue;
-                }
-                let position = merged.len();
-                by_stream.insert(key, position);
-                merged.push(release);
-                continue;
-            }
+            merged.push(release);
+            continue;
         }
         let hash = normalized_hash(&release.infohash);
         let title = normalized_title(&release.title);
@@ -553,6 +535,41 @@ mod tests {
         assert_eq!(outcome.releases[0].source, "AniBT");
         assert_eq!(outcome.releases[0].file_size, 600 * 1024 * 1024);
         assert!(outcome.releases[0].magnet_url.contains("tracker"));
+    }
+
+    #[test]
+    fn keeps_duplicate_stream_candidates_from_different_lines() {
+        let stream = |source_ref: &str, channel: &str| {
+            crate::stream_release(
+                "源A",
+                "Show · 第 3 集",
+                Some(3),
+                channel,
+                crate::StreamRelease {
+                    source_ref: source_ref.to_owned(),
+                    factory_id: "kazumi".to_owned(),
+                    channel: channel.to_owned(),
+                    resolution: "1080P".to_owned(),
+                    languages: vec!["CHS".to_owned()],
+                    token: serde_json::json!({
+                        "page_url": "https://example.test/play/3",
+                        "road": channel
+                    }),
+                    ..crate::StreamRelease::default()
+                },
+            )
+        };
+
+        let merged = merge_releases(vec![
+            stream("kz:a", "线路 A"),
+            stream("kz:a", "线路 B"),
+            stream("kz:a", "线路 A"),
+        ]);
+
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0].group, "线路 A");
+        assert_eq!(merged[1].group, "线路 B");
+        assert_eq!(merged[2].group, "线路 A");
     }
 
     #[test]

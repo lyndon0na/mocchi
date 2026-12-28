@@ -535,6 +535,11 @@ fn candidate_preview_json(releases: &[Release]) -> QString {
                 "key": candidate.key,
                 "label": candidate.label,
                 "title": candidate.title,
+                "groupKey": candidate.group_key,
+                "groupLabel": candidate.group_label,
+                "iconUrl": candidate.icon_url,
+                "channel": candidate.channel,
+                "detail": candidate.detail,
                 "active": false,
             })
         })
