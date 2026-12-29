@@ -297,6 +297,12 @@ impl WlSurfaceHandler for SurfaceHandler {
 
 fn store_frame(shared: &Rc<RefCell<SharedState>>, frame: Frame) {
     let shared = shared.borrow();
+    if !shared.accept_frames.load(Ordering::Acquire) {
+        // 切集时旧文件可能还会多提交一两帧；直接 Drop 会回 release / done，
+        // 不会把上一集的画面塞进新会话。
+        drop(frame);
+        return;
+    }
     let mut slot = shared
         .frame_slot
         .lock()

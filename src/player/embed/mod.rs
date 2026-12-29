@@ -20,11 +20,14 @@ mod proxy;
 mod tests;
 
 use std::ffi::OsStr;
+use std::hash::{Hash, Hasher};
 use std::os::fd::IntoRawFd;
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::JoinHandle;
 
 use super::{mask_url, PlaybackExtras, StartEvent};
 use crate::session::download::Cancel;
@@ -35,14 +38,6 @@ pub(crate) use proxy::Frame;
 /// 单条内嵌播放会话。
 pub(crate) struct Session {
     cancel: Arc<Cancel>,
-    pub(crate) proxy_stop: AtomicBool,
-    pub(crate) viewport: Mutex<Option<Viewport>>,
-    pub(crate) viewport_dirty: AtomicBool,
-    /// 下一次 configure 先发一个 1px 差值再发真实尺寸，模拟用户轻微拖动窗口。
-    pub(crate) viewport_nudge: AtomicBool,
-    pub(crate) frame_slot: Arc<Mutex<Option<Frame>>>,
-    pub(crate) frame_dirty: Arc<AtomicBool>,
-    control: Mutex<Option<Sender<Control>>>,
     paused: AtomicBool,
     /// mpv 正在等缓存 / 正在跳转 / 核心空闲（起播前）。界面据此显示缓冲加载环。
     /// 手动暂停不算加载：`core-idle` 与 `pause` 同时为真时按暂停处理。
@@ -67,12 +62,80 @@ pub(crate) struct Session {
     /// 最近一次从 mpv demuxer 读到的可跳转缓冲区间（时间秒）。
     /// 由 mpv 事件线程写入，界面 tick 线程读取，故用 Mutex。
     cache_ranges: Mutex<Vec<(f64, f64)>>,
-    /// 代理线程的失败原因；播放失败要把它带给界面，不能只打 stderr。
-    proxy_error: Mutex<Option<String>>,
     /// Anime4K 当前实际生效档位与原因；自动档位降档时给界面展示。
     anime4k_status: Mutex<(Anime4kMode, String)>,
+}
+
+/// 跨单集复用、随内嵌 mpv 引擎一起销毁的共享状态。
+pub(crate) struct Shared {
+    pub(crate) proxy_stop: AtomicBool,
+    pub(crate) viewport: Mutex<Option<Viewport>>,
+    pub(crate) viewport_dirty: AtomicBool,
+    /// 下一次 configure 先发一个 1px 差值再发真实尺寸，模拟用户轻微拖动窗口。
+    pub(crate) viewport_nudge: AtomicBool,
+    pub(crate) frame_slot: Arc<Mutex<Option<Frame>>>,
+    pub(crate) frame_dirty: Arc<AtomicBool>,
+    /// 切集等待 mpv 发出新文件的 start-file；期间代理继续提交的旧帧直接丢弃。
+    pub(crate) accept_frames: Arc<AtomicBool>,
+    /// 代理线程的失败原因；播放失败要把它带给界面，不能只打 stderr。
+    pub(crate) proxy_error: Mutex<Option<String>>,
     /// mpv 的 Wayland 客户端已经发来第一个请求：这时恢复 `WAYLAND_SOCKET` 才安全。
-    wayland_connected: AtomicBool,
+    pub(crate) wayland_connected: AtomicBool,
+}
+
+impl Shared {
+    fn new(viewport: Option<Viewport>) -> Self {
+        Self {
+            proxy_stop: AtomicBool::new(false),
+            viewport: Mutex::new(viewport),
+            viewport_dirty: AtomicBool::new(viewport.is_some()),
+            viewport_nudge: AtomicBool::new(false),
+            frame_slot: Arc::new(Mutex::new(None)),
+            frame_dirty: Arc::new(AtomicBool::new(false)),
+            accept_frames: Arc::new(AtomicBool::new(true)),
+            proxy_error: Mutex::new(None),
+            wayland_connected: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn fail_proxy(&self, reason: String) {
+        eprintln!("[ani-qt] 内嵌代理失败：{reason}");
+        let mut slot = self
+            .proxy_error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if slot.is_none() {
+            *slot = Some(reason);
+        }
+        self.proxy_stop.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn proxy_error(&self) -> Option<String> {
+        self.proxy_error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn mark_wayland_connected(&self) {
+        self.wayland_connected.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn wayland_connected(&self) -> bool {
+        self.wayland_connected.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_accept_frames(&self, accept: bool) {
+        self.accept_frames.store(accept, Ordering::Release);
+    }
+
+    pub(crate) fn clear_frame(&self) {
+        self.frame_dirty.store(false, Ordering::Release);
+        self.frame_slot
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -111,7 +174,6 @@ pub(crate) enum Control {
     ///
     /// C++ presenter 只通过 [`set_color_target`] 投递，不跨线程直接调 mpv。
     SetColorTarget(color::ColorTarget),
-    Quit,
 }
 
 /// 可切换的轨道类型。
@@ -271,18 +333,8 @@ fn sanitize_speed(speed: f64) -> f64 {
 
 impl Session {
     fn new(cancel: Arc<Cancel>) -> Self {
-        let viewport = *LAST_VIEWPORT
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
         Self {
             cancel,
-            proxy_stop: AtomicBool::new(false),
-            viewport: Mutex::new(viewport),
-            viewport_dirty: AtomicBool::new(viewport.is_some()),
-            viewport_nudge: AtomicBool::new(false),
-            frame_slot: Arc::new(Mutex::new(None)),
-            frame_dirty: Arc::new(AtomicBool::new(false)),
-            control: Mutex::new(None),
             paused: AtomicBool::new(false),
             paused_for_cache: AtomicBool::new(false),
             seeking: AtomicBool::new(false),
@@ -297,31 +349,12 @@ impl Session {
             video_bitrate_kbps: Mutex::new(None),
             chapters: Mutex::new(Vec::new()),
             cache_ranges: Mutex::new(Vec::new()),
-            proxy_error: Mutex::new(None),
             anime4k_status: Mutex::new((Anime4kMode::Off, String::new())),
-            wayland_connected: AtomicBool::new(false),
         }
     }
 
     pub(crate) fn cancel(&self) -> &Arc<Cancel> {
         &self.cancel
-    }
-
-    pub(crate) fn set_control(&self, tx: Sender<Control>) {
-        *self
-            .control
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(tx);
-    }
-
-    fn send(&self, control: Control) {
-        let guard = self
-            .control
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(tx) = guard.as_ref() {
-            let _ = tx.send(control);
-        }
     }
 
     pub(crate) fn set_paused(&self, paused: bool) {
@@ -494,34 +527,84 @@ impl Session {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
     }
+}
 
-    /// 代理线程失败：记下原因并让 mpv 线程收尾，最终由界面提示条显示。
-    pub(crate) fn fail_proxy(&self, reason: String) {
-        eprintln!("[ani-qt] 内嵌代理失败：{reason}");
-        let mut slot = self
-            .proxy_error
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if slot.is_none() {
-            *slot = Some(reason);
+/// 影响 mpv 初始化、不能在一局播放中热切换的配置。
+#[derive(Clone, PartialEq, Eq)]
+struct EngineProfile {
+    gpu_context: &'static str,
+    gpu_api: &'static str,
+    conf: Option<std::path::PathBuf>,
+    input_conf: Option<std::path::PathBuf>,
+    conf_fingerprint: Option<u64>,
+    input_fingerprint: Option<u64>,
+}
+
+impl EngineProfile {
+    fn for_settings(settings: &SessionSettings) -> Self {
+        let (gpu_context, gpu_api) = mpv::backend_for(settings.vulkan);
+        Self {
+            gpu_context,
+            gpu_api,
+            conf: settings.conf.clone(),
+            input_conf: settings.input_conf.clone(),
+            conf_fingerprint: conf_fingerprint(settings.conf.as_deref()),
+            input_fingerprint: input_fingerprint(settings.input_conf.as_deref()),
         }
-        self.proxy_stop.store(true, Ordering::Release);
     }
+}
 
-    pub(crate) fn proxy_error(&self) -> Option<String> {
-        self.proxy_error
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-    }
+fn conf_fingerprint(path: Option<&Path>) -> Option<u64> {
+    let path = path?;
+    let parsed = conf::Parsed::load(path);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    parsed.options.hash(&mut hasher);
+    Some(hasher.finish())
+}
 
-    /// 代理接受了 mpv 的连接；此后 `WAYLAND_SOCKET` 可以安全恢复。
-    pub(crate) fn mark_wayland_connected(&self) {
-        self.wayland_connected.store(true, Ordering::Release);
-    }
+fn input_fingerprint(path: Option<&Path>) -> Option<u64> {
+    let path = path?;
+    let contents = std::fs::read(path).ok();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    contents.hash(&mut hasher);
+    Some(hasher.finish())
+}
 
-    pub(crate) fn wayland_connected(&self) -> bool {
-        self.wayland_connected.load(Ordering::Acquire)
+struct LoadRequest {
+    session: Arc<Session>,
+    url: String,
+    title: String,
+    extras: PlaybackExtras,
+    settings: SessionSettings,
+    notify: Box<dyn Fn(StartEvent) + Send + Sync>,
+}
+
+enum EngineMessage {
+    Load(Box<LoadRequest>),
+    Control(Control),
+    Shutdown,
+}
+
+struct Engine {
+    shared: Arc<Shared>,
+    tx: Sender<EngineMessage>,
+    profile: EngineProfile,
+    handle: JoinHandle<()>,
+}
+
+#[cfg(test)]
+static ENGINE_CREATIONS: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(test)]
+pub(super) fn engine_creations() -> u64 {
+    ENGINE_CREATIONS.load(Ordering::Relaxed)
+}
+
+impl Engine {
+    fn is_usable(&self) -> bool {
+        !self.handle.is_finished()
+            && !self.shared.proxy_stop.load(Ordering::Acquire)
+            && self.shared.proxy_error().is_none()
     }
 }
 
@@ -555,16 +638,129 @@ fn clear_current(session: &Arc<Session>) {
     }
 }
 
+fn engine_slot() -> &'static Mutex<Option<Engine>> {
+    static ENGINE: OnceLock<Mutex<Option<Engine>>> = OnceLock::new();
+    ENGINE.get_or_init(|| Mutex::new(None))
+}
+
+fn take_engine() -> Option<Engine> {
+    engine_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+}
+
+fn engine_sender() -> Option<Sender<EngineMessage>> {
+    engine_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .map(|engine| engine.tx.clone())
+}
+
+fn engine_shared() -> Option<Arc<Shared>> {
+    engine_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .map(|engine| Arc::clone(&engine.shared))
+}
+
+fn send_control(control: Control) {
+    if let Some(tx) = engine_sender() {
+        let _ = tx.send(EngineMessage::Control(control));
+    }
+}
+
+fn shutdown_engine(engine: Engine, wait: bool) {
+    let Engine { tx, handle, .. } = engine;
+    let _ = tx.send(EngineMessage::Shutdown);
+    if wait {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !handle.is_finished() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    if handle.is_finished() {
+        let _ = handle.join();
+    }
+}
+
+fn create_engine(profile: EngineProfile) -> Result<Engine, String> {
+    let upstream = std::env::var("WAYLAND_DISPLAY")
+        .map_err(|_| "内嵌播放需要 Wayland 会话（当前没有 WAYLAND_DISPLAY）".to_owned())?;
+    let viewport = *LAST_VIEWPORT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let shared = Arc::new(Shared::new(viewport));
+    let (client, server) =
+        UnixStream::pair().map_err(|err| format!("内嵌播放代理创建失败：{err}"))?;
+    let proxy_handle = proxy::spawn(Arc::clone(&shared), upstream, server)
+        .map_err(|err| format!("内嵌播放代理线程启动失败：{err}"))?;
+    let guard = WaylandSocketGuard::arm(client);
+    let (tx, rx) = mpsc::channel();
+    let thread_shared = Arc::clone(&shared);
+    let thread_profile = profile.clone();
+    mpv::log_backend((profile.gpu_context, profile.gpu_api));
+    let started = std::thread::Builder::new()
+        .name("ani-qt-embed-mpv".into())
+        .spawn(move || {
+            mpv::run_engine(thread_shared, guard, thread_profile, rx, proxy_handle);
+        });
+    match started {
+        Ok(handle) => {
+            #[cfg(test)]
+            ENGINE_CREATIONS.fetch_add(1, Ordering::Relaxed);
+            Ok(Engine {
+                shared,
+                tx,
+                profile,
+                handle,
+            })
+        }
+        Err(err) => {
+            shared.proxy_stop.store(true, Ordering::Release);
+            Err(format!("内嵌播放监控线程启动失败：{err}"))
+        }
+    }
+}
+
+fn ensure_engine(profile: EngineProfile) -> Result<(Arc<Shared>, Sender<EngineMessage>), String> {
+    loop {
+        let replace = {
+            let mut slot = engine_slot()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match slot.as_ref() {
+                Some(engine) if engine.profile == profile && engine.is_usable() => {
+                    return Ok((Arc::clone(&engine.shared), engine.tx.clone()));
+                }
+                Some(_) => slot.take(),
+                None => None,
+            }
+        };
+        if let Some(engine) = replace {
+            shutdown_engine(engine, true);
+        }
+        let engine = create_engine(profile.clone())?;
+        let shared = Arc::clone(&engine.shared);
+        let tx = engine.tx.clone();
+        *engine_slot()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(engine);
+        return Ok((shared, tx));
+    }
+}
+
 fn next_session_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// 会话线程退出后把 glibc 各 arena 里已释放的页还给内核。
+/// 内嵌引擎退出 / 重建后把 glibc 各 arena 里已释放的页还给内核。
 ///
-/// 每次播放都会新建 mpv / Vulkan / Wayland 代理等约 20 个线程，各自留下
-/// 的分配 arena 在会话结束后仍缓存着高水位空闲块，RSS 会逐集抬升。延迟
-/// 片刻等界面线程处理完 Stopped、拆掉帧对象后再 trim 一次。
+/// mpv / Vulkan / Wayland 代理线程留下的分配 arena 在退出后仍缓存着高水位
+/// 空闲块；延迟片刻等界面处理完最后一次事件、拆掉帧对象后再 trim 一次。
 fn release_session_memory() {
     std::thread::sleep(std::time::Duration::from_millis(300));
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -595,17 +791,13 @@ pub fn start(
         return Err("播放链接为空".to_owned());
     }
     available().map_err(|reason| format!("内嵌播放不可用：{reason}"))?;
-    let upstream = std::env::var("WAYLAND_DISPLAY")
-        .map_err(|_| "内嵌播放需要 Wayland 会话（当前没有 WAYLAND_DISPLAY）".to_owned())?;
+    let profile = EngineProfile::for_settings(&settings);
 
-    // 先让上一条会话收手；不等待，它自己会清掉自己的登记。
+    // 先让上一条会话收手；新 Load 会在同一个 mpv 上替换文件。
     if let Some(previous) = current() {
         previous.cancel().cancel();
-        previous.proxy_stop.store(true, Ordering::Release);
     }
 
-    let (client, server) =
-        UnixStream::pair().map_err(|err| format!("内嵌播放代理创建失败：{err}"))?;
     let session = Arc::new(Session::new(Arc::clone(&cancel)));
     session.set_volume(settings.volume);
     session.set_muted(settings.muted);
@@ -619,66 +811,91 @@ pub fn start(
         },
         String::new(),
     );
-    let proxy_handle = proxy::spawn(Arc::clone(&session), upstream, server)
-        .map_err(|err| format!("内嵌播放代理线程启动失败：{err}"))?;
-    let guard = WaylandSocketGuard::arm(client);
-    let (control_tx, control_rx) = std::sync::mpsc::channel();
-    session.set_control(control_tx);
-
-    let id = next_session_id();
-    let current_session = Arc::clone(&session);
     replace_current(Some(Arc::clone(&session)));
+    eprintln!("[ani-qt] 内嵌播放「{title}」→ {}", mask_url(url));
     let url = url.to_owned();
     let title = title.to_owned();
-    eprintln!("[ani-qt] 内嵌播放「{title}」→ {}", mask_url(&url));
-
-    let started = std::thread::Builder::new()
-        .name("ani-qt-embed-mpv".into())
-        .spawn(move || {
-            mpv::run(
-                Arc::clone(&current_session),
-                &url,
-                &title,
-                extras,
-                settings,
-                notify,
-                control_rx,
-                guard,
-            );
-            current_session.proxy_stop.store(true, Ordering::Release);
-            let _ = proxy_handle.join();
-            clear_current(&current_session);
-            release_session_memory();
-        });
-    if let Err(err) = started {
-        session.proxy_stop.store(true, Ordering::Release);
-        clear_current(&session);
-        return Err(format!("内嵌播放监控线程启动失败：{err}"));
+    let mut request = EngineMessage::Load(Box::new(LoadRequest {
+        session: Arc::clone(&session),
+        url,
+        title,
+        extras,
+        settings,
+        notify: Box::new(notify),
+    }));
+    let mut retried = false;
+    loop {
+        let (shared, tx) = match ensure_engine(profile.clone()) {
+            Ok(engine) => engine,
+            Err(err) => {
+                clear_current(&session);
+                return Err(err);
+            }
+        };
+        // 新会话开始前先挡住旧文件的尾帧；mpv 发出新文件的 start-file
+        // 后引擎线程才会重新放行。
+        shared.set_accept_frames(false);
+        shared.clear_frame();
+        match tx.send(request) {
+            Ok(()) => return Ok(next_session_id()),
+            Err(err) => {
+                request = err.0;
+                if retried {
+                    clear_current(&session);
+                    return Err("内嵌播放线程启动后已退出".to_owned());
+                }
+                retried = true;
+                if let Some(engine) = take_engine() {
+                    shutdown_engine(engine, true);
+                }
+            }
+        }
     }
-
-    Ok(id)
 }
 
 /// 屏幕上的「关闭」：结束当前内嵌会话，收尾线程照常回投 Stopped。
 pub fn stop() {
     if let Some(session) = current() {
         session.cancel().cancel();
+        if let Some(shared) = engine_shared() {
+            shared.set_accept_frames(false);
+            shared.clear_frame();
+        }
     }
+}
+
+/// 退出播放器：结束当前会话并异步回收 mpv 引擎与代理线程。
+pub fn close() {
+    if let Some(session) = current() {
+        session.cancel().cancel();
+    }
+    let Some(engine) = take_engine() else {
+        replace_current(None);
+        return;
+    };
+    engine.shared.set_accept_frames(false);
+    engine.shared.clear_frame();
+    shutdown_engine(engine, false);
 }
 
 /// ani-qt 真退出：等内嵌 mpv 收完再走，避免留下半死的线程。
 pub fn shutdown_all() {
-    let Some(session) = current() else {
+    if let Some(session) = current() {
+        session.cancel().cancel();
+    }
+    let Some(engine) = take_engine() else {
+        replace_current(None);
         return;
     };
-    session.send(Control::Quit);
-    session.cancel().cancel();
-    session.proxy_stop.store(true, Ordering::Release);
-    for _ in 0..60 {
-        if current().is_none() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+    engine.shared.set_accept_frames(false);
+    let Engine { tx, handle, .. } = engine;
+    let _ = tx.send(EngineMessage::Shutdown);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while !handle.is_finished() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    if handle.is_finished() {
+        let _ = handle.join();
     }
 }
 
@@ -699,10 +916,10 @@ pub fn set_viewport(width: i32, height: i32, scale: f64) {
     *LAST_VIEWPORT
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(viewport);
-    let Some(session) = current() else {
+    let Some(shared) = engine_shared() else {
         return;
     };
-    if *session
+    if *shared
         .viewport
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -710,11 +927,11 @@ pub fn set_viewport(width: i32, height: i32, scale: f64) {
     {
         return;
     }
-    *session
+    *shared
         .viewport
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(viewport);
-    session.viewport_dirty.store(true, Ordering::Release);
+    shared.viewport_dirty.store(true, Ordering::Release);
 }
 
 /// 请求代理把当前视口重新 configure 给 mpv。
@@ -723,10 +940,10 @@ pub fn set_viewport(width: i32, height: i32, scale: f64) {
 /// 一直按整窗拉伸，直到用户手动改窗口。C++ presenter 发现帧比例持续和
 /// item 比例不符时调用这里，让 mpv 重新按当前视口配置。
 pub fn refresh_viewport() {
-    let Some(session) = current() else {
+    let Some(shared) = engine_shared() else {
         return;
     };
-    let mut viewport = *session
+    let mut viewport = *shared
         .viewport
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -734,27 +951,27 @@ pub fn refresh_viewport() {
         viewport = *LAST_VIEWPORT
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *session
+        *shared
             .viewport
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = viewport;
     }
     if viewport.is_some() {
-        session.viewport_dirty.store(true, Ordering::Release);
-        session.viewport_nudge.store(true, Ordering::Release);
+        shared.viewport_dirty.store(true, Ordering::Release);
+        shared.viewport_nudge.store(true, Ordering::Release);
     }
 }
 
 pub fn toggle_pause() {
-    if let Some(session) = current() {
-        session.send(Control::TogglePause);
+    if current().is_some() {
+        send_control(Control::TogglePause);
     }
 }
 
 /// 明确设置暂停状态（重播用：`TogglePause` 读的是可能过期的缓存）。
 pub fn set_paused(paused: bool) {
-    if let Some(session) = current() {
-        session.send(Control::SetPaused(paused));
+    if current().is_some() {
+        send_control(Control::SetPaused(paused));
     }
 }
 
@@ -764,21 +981,21 @@ pub fn set_volume(percent: i32) {
     if let Some(session) = current() {
         // 先记下再下发：界面紧接着读 `volume()` 时能立刻看到新值。
         session.set_volume(percent);
-        session.send(Control::SetVolume(i64::from(percent)));
+        send_control(Control::SetVolume(i64::from(percent)));
     }
 }
 
 pub fn set_muted(muted: bool) {
     if let Some(session) = current() {
         session.set_muted(muted);
-        session.send(Control::SetMuted(muted));
+        send_control(Control::SetMuted(muted));
     }
 }
 
 /// 切换内置 Anime4K 档位；没有会话时静默忽略，值由调用方持久化。
 pub fn set_anime4k(mode: Anime4kMode) {
-    if let Some(session) = current() {
-        session.send(Control::SetAnime4k(mode));
+    if current().is_some() {
+        send_control(Control::SetAnime4k(mode));
     }
 }
 
@@ -806,7 +1023,7 @@ pub fn set_speed(speed: f64) {
     if let Some(session) = current() {
         // 先记下再下发：界面紧接着读 `speed()` 时能立刻看到新值。
         session.set_speed(speed);
-        session.send(Control::SetSpeed(speed));
+        send_control(Control::SetSpeed(speed));
     }
 }
 
@@ -823,25 +1040,23 @@ pub fn select_track(kind: &str, id: i64) {
         "video" => TrackKind::Video,
         _ => TrackKind::Subtitle,
     };
-    if let Some(session) = current() {
-        session.send(Control::SelectTrack { kind, id });
+    if current().is_some() {
+        send_control(Control::SelectTrack { kind, id });
     }
 }
 
 /// 立即套用字幕样式（实时预览；持久化由调用方负责）。
 pub fn set_subtitle_style(style: SubtitleStyle) {
-    if let Some(session) = current() {
-        session.send(Control::SubtitleStyle(style));
+    if current().is_some() {
+        send_control(Control::SubtitleStyle(style));
     }
 }
 
 /// 播放窗口 / 换屏后合成器 preferred 变了：投递给 mpv 线程。
 ///
-/// 没有会话时直接丢弃：下一个会话创建 mpv 时会再读一次全局首选目标。
+/// 引擎会跨单集复用，所以没有活动会话时也要把 target 带给仍存活的 mpv。
 pub(crate) fn set_color_target(target: color::ColorTarget) {
-    if let Some(session) = current() {
-        session.send(Control::SetColorTarget(target));
-    }
+    send_control(Control::SetColorTarget(target));
 }
 
 /// 当前会话的轨道列表；没有会话时为空。
@@ -858,8 +1073,8 @@ pub fn seek_absolute(seconds: f64) {
     if !seconds.is_finite() || seconds < 0.0 {
         return;
     }
-    if let Some(session) = current() {
-        session.send(Control::SeekAbsolute(seconds));
+    if current().is_some() {
+        send_control(Control::SeekAbsolute(seconds));
     }
 }
 
@@ -932,13 +1147,17 @@ fn cache_ranges_to_json(ranges: &[(f64, f64)], duration: f64) -> String {
 
 /// 有新帧等着画（C++ 侧轮询用）。
 pub fn frame_pending() -> bool {
-    let Some(session) = current() else {
-        return false;
-    };
-    if !session.frame_dirty.load(Ordering::Acquire) {
+    if current().is_none() {
         return false;
     }
-    let has_frame = session
+    let Some(shared) = engine_shared() else {
+        return false;
+    };
+    if !shared.accept_frames.load(Ordering::Acquire) || !shared.frame_dirty.load(Ordering::Acquire)
+    {
+        return false;
+    }
+    let has_frame = shared
         .frame_slot
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -948,14 +1167,18 @@ pub fn frame_pending() -> bool {
 
 /// 取走最新一帧；调用方负责 `ani_embed_frame_free`。
 pub fn take_frame() -> Option<Frame> {
-    let session = current()?;
-    let frame = session
+    current()?;
+    let shared = engine_shared()?;
+    if !shared.accept_frames.load(Ordering::Acquire) {
+        return None;
+    }
+    let frame = shared
         .frame_slot
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .take();
     if frame.is_some() {
-        session.frame_dirty.store(false, Ordering::Release);
+        shared.frame_dirty.store(false, Ordering::Release);
     }
     frame
 }

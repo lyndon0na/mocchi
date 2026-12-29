@@ -3,24 +3,29 @@
 //! 只把 URL 通过 `loadfile` 命令交给 mpv：不进 argv、不落盘，日志只打脱敏后的主机名。
 
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use libmpv2::events::{Event, PropertyData};
 use libmpv2::{mpv_error, Error, Format, Mpv};
 use libmpv2_sys::{
-    mpv_format_MPV_FORMAT_DOUBLE, mpv_format_MPV_FORMAT_NODE, mpv_format_MPV_FORMAT_NODE_ARRAY,
+    mpv_event_end_file, mpv_event_id_MPV_EVENT_END_FILE, mpv_event_id_MPV_EVENT_FILE_LOADED,
+    mpv_event_id_MPV_EVENT_LOG_MESSAGE, mpv_event_id_MPV_EVENT_NONE,
+    mpv_event_id_MPV_EVENT_PROPERTY_CHANGE, mpv_event_id_MPV_EVENT_SHUTDOWN,
+    mpv_event_id_MPV_EVENT_START_FILE, mpv_event_log_message, mpv_event_property,
+    mpv_event_start_file, mpv_format_MPV_FORMAT_DOUBLE, mpv_format_MPV_FORMAT_FLAG,
+    mpv_format_MPV_FORMAT_INT64, mpv_format_MPV_FORMAT_NODE, mpv_format_MPV_FORMAT_NODE_ARRAY,
     mpv_format_MPV_FORMAT_NODE_MAP, mpv_free_node_contents, mpv_get_property, mpv_node,
-    mpv_node_list,
+    mpv_node_list, mpv_wait_event,
 };
 use std::ffi::CStr;
 use std::mem::MaybeUninit;
 use std::ptr;
 
 use super::{
-    anime4k, color, conf, Anime4kMode, ChapterInfo, Control, Session, SessionSettings,
-    SubtitleStyle, TrackInfo, TrackKind, WaylandSocketGuard,
+    anime4k, clear_current, color, conf, Anime4kMode, ChapterInfo, Control, EngineMessage,
+    EngineProfile, LoadRequest, Session, SessionSettings, Shared, SubtitleStyle, TrackInfo,
+    TrackKind, WaylandSocketGuard,
 };
 use crate::player::progress::ProgressTracker;
 use crate::player::screensaver::ScreenInhibitor;
@@ -36,443 +41,1036 @@ const STREAM_DEMUXER_MAX_BYTES: u64 = 96 * 1024 * 1024;
 /// HTTP(S) 流的默认回退 demuxer 缓存上限。
 const STREAM_DEMUXER_MAX_BACK_BYTES: u64 = 32 * 1024 * 1024;
 
-// 启动参数共同描述一次会话，拆结构只会让调用点来回打包。
-#[allow(clippy::too_many_arguments)]
-pub(super) fn run(
+struct MpvDefaults {
+    user_agent: String,
+    referrer: String,
+    http_header_fields: String,
+    cache_pause_wait: Option<f64>,
+    demuxer_max_bytes: Option<i64>,
+    demuxer_max_back_bytes: Option<i64>,
+    alang: String,
+    slang: String,
+    base_shaders: Vec<(String, String)>,
+    user_options: Vec<String>,
+}
+
+impl MpvDefaults {
+    fn user_defined(&self, name: &str) -> bool {
+        self.user_options
+            .iter()
+            .any(|option| option.eq_ignore_ascii_case(name))
+    }
+}
+
+struct Active {
     session: Arc<Session>,
-    url: &str,
-    title: &str,
-    extras: PlaybackExtras,
+    url: String,
+    title: String,
+    notify: Box<dyn Fn(StartEvent) + Send + Sync>,
     settings: SessionSettings,
-    notify: impl Fn(StartEvent),
-    control_rx: Receiver<Control>,
-    guard: WaylandSocketGuard,
-) {
-    ensure_c_locale();
-    let PlaybackExtras {
-        subtitles,
-        late,
-        resume,
-    } = extras;
-    let load_args = [url, "replace"];
-    // 续播交给 mpv 的 start 选项，在加载阶段定位，缩短首帧闪回。
-    let resume_seconds = resume
-        .filter(|progress| progress.seconds >= 2)
-        .map(|progress| progress.seconds);
-    let mut resume_fallback = None;
+    tracker: ProgressTracker,
+    subtitles: Option<SubtitleAssets>,
+    late: Option<crate::player::subtitles::LateSubtitles>,
+    late_held: Vec<SubtitleAssets>,
+    next_sub_id: u64,
+    selected: bool,
+    resume_fallback: Option<u64>,
+    load_attempts: usize,
+    http_error: Option<String>,
+    log_hint: Option<String>,
+    ready: bool,
+    awaiting_start_file: bool,
+    last_cache_ranges_poll: Instant,
+    anime4k_requested: Anime4kMode,
+    anime4k_tier: Anime4kMode,
+    anime4k_ctx: anime4k::AutoContext,
+    entry_id: Option<i64>,
+}
 
-    let (gpu_context, gpu_api) = gpu_backend(settings.vulkan);
-    let backend = if gpu_api == "vulkan" {
-        anime4k::RenderBackend::Vulkan
-    } else {
-        anime4k::RenderBackend::OpenGL
+enum ActiveEnd {
+    Eof,
+    Cancelled,
+    Shutdown,
+    Premature,
+    Failed(String),
+}
+
+struct WaitError {
+    retryable: bool,
+    description: String,
+    debug: String,
+}
+
+impl WaitError {
+    fn from_error(err: &Error) -> Self {
+        Self {
+            retryable: is_retryable_load_error(err),
+            description: describe_error(err),
+            debug: format!("{err:?}"),
+        }
+    }
+}
+
+enum OwnedProperty {
+    Flag(bool),
+    Double(f64),
+    Int64(i64),
+    Other,
+}
+
+enum OwnedEvent {
+    StartFile { entry_id: i64 },
+    FileLoaded,
+    PropertyChange { name: String, change: OwnedProperty },
+    LogMessage { prefix: String, text: String },
+    EndFile { reason: u32, entry_id: i64 },
+    Shutdown,
+    Other,
+    Error(WaitError),
+}
+
+#[allow(non_upper_case_globals)]
+fn wait_owned_event(mpv: &Mpv, timeout: f64) -> Option<OwnedEvent> {
+    let raw = unsafe { *mpv_wait_event(mpv.ctx.as_ptr(), timeout) };
+    if raw.event_id == mpv_event_id_MPV_EVENT_NONE {
+        return None;
+    }
+    if raw.error != 0 {
+        return Some(OwnedEvent::Error(WaitError::from_error(&Error::Raw(
+            raw.error,
+        ))));
+    }
+    let event = match raw.event_id {
+        mpv_event_id_MPV_EVENT_START_FILE => {
+            let entry_id = if raw.data.is_null() {
+                0
+            } else {
+                unsafe { (*(raw.data as *const mpv_event_start_file)).playlist_entry_id }
+            };
+            OwnedEvent::StartFile { entry_id }
+        }
+        mpv_event_id_MPV_EVENT_FILE_LOADED => OwnedEvent::FileLoaded,
+        mpv_event_id_MPV_EVENT_PROPERTY_CHANGE => {
+            if raw.data.is_null() {
+                OwnedEvent::Other
+            } else {
+                let property = unsafe { &*(raw.data as *const mpv_event_property) };
+                let name = if property.name.is_null() {
+                    String::new()
+                } else {
+                    unsafe { CStr::from_ptr(property.name) }
+                        .to_string_lossy()
+                        .into_owned()
+                };
+                let change = if property.data.is_null() {
+                    OwnedProperty::Other
+                } else {
+                    match property.format {
+                        mpv_format_MPV_FORMAT_FLAG => {
+                            OwnedProperty::Flag(unsafe { *(property.data as *const bool) })
+                        }
+                        mpv_format_MPV_FORMAT_DOUBLE => {
+                            OwnedProperty::Double(unsafe { *(property.data as *const f64) })
+                        }
+                        mpv_format_MPV_FORMAT_INT64 => {
+                            OwnedProperty::Int64(unsafe { *(property.data as *const i64) })
+                        }
+                        _ => OwnedProperty::Other,
+                    }
+                };
+                OwnedEvent::PropertyChange { name, change }
+            }
+        }
+        mpv_event_id_MPV_EVENT_LOG_MESSAGE => {
+            if raw.data.is_null() {
+                OwnedEvent::Other
+            } else {
+                let message = unsafe { &*(raw.data as *const mpv_event_log_message) };
+                let string = |ptr: *const std::ffi::c_char| {
+                    if ptr.is_null() {
+                        String::new()
+                    } else {
+                        unsafe { CStr::from_ptr(ptr) }
+                            .to_string_lossy()
+                            .into_owned()
+                    }
+                };
+                OwnedEvent::LogMessage {
+                    prefix: string(message.prefix),
+                    text: string(message.text),
+                }
+            }
+        }
+        mpv_event_id_MPV_EVENT_END_FILE => {
+            if raw.data.is_null() {
+                OwnedEvent::Other
+            } else {
+                let end = unsafe { &*(raw.data as *const mpv_event_end_file) };
+                if end.error != 0 {
+                    OwnedEvent::Error(WaitError::from_error(&Error::Raw(end.error)))
+                } else {
+                    OwnedEvent::EndFile {
+                        reason: end.reason,
+                        entry_id: end.playlist_entry_id,
+                    }
+                }
+            }
+        }
+        mpv_event_id_MPV_EVENT_SHUTDOWN => OwnedEvent::Shutdown,
+        _ => OwnedEvent::Other,
     };
-    let software_reason = anime4k::runtime_software_reason(backend);
-    if let Some(reason) = &software_reason {
-        eprintln!("[ani-qt] 检测到软件渲染：{reason}");
-    }
-    let mut anime4k_requested = settings.anime4k;
-    let mut anime4k_ctx = anime4k_context(&session, backend, software_reason.is_some());
-    let decision = anime4k::resolve(anime4k_requested, &anime4k_ctx);
-    let mut anime4k_tier = decision.tier;
-    if anime4k_requested == Anime4kMode::Auto {
-        eprintln!(
-            "[ani-qt] 自动超分 → {}（{}）",
-            anime4k_tier.label(),
-            decision.reason
-        );
-    }
-    session.set_anime4k_status(decision.tier, decision.reason);
+    Some(event)
+}
 
-    let (mpv, mut current_target, start_applied) = match create_mpv(
-        title,
-        url,
-        &settings,
-        (gpu_context, gpu_api),
-        anime4k_tier,
-        resume_seconds,
-    ) {
-        Ok(created) => created,
-        Err(err) => {
-            let reason = describe_error(&err);
-            eprintln!("[ani-qt] 内嵌播放器初始化失败：{reason}");
-            notify(StartEvent::Failed(format!(
-                "内嵌播放器初始化失败：{reason}"
+fn entry_matches(expected: Option<i64>, actual: i64) -> bool {
+    expected.is_none() || actual <= 0 || expected == Some(actual)
+}
+
+fn source_path_matches(path: &str, url: &str) -> bool {
+    if path == url {
+        return true;
+    }
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    parsed.scheme() == "file"
+        && parsed
+            .to_file_path()
+            .is_ok_and(|file_path| file_path == std::path::Path::new(path))
+}
+
+struct EngineState {
+    shared: Arc<Shared>,
+    profile: EngineProfile,
+    backend: anime4k::RenderBackend,
+    software: bool,
+    user_conf: Option<conf::Parsed>,
+    mpv: Option<Mpv>,
+    current_target: Option<color::ColorTarget>,
+    defaults: Option<MpvDefaults>,
+    shader_state: Option<Anime4kMode>,
+    inhibitor: ScreenInhibitor,
+    guard: Option<WaylandSocketGuard>,
+    active: Option<Active>,
+    shutdown: bool,
+    engine_fatal: bool,
+}
+
+impl EngineState {
+    fn new(shared: Arc<Shared>, guard: WaylandSocketGuard, profile: EngineProfile) -> Self {
+        let backend = if profile.gpu_api == "vulkan" {
+            anime4k::RenderBackend::Vulkan
+        } else {
+            anime4k::RenderBackend::OpenGL
+        };
+        let software_reason = anime4k::runtime_software_reason(backend);
+        if let Some(reason) = &software_reason {
+            eprintln!("[ani-qt] 检测到软件渲染：{reason}");
+        }
+        let user_conf = profile.conf.as_deref().map(conf::Parsed::load);
+        Self {
+            shared,
+            profile,
+            backend,
+            software: software_reason.is_some(),
+            user_conf,
+            mpv: None,
+            current_target: None,
+            defaults: None,
+            shader_state: None,
+            inhibitor: ScreenInhibitor::new(),
+            guard: Some(guard),
+            active: None,
+            shutdown: false,
+            engine_fatal: false,
+        }
+    }
+
+    fn handle_message(&mut self, message: EngineMessage) {
+        match message {
+            EngineMessage::Load(request) => self.handle_load(*request),
+            EngineMessage::Control(control) => self.handle_control(control),
+            EngineMessage::Shutdown => self.shutdown = true,
+        }
+    }
+
+    fn handle_load(&mut self, request: LoadRequest) {
+        let LoadRequest {
+            session,
+            url,
+            title,
+            extras,
+            settings,
+            notify,
+        } = request;
+
+        if self.active.is_some() {
+            // 新 Load 会紧跟着用 loadfile replace 换文件；这里只收尾旧会话。
+            self.finish_active(ActiveEnd::Cancelled, false);
+        }
+
+        if self.mpv.is_none() {
+            match create_engine_mpv(&self.profile, self.user_conf.as_ref()) {
+                Ok((mpv, target, defaults)) => {
+                    self.mpv = Some(mpv);
+                    self.current_target = target;
+                    self.defaults = Some(defaults);
+                    self.shader_state = None;
+                }
+                Err(err) => {
+                    let reason = describe_error(&err);
+                    eprintln!("[ani-qt] 内嵌播放器初始化失败：{reason}");
+                    notify(StartEvent::Failed(format!(
+                        "内嵌播放器初始化失败：{reason}"
+                    )));
+                    clear_current(&session);
+                    self.engine_fatal = true;
+                    return;
+                }
+            }
+        }
+
+        let requested = settings.anime4k;
+        let context = anime4k_context(&self.shared, self.backend, self.software);
+        let decision = anime4k::resolve(requested, &context);
+        if requested == Anime4kMode::Auto {
+            eprintln!(
+                "[ani-qt] 自动超分 → {}（{}）",
+                decision.tier.label(),
+                decision.reason
+            );
+        }
+        session.set_anime4k_status(decision.tier, decision.reason.clone());
+
+        let resume_seconds = extras
+            .resume
+            .filter(|progress| progress.seconds >= 2)
+            .map(|progress| progress.seconds);
+        let resume_fallback = {
+            let mpv = self.mpv.as_ref().expect("mpv initialized above");
+            let defaults = self.defaults.as_ref().expect("defaults initialized above");
+            apply_session_settings(
+                mpv,
+                &settings,
+                &title,
+                &url,
+                decision.tier,
+                resume_seconds,
+                defaults,
+                &mut self.shader_state,
+            )
+        };
+
+        let PlaybackExtras {
+            subtitles,
+            late,
+            resume,
+        } = extras;
+        let fallback_duration = resume.map(|progress| progress.duration);
+        let tracker = ProgressTracker::new(
+            resume.map(|progress| progress.seconds as f64),
+            None,
+            fallback_duration,
+            Instant::now(),
+        );
+        let mut active = Active {
+            session: Arc::clone(&session),
+            url,
+            title,
+            notify,
+            settings,
+            tracker,
+            subtitles,
+            late,
+            late_held: Vec::new(),
+            next_sub_id: 0,
+            selected: false,
+            resume_fallback,
+            load_attempts: 0,
+            http_error: None,
+            log_hint: None,
+            ready: false,
+            awaiting_start_file: true,
+            last_cache_ranges_poll: Instant::now(),
+            anime4k_requested: requested,
+            anime4k_tier: decision.tier,
+            anime4k_ctx: context,
+            entry_id: None,
+        };
+
+        self.shared.set_accept_frames(false);
+        self.shared.clear_frame();
+        let load_args = [active.url.as_str(), "replace"];
+        let result = self
+            .mpv
+            .as_ref()
+            .expect("mpv initialized above")
+            .command("loadfile", &load_args);
+        if let Err(err) = result {
+            eprintln!("[ani-qt] 内嵌播放器加载失败：{}", describe_error(&err));
+            (active.notify)(StartEvent::Failed(failure_message(
+                &active.title,
+                &describe_error(&err),
             )));
+            clear_current(&session);
+            self.engine_fatal = true;
             return;
         }
-    };
-    if !start_applied {
-        resume_fallback = resume_seconds;
+        active.entry_id = self
+            .mpv
+            .as_ref()
+            .expect("mpv initialized above")
+            .get_property::<i64>("playlist/0/id")
+            .ok();
+        self.active = Some(active);
     }
-    if let Err(err) = mpv.command("loadfile", &load_args) {
-        eprintln!("[ani-qt] 内嵌播放器加载失败：{}", describe_error(&err));
-        notify(StartEvent::Failed(failure_message(
-            title,
-            &describe_error(&err),
-        )));
-        terminate(mpv);
-        return;
-    }
-    let inhibitor = ScreenInhibitor::new();
 
-    let fallback_duration = resume.map(|progress| progress.duration);
-    let mut tracker = ProgressTracker::new(
-        resume.map(|progress| progress.seconds as f64),
-        None,
-        fallback_duration,
-        Instant::now(),
-    );
-    let mut guard = Some(guard);
-    let mut ready = false;
-    let mut last_cache_ranges_poll = Instant::now();
-    let mut failure: Option<String> = None;
-    let mut reached_eof = false;
-    let mut next_sub_id = 0u64;
-    let mut selected = false;
-    let mut late_held: Vec<SubtitleAssets> = Vec::new();
-    let mut load_attempts = 0usize;
-    let mut http_error: Option<String> = None;
-    // mpv 的错误日志是「为什么打不开」最直接的证据；失败提示会带上它。
-    let mut log_hint: Option<String> = None;
-
-    loop {
-        if session.cancel().is_cancelled() || session.proxy_stop.load(Ordering::Acquire) {
-            break;
-        }
-        while let Ok(control) = control_rx.try_recv() {
-            match control {
-                Control::TogglePause => {
-                    let paused = session.is_paused();
-                    if let Err(err) = mpv.set_property("pause", !paused) {
-                        eprintln!("[ani-qt] 内嵌播放器切换暂停失败：{err}");
-                    }
-                }
-                Control::SetPaused(paused) => {
-                    if let Err(err) = mpv.set_property("pause", paused) {
-                        eprintln!("[ani-qt] 内嵌播放器设置暂停失败：{err}");
-                    }
-                    session.set_paused(paused);
-                }
-                Control::SeekAbsolute(seconds) => {
-                    let target = format!("{seconds:.3}");
-                    if let Err(err) = mpv.command("seek", &[&target, "absolute"]) {
-                        eprintln!("[ani-qt] 内嵌播放器跳转失败：{err}");
-                    }
-                }
-                Control::SetVolume(volume) => {
-                    if let Err(err) = mpv.set_property("volume", volume) {
-                        eprintln!("[ani-qt] 内嵌播放器调音量失败：{err}");
-                    }
-                }
-                Control::SetMuted(muted) => {
-                    if let Err(err) = mpv.set_property("mute", muted) {
-                        eprintln!("[ani-qt] 内嵌播放器切换静音失败：{err}");
-                    }
-                }
-                Control::SetSpeed(speed) => {
-                    if let Err(err) = mpv.set_property("speed", speed) {
-                        eprintln!("[ani-qt] 内嵌播放器改倍速失败：{err}");
-                    }
-                    session.set_speed(speed);
-                }
-                Control::SelectTrack { kind, id } => {
-                    let name = match kind {
-                        TrackKind::Audio => "aid",
-                        TrackKind::Subtitle => "sid",
-                        TrackKind::Video => "vid",
-                    };
-                    let result = if id < 0 {
-                        mpv.set_property(name, String::from("no"))
-                    } else {
-                        mpv.set_property(name, id)
-                    };
-                    if let Err(err) = result {
-                        eprintln!("[ani-qt] 内嵌播放器切换轨道失败（{name}={id}）：{err}");
-                    }
-                    session.set_tracks(track_snapshot(&mpv));
-                }
-                Control::SubtitleStyle(style) => apply_subtitle_style(&mpv, &style),
-                Control::SetAnime4k(mode) => {
-                    anime4k_requested = mode;
-                    let decision = anime4k::resolve(mode, &anime4k_ctx);
-                    if decision.tier != anime4k_tier {
-                        apply_anime4k(&mpv, decision.tier);
-                        anime4k_tier = decision.tier;
-                    }
-                    session.set_anime4k_status(decision.tier, decision.reason);
-                }
-                Control::SetColorTarget(target) => {
-                    if let Some(target) = color::target_update(current_target, target) {
-                        apply_color_target(&mpv, target);
-                        current_target = Some(target);
-                    }
-                }
-                Control::Quit => {
-                    let _ = mpv.command("quit", &[]);
+    fn handle_control(&mut self, control: Control) {
+        if let Control::SetColorTarget(target) = control {
+            if let Some(mpv) = self.mpv.as_ref() {
+                if let Some(target) = color::target_update(self.current_target, target) {
+                    apply_color_target(mpv, target);
+                    self.current_target = Some(target);
                 }
             }
+            return;
         }
-        // 视口 / 窗口尺寸变化（含换屏）后重新评估自动档位；手动档位不受影响。
-        let ctx = anime4k_context(&session, backend, software_reason.is_some());
-        if ctx != anime4k_ctx {
-            anime4k_ctx = ctx;
-            if anime4k_requested == Anime4kMode::Auto {
-                let decision = anime4k::resolve(anime4k_requested, &ctx);
-                if decision.tier != anime4k_tier {
-                    eprintln!(
-                        "[ani-qt] 自动超分 → {}（{}）",
-                        decision.tier.label(),
-                        decision.reason
+        let Some(mpv) = self.mpv.as_ref() else {
+            return;
+        };
+        let Some(defaults) = self.defaults.as_ref() else {
+            return;
+        };
+        let Some(active) = self.active.as_mut() else {
+            return;
+        };
+        match control {
+            Control::TogglePause => {
+                let paused = active.session.is_paused();
+                if let Err(err) = mpv.set_property("pause", !paused) {
+                    eprintln!("[ani-qt] 内嵌播放器切换暂停失败：{err}");
+                }
+            }
+            Control::SetPaused(paused) => {
+                if let Err(err) = mpv.set_property("pause", paused) {
+                    eprintln!("[ani-qt] 内嵌播放器设置暂停失败：{err}");
+                }
+                active.session.set_paused(paused);
+            }
+            Control::SeekAbsolute(seconds) => {
+                let target = format!("{seconds:.3}");
+                if let Err(err) = mpv.command("seek", &[&target, "absolute"]) {
+                    eprintln!("[ani-qt] 内嵌播放器跳转失败：{err}");
+                }
+            }
+            Control::SetVolume(volume) => {
+                if let Err(err) = mpv.set_property("volume", volume) {
+                    eprintln!("[ani-qt] 内嵌播放器调音量失败：{err}");
+                }
+            }
+            Control::SetMuted(muted) => {
+                if let Err(err) = mpv.set_property("mute", muted) {
+                    eprintln!("[ani-qt] 内嵌播放器切换静音失败：{err}");
+                }
+            }
+            Control::SetSpeed(speed) => {
+                if let Err(err) = mpv.set_property("speed", speed) {
+                    eprintln!("[ani-qt] 内嵌播放器改倍速失败：{err}");
+                }
+                active.session.set_speed(speed);
+            }
+            Control::SelectTrack { kind, id } => {
+                let name = match kind {
+                    TrackKind::Audio => "aid",
+                    TrackKind::Subtitle => "sid",
+                    TrackKind::Video => "vid",
+                };
+                let result = if id < 0 {
+                    mpv.set_property(name, String::from("no"))
+                } else {
+                    mpv.set_property(name, id)
+                };
+                if let Err(err) = result {
+                    eprintln!("[ani-qt] 内嵌播放器切换轨道失败（{name}={id}）：{err}");
+                }
+                active.session.set_tracks(track_snapshot(mpv));
+            }
+            Control::SubtitleStyle(style) => apply_subtitle_style(mpv, &style),
+            Control::SetAnime4k(mode) => {
+                active.anime4k_requested = mode;
+                let decision = anime4k::resolve(mode, &active.anime4k_ctx);
+                if decision.tier != active.anime4k_tier {
+                    apply_anime4k(
+                        mpv,
+                        decision.tier,
+                        &defaults.base_shaders,
+                        &mut self.shader_state,
                     );
-                    apply_anime4k(&mpv, decision.tier);
-                    anime4k_tier = decision.tier;
+                    active.anime4k_tier = decision.tier;
                 }
-                session.set_anime4k_status(decision.tier, decision.reason);
+                active
+                    .session
+                    .set_anime4k_status(decision.tier, decision.reason);
             }
+            Control::SetColorTarget(_) => unreachable!("handled above"),
         }
-        // 只有 mpv 的客户端真的连上代理（发来第一个请求），WAYLAND_SOCKET
-        // 才能安全恢复。不能按时间到期：慢网络下 mpv 可能几十秒才建连，
-        // 提前恢复会让它连上真实合成器，弹出第二个播放器窗口。
-        if guard.is_some() && session.wayland_connected() {
+    }
+
+    fn poll_runtime(&mut self) {
+        if let Some(reason) = self.shared.proxy_error() {
+            self.finish_active(ActiveEnd::Failed(reason), false);
+            self.engine_fatal = true;
+            return;
+        }
+        if self.shared.proxy_stop.load(Ordering::Acquire) {
+            self.finish_active(ActiveEnd::Failed("内嵌播放代理已停止".to_owned()), false);
+            self.engine_fatal = true;
+            return;
+        }
+        let cancelled = self
+            .active
+            .as_ref()
+            .is_some_and(|active| active.session.cancel().is_cancelled());
+        if cancelled {
+            self.finish_active(ActiveEnd::Cancelled, true);
+        }
+        if self.guard.is_some() && self.shared.wayland_connected() {
             eprintln!("[ani-qt] 内嵌播放器已连上 Wayland 代理，恢复 WAYLAND_SOCKET");
-            guard.take();
+            self.guard.take();
         }
-        if ready {
-            if let Some(late) = &late {
-                if let Some(assets) = take_slot(&late.slot) {
-                    if !assets.is_empty() {
-                        match attach_subtitles(
-                            &mpv,
-                            &assets,
-                            &mut next_sub_id,
-                            &settings.sub_name_tags,
-                            &mut selected,
-                        ) {
-                            None => {
-                                eprintln!("[ani-qt] 字幕：播放中补挂 {} 条", assets.tracks().len())
-                            }
-                            Some(note) => eprintln!("[ani-qt] 字幕：播放中补挂失败：{note}"),
-                        }
-                        session.set_tracks(track_snapshot(&mpv));
-                    }
-                    late_held.push(assets);
+        let Some(mpv) = self.mpv.as_ref() else {
+            return;
+        };
+        let Some(defaults) = self.defaults.as_ref() else {
+            return;
+        };
+        let Some(active) = self.active.as_ref() else {
+            return;
+        };
+
+        let context = anime4k_context(&self.shared, self.backend, self.software);
+        if active.anime4k_requested == Anime4kMode::Auto && context != active.anime4k_ctx {
+            let decision = anime4k::resolve(Anime4kMode::Auto, &context);
+            if decision.tier != active.anime4k_tier {
+                eprintln!(
+                    "[ani-qt] 自动超分 → {}（{}）",
+                    decision.tier.label(),
+                    decision.reason
+                );
+                apply_anime4k(
+                    mpv,
+                    decision.tier,
+                    &defaults.base_shaders,
+                    &mut self.shader_state,
+                );
+            }
+            if let Some(active) = self.active.as_mut() {
+                active.anime4k_ctx = context;
+                active.anime4k_tier = decision.tier;
+                active
+                    .session
+                    .set_anime4k_status(decision.tier, decision.reason);
+            }
+        }
+
+        let late_assets = self.active.as_mut().and_then(|active| {
+            if !active.ready {
+                return None;
+            }
+            active.late.as_ref().and_then(|late| take_slot(&late.slot))
+        });
+        if let Some(assets) = late_assets {
+            if !assets.is_empty() {
+                let Some(active) = self.active.as_mut() else {
+                    return;
+                };
+                let note = attach_subtitles(
+                    mpv,
+                    &assets,
+                    &mut active.next_sub_id,
+                    &active.settings.sub_name_tags,
+                    &mut active.selected,
+                );
+                match note {
+                    None => eprintln!("[ani-qt] 字幕：播放中补挂 {} 条", assets.tracks().len()),
+                    Some(note) => eprintln!("[ani-qt] 字幕：播放中补挂失败：{note}"),
+                }
+                active.session.set_tracks(track_snapshot(mpv));
+            }
+            if let Some(active) = self.active.as_mut() {
+                active.late_held.push(assets);
+            }
+        }
+
+        let poll_cache = self.active.as_ref().is_some_and(|active| {
+            active.ready && active.last_cache_ranges_poll.elapsed() >= CACHE_RANGES_POLL
+        });
+        if poll_cache {
+            let ranges = read_cache_ranges(mpv);
+            if let Some(active) = self.active.as_mut() {
+                active.last_cache_ranges_poll = Instant::now();
+                active.session.set_cache_ranges(ranges);
+            }
+        }
+    }
+
+    fn handle_mpv_event(&mut self, event: Option<OwnedEvent>) {
+        let Some(event) = event else {
+            return;
+        };
+        match event {
+            OwnedEvent::StartFile { entry_id } => self.on_start_file(entry_id),
+            OwnedEvent::FileLoaded => self.on_file_loaded(),
+            OwnedEvent::PropertyChange { name, change } => {
+                self.on_property_change(&name, change);
+            }
+            OwnedEvent::LogMessage { prefix, text } => self.on_log_message(&prefix, &text),
+            OwnedEvent::EndFile { reason, entry_id } => self.on_end_file(reason, entry_id),
+            OwnedEvent::Shutdown => {
+                self.finish_active(ActiveEnd::Shutdown, false);
+                self.engine_fatal = true;
+            }
+            OwnedEvent::Other => {}
+            OwnedEvent::Error(err) => self.on_wait_error(&err),
+        }
+    }
+
+    fn on_start_file(&mut self, entry_id: i64) {
+        let Some(active) = self.active.as_mut() else {
+            return;
+        };
+        let Some(expected) = active.entry_id else {
+            return;
+        };
+        if !active.awaiting_start_file || entry_id <= 0 || entry_id != expected {
+            return;
+        }
+        active.awaiting_start_file = false;
+        self.shared.clear_frame();
+        self.shared.set_accept_frames(true);
+    }
+
+    fn on_file_loaded(&mut self) {
+        let Some(active) = self.active.as_ref() else {
+            return;
+        };
+        if active.ready {
+            return;
+        }
+        let url = active.url.clone();
+        let awaiting = active.awaiting_start_file;
+        let Some(mpv) = self.mpv.as_ref() else {
+            return;
+        };
+        let path: String = mpv.get_property("path").unwrap_or_default();
+        if !source_path_matches(&path, &url) {
+            return;
+        }
+        if awaiting {
+            if let Some(active) = self.active.as_mut() {
+                active.awaiting_start_file = false;
+            }
+            self.shared.clear_frame();
+            self.shared.set_accept_frames(true);
+        }
+        let note = {
+            let active = self.active.as_mut().expect("checked above");
+            let note = active.subtitles.as_ref().and_then(|assets| {
+                attach_subtitles(
+                    mpv,
+                    assets,
+                    &mut active.next_sub_id,
+                    &active.settings.sub_name_tags,
+                    &mut active.selected,
+                )
+            });
+            if let Some(seconds) = active.resume_fallback.take() {
+                let target = format!("{seconds}.000");
+                if let Err(err) = mpv.command("seek", &[&target, "absolute"]) {
+                    eprintln!("[ani-qt] 恢复播放进度失败（只记日志）：{err}");
+                }
+            }
+            active.session.set_tracks(track_snapshot(mpv));
+            active.session.set_chapters(chapter_snapshot(mpv));
+            set_video_bitrate(mpv, &active.session);
+            active.ready = true;
+            active.last_cache_ranges_poll = Instant::now();
+            note
+        };
+        let paused = self
+            .active
+            .as_ref()
+            .is_some_and(|active| active.session.is_paused());
+        self.inhibitor.set_active(!paused);
+        if let Some(active) = self.active.as_ref() {
+            (active.notify)(StartEvent::Ready {
+                subtitle_note: note,
+            });
+        }
+    }
+
+    fn on_property_change(&mut self, name: &str, change: OwnedProperty) {
+        let Some(active) = self.active.as_mut() else {
+            return;
+        };
+        if active.awaiting_start_file {
+            return;
+        }
+        let mut pause_changed = None;
+        let mut vo_connected = false;
+        let mut vo_failed = false;
+        match (name, change) {
+            ("time-pos", OwnedProperty::Double(position)) => {
+                active.session.set_position(valid_seconds(position));
+                active.tracker.update_values(valid_seconds(position), None);
+            }
+            ("duration", OwnedProperty::Double(duration)) => {
+                active.session.set_duration(valid_seconds(duration));
+                active.tracker.update_values(None, valid_seconds(duration));
+            }
+            ("pause", OwnedProperty::Flag(paused)) => {
+                active.session.set_paused(paused);
+                if active.ready {
+                    pause_changed = Some(paused);
+                }
+            }
+            // mpv 原生键位（↑↓ / m / `[` `]`）也能调音量、静音、倍速：
+            // 同步回会话，界面据此显示（键位交给 mpv 时尤其重要）。
+            ("volume", OwnedProperty::Double(volume)) => {
+                active
+                    .session
+                    .set_volume(volume.round().clamp(0.0, 100.0) as i32);
+            }
+            ("mute", OwnedProperty::Flag(muted)) => active.session.set_muted(muted),
+            ("speed", OwnedProperty::Double(speed)) => active.session.set_speed(speed),
+            ("video-bitrate", OwnedProperty::Double(bits_per_second)) => {
+                active.session.set_video_bitrate_bps(bits_per_second);
+            }
+            ("video-bitrate", OwnedProperty::Int64(bits_per_second)) => {
+                active.session.set_video_bitrate_bps(bits_per_second as f64);
+            }
+            // 缓冲 / 跳转 / 起播前核心空闲：界面据此显示加载环，而不是停在旧画面。
+            ("paused-for-cache", OwnedProperty::Flag(buffering)) => {
+                active.session.set_paused_for_cache(buffering);
+            }
+            ("seeking", OwnedProperty::Flag(seeking)) => active.session.set_seeking(seeking),
+            ("core-idle", OwnedProperty::Flag(idle)) => active.session.set_core_idle(idle),
+            ("eof-reached", OwnedProperty::Flag(reached)) => {
+                active.session.set_eof_reached(reached);
+            }
+            ("vo-configured", OwnedProperty::Flag(true)) => {
+                if self.shared.wayland_connected() {
+                    vo_connected = true;
+                } else {
+                    // VO 配置成功却没走过内嵌代理：mpv 连到了别的地方，
+                    // 画面不可能进 ani-qt 窗口。中止，绝不留黑浮层。
+                    vo_failed = true;
+                }
+            }
+            _ => {}
+        }
+        if let Some(paused) = pause_changed {
+            self.inhibitor.set_active(!paused);
+        }
+        if vo_connected {
+            self.guard.take();
+        }
+        if vo_failed {
+            self.finish_active(
+                ActiveEnd::Failed("播放器没有接管内嵌画面（渲染器异常）".to_owned()),
+                false,
+            );
+            self.engine_fatal = true;
+        }
+    }
+
+    fn on_log_message(&mut self, prefix: &str, text: &str) {
+        let Some(active) = self.active.as_mut() else {
+            return;
+        };
+        if active.awaiting_start_file {
+            return;
+        }
+        // HTTP 状态码只出现在日志里；只留状态码，不碰后面的 URL。
+        if let Some(reason) = crate::player::ipc::http_failure_from_text(text) {
+            active.http_error = Some(reason);
+        }
+        // 起播前的错误日志才归因于这一次加载；就绪后的日志（字幕 /
+        // 音频设备等）与「为什么打不开」无关。着色器编译失败例外：
+        // 它只出现在 VO 日志里，起播后也要留证据。
+        if !active.ready || text.contains("shader") || text.contains("glsl") {
+            eprintln!("[ani-qt] mpv {prefix}: {}", sanitize_log_line(text));
+            if !active.ready {
+                if let Some(hint) = hint_from_log(text) {
+                    active.log_hint = Some(hint);
                 }
             }
         }
-        if ready && last_cache_ranges_poll.elapsed() >= CACHE_RANGES_POLL {
-            last_cache_ranges_poll = Instant::now();
-            session.set_cache_ranges(read_cache_ranges(&mpv));
+    }
+
+    fn on_end_file(&mut self, reason: u32, entry_id: i64) {
+        let Some(active) = self.active.as_ref() else {
+            return;
+        };
+        if active.awaiting_start_file || !entry_matches(active.entry_id, entry_id) {
+            return;
         }
-        match mpv.wait_event(EVENT_TIMEOUT) {
-            None => {}
-            Some(Ok(Event::FileLoaded)) => {
-                if ready {
-                    continue;
+        if reason == libmpv2_sys::mpv_end_file_reason_MPV_END_FILE_REASON_EOF {
+            self.finish_active(ActiveEnd::Eof, false);
+            return;
+        }
+        if active.ready {
+            self.finish_active(ActiveEnd::Premature, false);
+            return;
+        }
+        if reason == libmpv2_sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR {
+            self.handle_load_failure(None, true);
+        } else {
+            self.finish_active(ActiveEnd::Premature, false);
+        }
+    }
+
+    fn on_wait_error(&mut self, err: &WaitError) {
+        let Some(active) = self.active.as_ref() else {
+            return;
+        };
+        if active.awaiting_start_file {
+            return;
+        }
+        if active.ready {
+            self.finish_active(ActiveEnd::Premature, false);
+            return;
+        }
+        // libmpv2 的 wait_event 会把 `END_FILE(reason=error)` 的非零
+        // error 直接转成 Err（见该 crate 的实现），所以真正的「打不开
+        // 链接」通常落在这一支，而不是上面的 EndFile 分支。
+        self.handle_load_failure(Some(err), false);
+    }
+
+    fn handle_load_failure(&mut self, err: Option<&WaitError>, endfile_error: bool) {
+        let Some(active) = self.active.as_ref() else {
+            return;
+        };
+        if active.ready {
+            self.finish_active(ActiveEnd::Premature, false);
+            return;
+        }
+        let retryable = err.map(|err| err.retryable).unwrap_or(endfile_error);
+        if retryable {
+            let attempts = active.load_attempts;
+            if attempts < crate::player::ipc::LOAD_RETRIES {
+                let delay = crate::player::ipc::retry_delay(attempts);
+                let attempt = attempts + 1;
+                {
+                    let active = self.active.as_mut().expect("checked above");
+                    active.load_attempts = attempt;
+                    active.http_error = None;
+                    active.log_hint = None;
                 }
-                let note = subtitles.as_ref().and_then(|assets| {
-                    attach_subtitles(
-                        &mpv,
-                        assets,
-                        &mut next_sub_id,
-                        &settings.sub_name_tags,
-                        &mut selected,
-                    )
-                });
-                if let Some(seconds) = resume_fallback.take() {
-                    let target = format!("{seconds}.000");
-                    if let Err(err) = mpv.command("seek", &[&target, "absolute"]) {
-                        eprintln!("[ani-qt] 恢复播放进度失败（只记日志）：{err}");
+                if let Some(err) = err {
+                    eprintln!(
+                        "[ani-qt] 内嵌播放加载失败（{}，第 {attempt} 次），{delay:?} 后用同一链接重试",
+                        err.description
+                    );
+                } else {
+                    eprintln!(
+                        "[ani-qt] 内嵌播放加载失败（第 {attempt} 次），{delay:?} 后用同一链接重试"
+                    );
+                }
+                let cancel = Arc::clone(
+                    self.active
+                        .as_ref()
+                        .expect("checked above")
+                        .session
+                        .cancel(),
+                );
+                if !crate::session::download::sleep_cancellable(&cancel, delay) {
+                    self.finish_active(ActiveEnd::Cancelled, true);
+                    return;
+                }
+                let Some(active) = self.active.as_mut() else {
+                    return;
+                };
+                active.awaiting_start_file = true;
+                let url = active.url.clone();
+                self.shared.set_accept_frames(false);
+                self.shared.clear_frame();
+                let result = self
+                    .mpv
+                    .as_ref()
+                    .expect("active implies mpv")
+                    .command("loadfile", &[url.as_str(), "replace"]);
+                if let Err(err) = result {
+                    let reason = format!("无法重新加载：{}", describe_error(&err));
+                    self.finish_active(ActiveEnd::Failed(reason), false);
+                    self.engine_fatal = true;
+                } else {
+                    let entry_id = self
+                        .mpv
+                        .as_ref()
+                        .expect("active implies mpv")
+                        .get_property::<i64>("playlist/0/id")
+                        .ok();
+                    if let Some(active) = self.active.as_mut() {
+                        active.entry_id = entry_id;
                     }
                 }
-                session.set_tracks(track_snapshot(&mpv));
-                session.set_chapters(chapter_snapshot(&mpv));
-                set_video_bitrate(&mpv, &session);
-                ready = true;
-                inhibitor.set_active(!session.is_paused());
-                notify(StartEvent::Ready {
-                    subtitle_note: note,
+                return;
+            }
+        }
+        let (reason, fatal) = {
+            let active = self.active.as_ref().expect("checked above");
+            match err {
+                Some(err) => {
+                    let reason = failure_reason_text(
+                        err.description.clone(),
+                        active.http_error.clone(),
+                        active.log_hint.clone(),
+                    );
+                    (reason, !err.retryable)
+                }
+                None => {
+                    let reason = match &active.http_error {
+                        Some(detail) => format!("链接加载失败（HTTP {detail}）"),
+                        None => "链接加载失败".to_owned(),
+                    };
+                    (reason, false)
+                }
+            }
+        };
+        if let Some(err) = err {
+            // 界面上给人话，stderr 保留原始错误码，方便对照 mpv 文档排查。
+            eprintln!("[ani-qt] 内嵌播放失败原因：{reason}（mpv: {}）", err.debug);
+        }
+        self.finish_active(ActiveEnd::Failed(reason), false);
+        if fatal {
+            self.engine_fatal = true;
+        }
+    }
+
+    fn emit_progress(&mut self) {
+        if let Some(active) = self.active.as_mut() {
+            if let Some(progress) = active.tracker.maybe_emit(Instant::now()) {
+                (active.notify)(StartEvent::Progress { progress });
+            }
+        }
+    }
+
+    fn finish_active(&mut self, end: ActiveEnd, unload: bool) {
+        let Some(mut active) = self.active.take() else {
+            return;
+        };
+        if let Some(progress) = active.tracker.maybe_emit(Instant::now()) {
+            (active.notify)(StartEvent::Progress { progress });
+        }
+        match end {
+            ActiveEnd::Failed(reason) => {
+                (active.notify)(StartEvent::Failed(failure_message(&active.title, &reason)))
+            }
+            _ if active.ready => {
+                let end_reason = match end {
+                    ActiveEnd::Eof => crate::player::EndReason::Eof,
+                    ActiveEnd::Cancelled => crate::player::EndReason::Stopped,
+                    ActiveEnd::Shutdown if active.session.cancel().is_cancelled() => {
+                        crate::player::EndReason::Stopped
+                    }
+                    _ => crate::player::EndReason::Unknown,
+                };
+                (active.notify)(StartEvent::Stopped {
+                    progress: active.tracker.final_progress(),
+                    end: end_reason,
                 });
             }
-            Some(Ok(Event::PropertyChange { name, change, .. })) => match (name, change) {
-                ("time-pos", PropertyData::Double(position)) => {
-                    session.set_position(valid_seconds(position));
-                    tracker.update_values(valid_seconds(position), None);
+            ActiveEnd::Cancelled => (active.notify)(StartEvent::Cancelled),
+            _ => (active.notify)(StartEvent::Failed(failure_message(
+                &active.title,
+                "播放提前结束",
+            ))),
+        }
+        self.inhibitor.set_active(false);
+        self.shared.set_accept_frames(false);
+        self.shared.clear_frame();
+        clear_current(&active.session);
+        if unload {
+            if let Some(mpv) = self.mpv.as_ref() {
+                if let Err(err) = mpv.command("stop", &[]) {
+                    eprintln!("[ani-qt] 内嵌播放器停止当前文件失败：{err}");
                 }
-                ("duration", PropertyData::Double(duration)) => {
-                    session.set_duration(valid_seconds(duration));
-                    tracker.update_values(None, valid_seconds(duration));
-                }
-                ("pause", PropertyData::Flag(paused)) => {
-                    session.set_paused(paused);
-                    // 和外部 mpv 的 stop-screensaver=yes 一致：暂停即放开抑制。
-                    if ready {
-                        inhibitor.set_active(!paused);
-                    }
-                }
-                // mpv 原生键位（↑↓ / m / `[` `]`）也能调音量、静音、倍速：
-                // 同步回会话，界面据此显示（键位交给 mpv 时尤其重要）。
-                ("volume", PropertyData::Double(volume)) => {
-                    session.set_volume(volume.round().clamp(0.0, 100.0) as i32);
-                }
-                ("mute", PropertyData::Flag(muted)) => session.set_muted(muted),
-                ("speed", PropertyData::Double(speed)) => session.set_speed(speed),
-                ("video-bitrate", PropertyData::Double(bits_per_second)) => {
-                    session.set_video_bitrate_bps(bits_per_second);
-                }
-                ("video-bitrate", PropertyData::Int64(bits_per_second)) => {
-                    session.set_video_bitrate_bps(bits_per_second as f64);
-                }
-                // 缓冲 / 跳转 / 起播前核心空闲：界面据此显示加载环，而不是停在旧画面。
-                ("paused-for-cache", PropertyData::Flag(buffering)) => {
-                    session.set_paused_for_cache(buffering);
-                }
-                ("seeking", PropertyData::Flag(seeking)) => session.set_seeking(seeking),
-                ("core-idle", PropertyData::Flag(idle)) => session.set_core_idle(idle),
-                ("eof-reached", PropertyData::Flag(reached)) => session.set_eof_reached(reached),
-                ("vo-configured", PropertyData::Flag(true)) => {
-                    if !session.wayland_connected() {
-                        // VO 配置成功却没走过内嵌代理：mpv 连到了别的地方，
-                        // 画面不可能进 ani-qt 窗口。中止，绝不留黑浮层。
-                        failure = Some(failure_message(
-                            title,
-                            "播放器没有接管内嵌画面（渲染器异常）",
-                        ));
+            }
+        }
+        drop(active);
+    }
+}
+
+pub(super) fn run_engine(
+    shared: Arc<Shared>,
+    guard: WaylandSocketGuard,
+    profile: EngineProfile,
+    rx: Receiver<EngineMessage>,
+    proxy_handle: std::thread::JoinHandle<()>,
+) {
+    ensure_c_locale();
+    let mut state = EngineState::new(shared, guard, profile);
+    loop {
+        loop {
+            match rx.try_recv() {
+                Ok(message) => {
+                    state.handle_message(message);
+                    if state.shutdown || state.engine_fatal {
                         break;
                     }
-                    guard.take();
                 }
-                _ => {}
-            },
-            Some(Ok(Event::LogMessage { prefix, text, .. })) => {
-                // HTTP 状态码只出现在日志里；只留状态码，不碰后面的 URL。
-                if let Some(reason) = crate::player::ipc::http_failure_from_text(text) {
-                    http_error = Some(reason);
-                }
-                // 起播前的错误日志才归因于这一次加载；就绪后的日志（字幕 /
-                // 音频设备等）与「为什么打不开」无关。着色器编译失败例外：
-                // 它只出现在 VO 日志里，起播后也要留证据。
-                if !ready || text.contains("shader") || text.contains("glsl") {
-                    eprintln!("[ani-qt] mpv {prefix}: {}", sanitize_log_line(text));
-                    if !ready {
-                        if let Some(hint) = hint_from_log(text) {
-                            log_hint = Some(hint);
-                        }
-                    }
-                }
-            }
-            Some(Ok(Event::EndFile(reason))) => {
-                if reason == libmpv2_sys::mpv_end_file_reason_MPV_END_FILE_REASON_EOF {
-                    reached_eof = true;
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    state.shutdown = true;
                     break;
                 }
-                // 首次打不开多半是 CDN 还没准备好签名直链（403），
-                // 同一个链接立刻重来通常就能播（见 ADR 0007）。
-                if reason == libmpv2_sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR
-                    && !ready
-                    && load_attempts < crate::player::ipc::LOAD_RETRIES
-                {
-                    let delay = crate::player::ipc::retry_delay(load_attempts);
-                    load_attempts += 1;
-                    eprintln!(
-                        "[ani-qt] 内嵌播放加载失败（第 {load_attempts} 次），{delay:?} 后用同一链接重试"
-                    );
-                    http_error = None;
-                    log_hint = None;
-                    if !crate::session::download::sleep_cancellable(session.cancel(), delay) {
-                        break;
-                    }
-                    if let Err(err) = mpv.command("loadfile", &load_args) {
-                        failure = Some(failure_message(
-                            title,
-                            &format!("无法重新加载：{}", describe_error(&err)),
-                        ));
-                        break;
-                    }
-                    continue;
-                }
-                if !ready && reason == libmpv2_sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR {
-                    let reason = match http_error.take() {
-                        Some(detail) => format!("链接加载失败（HTTP {detail}）"),
-                        None => "链接加载失败".to_string(),
-                    };
-                    failure = Some(failure_message(title, &reason));
-                }
-                break;
-            }
-            Some(Ok(Event::Shutdown)) => break,
-            Some(Ok(_)) => {}
-            Some(Err(err)) => {
-                // libmpv2 的 wait_event 会把 `END_FILE(reason=error)` 的非零
-                // error 直接转成 Err（见该 crate 的实现），所以真正的「打不开
-                // 链接」都落在这一支，而不是上面的 EndFile 分支。
-                if !ready
-                    && is_retryable_load_error(&err)
-                    && load_attempts < crate::player::ipc::LOAD_RETRIES
-                {
-                    let delay = crate::player::ipc::retry_delay(load_attempts);
-                    load_attempts += 1;
-                    eprintln!(
-                        "[ani-qt] 内嵌播放加载失败（{}，第 {load_attempts} 次），{delay:?} 后用同一链接重试",
-                        describe_error(&err)
-                    );
-                    http_error = None;
-                    log_hint = None;
-                    if !crate::session::download::sleep_cancellable(session.cancel(), delay) {
-                        break;
-                    }
-                    if let Err(err) = mpv.command("loadfile", &load_args) {
-                        failure = Some(failure_message(
-                            title,
-                            &format!("无法重新加载：{}", describe_error(&err)),
-                        ));
-                        break;
-                    }
-                    continue;
-                }
-                if !ready {
-                    let reason = failure_reason(&err, http_error.take(), log_hint.take());
-                    // 界面上给人话，stderr 保留原始错误码，方便对照 mpv 文档排查。
-                    eprintln!("[ani-qt] 内嵌播放失败原因：{reason}（mpv: {err:?}）");
-                    failure = Some(failure_message(title, &reason));
-                }
-                break;
             }
         }
-
-        if let Some(progress) = tracker.maybe_emit(Instant::now()) {
-            notify(StartEvent::Progress { progress });
+        if state.shutdown || state.engine_fatal {
+            break;
         }
+        state.poll_runtime();
+        if state.shutdown || state.engine_fatal {
+            break;
+        }
+        if state.mpv.is_some() {
+            let event = {
+                let mpv = state.mpv.as_ref().expect("checked above");
+                wait_owned_event(mpv, EVENT_TIMEOUT)
+            };
+            state.handle_mpv_event(event);
+        } else {
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(message) => state.handle_message(message),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    state.shutdown = true;
+                    break;
+                }
+            }
+        }
+        state.emit_progress();
     }
 
-    if let Some(progress) = tracker.maybe_emit(Instant::now()) {
-        notify(StartEvent::Progress { progress });
+    if let Some(active) = state.active.as_ref() {
+        let end = if active.session.cancel().is_cancelled() {
+            ActiveEnd::Cancelled
+        } else {
+            ActiveEnd::Shutdown
+        };
+        state.finish_active(end, false);
     }
-    if ready {
-        notify(StartEvent::Stopped {
-            progress: tracker.final_progress(),
-            end: if reached_eof {
-                crate::player::EndReason::Eof
-            } else if session.cancel().is_cancelled() {
-                crate::player::EndReason::Stopped
-            } else {
-                crate::player::EndReason::Unknown
-            },
-        });
-    } else if let Some(failure) = failure {
-        notify(StartEvent::Failed(failure));
-    } else if session.cancel().is_cancelled() {
-        notify(StartEvent::Cancelled);
-    } else if let Some(reason) = session.proxy_error() {
-        notify(StartEvent::Failed(failure_message(title, &reason)));
-    } else {
-        notify(StartEvent::Failed(failure_message(title, "播放提前结束")));
+    state.inhibitor.set_active(false);
+    state.shared.set_accept_frames(false);
+    state.shared.clear_frame();
+    state.guard.take();
+    if let Some(mpv) = state.mpv.take() {
+        terminate(mpv);
     }
-
-    drop(late_held);
-    drop(late);
-    drop(subtitles);
-    terminate(mpv);
+    state.shared.proxy_stop.store(true, Ordering::Release);
+    let _ = proxy_handle.join();
+    super::release_session_memory();
 }
 
 /// 失败提示条文案：原因在前，文件名在后。
@@ -483,11 +1081,16 @@ fn failure_message(title: &str, reason: &str) -> String {
 }
 
 /// 一次失败的原因：HTTP 状态最具体，其次是 mpv 的日志，最后按错误码兜底。
+#[cfg(test)]
 fn failure_reason(err: &Error, http: Option<String>, hint: Option<String>) -> String {
+    failure_reason_text(describe_error(err), http, hint)
+}
+
+fn failure_reason_text(description: String, http: Option<String>, hint: Option<String>) -> String {
     if let Some(status) = http {
         return format!("链接加载失败（HTTP {status}）");
     }
-    hint.unwrap_or_else(|| describe_error(err))
+    hint.unwrap_or(description)
 }
 
 /// 把 libmpv 的错误码翻译成用户能看懂的原因。
@@ -594,35 +1197,16 @@ fn sanitize_log_line(text: &str) -> String {
 ///
 /// SDR / HDR 都用同一个 target；HDR 源由 mpv tone-map 到它。返回创建时
 /// 实际采用的 target，播放中换屏后由 [`Control::SetColorTarget`] 更新。
-fn create_mpv(
-    title: &str,
-    url: &str,
-    settings: &SessionSettings,
-    gpu: (&str, &str),
-    anime4k_tier: Anime4kMode,
-    start_at: Option<u64>,
-) -> Result<(Mpv, Option<color::ColorTarget>, bool), libmpv2::Error> {
-    let user_conf = settings.conf.as_deref().map(conf::Parsed::load);
-    let (demuxer_max_bytes, demuxer_max_back_bytes) = resolve_demuxer_limits(
-        url,
-        settings.demuxer_max_bytes,
-        settings.demuxer_max_back_bytes,
-        |name| {
-            user_conf.as_ref().is_some_and(|parsed| {
-                parsed
-                    .options
-                    .iter()
-                    .any(|(key, _)| key.eq_ignore_ascii_case(name))
-            })
-        },
-    );
+fn create_engine_mpv(
+    profile: &EngineProfile,
+    user_conf: Option<&conf::Parsed>,
+) -> Result<(Mpv, Option<color::ColorTarget>, MpvDefaults), libmpv2::Error> {
     let hwdec = std::env::var("ANI_HWDEC").unwrap_or_else(|_| "auto-safe".to_owned());
     // 合成器首选色彩；播放窗口出现在另一个 output 后由 C++ presenter 更新。
     let preferred = color::preferred_target();
-    let mut start_applied = false;
     let mpv = Mpv::with_initializer(|init| {
         // 先应用用户配置，再写内嵌固定项：固定的 vo / gpu / 输入配置永远赢。
-        if let Some(parsed) = &user_conf {
+        if let Some(parsed) = user_conf {
             for (name, value) in &parsed.options {
                 // 单条写错（未知选项 / 非法值）只跳过，不阻断播放。
                 if let Err(err) = init.set_option(name.as_str(), value.as_str()) {
@@ -630,7 +1214,7 @@ fn create_mpv(
                 }
             }
         }
-        let (gpu_context, gpu_api) = gpu;
+        let (gpu_context, gpu_api) = (profile.gpu_context, profile.gpu_api);
         for (name, value) in [
             ("vo", "gpu-next"),
             ("gpu-context", gpu_context),
@@ -697,47 +1281,17 @@ fn create_mpv(
                 "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5",
             ),
         ] {
-            if user_conf
-                .as_ref()
-                .is_some_and(|parsed| parsed.options.iter().any(|(key, _)| key == name))
-            {
+            if user_conf.is_some_and(|parsed| {
+                parsed
+                    .options
+                    .iter()
+                    .any(|(key, _)| key.eq_ignore_ascii_case(name))
+            }) {
                 continue;
             }
             if let Err(err) = init.set_option(name, value) {
                 eprintln!("[ani-qt] 内嵌播放器弱网选项「{name}」设置失败：{err}");
             }
-        }
-        if let Some(wait) = settings.cache_pause_wait {
-            if let Err(err) = init.set_option("cache-pause-wait", wait.to_string().as_str()) {
-                eprintln!("[ani-qt] 内嵌播放器 cache-pause-wait 设置失败：{err}");
-            }
-        }
-        for (name, bytes) in [
-            ("demuxer-max-bytes", demuxer_max_bytes),
-            ("demuxer-max-back-bytes", demuxer_max_back_bytes),
-        ] {
-            if let Some(bytes) = bytes {
-                if let Err(err) = init.set_option(name, bytes.to_string().as_str()) {
-                    eprintln!("[ani-qt] 内嵌播放器 {name} 设置失败：{err}");
-                }
-            }
-        }
-        for (name, value) in http_header_options(&settings.http_headers) {
-            if let Err(err) = init.set_option(name, value.as_str()) {
-                eprintln!("[ani-qt] 内嵌播放器请求头「{name}」设置失败：{err}");
-            }
-        }
-        // 内置预设开启时覆盖 embed-mpv.conf 的 glsl-shaders；关闭时保留用户配置。
-        match anime4k::option_value(anime4k_tier) {
-            Ok(Some(value)) => {
-                // 着色器坏掉只应「没有效果」，不能连带把视频也拦下来。
-                match init.set_option("glsl-shaders", value.as_str()) {
-                    Ok(()) => eprintln!("[ani-qt] 内置 {} 已启用", anime4k_tier.label()),
-                    Err(err) => eprintln!("[ani-qt] 内置 Anime4K 设置失败：{err}"),
-                }
-            }
-            Ok(None) => {}
-            Err(err) => eprintln!("[ani-qt] 内置 Anime4K 不可用：{err}"),
         }
         // 一次性设好归一化后的输出 target；HDR 源也会被 mpv tone-map 到
         // 这个 target，和外部 mpv 的 target-colorspace-hint 行为一致。
@@ -753,30 +1307,15 @@ fn create_mpv(
             }
         }
         // 键位文件交给 mpv 解析；文件不存在时不设置，免得每次开播都报读文件失败。
-        if let Some(input_conf) = &settings.input_conf {
+        if let Some(input_conf) = &profile.input_conf {
             if input_conf.is_file() {
                 let path = input_conf.to_string_lossy();
                 init.set_option("input-conf", path.as_ref())?;
             }
         }
-        // 首选语言交给 mpv，加载文件时自动选轨；空串表示不指定，保持 mpv 默认。
-        if !settings.audio_lang.is_empty() {
-            init.set_option("alang", settings.audio_lang.as_str())?;
-        }
-        if !settings.sub_lang.is_empty() {
-            init.set_option("slang", settings.sub_lang.as_str())?;
-        }
-        // 续播在加载阶段定位；容器头仍会从 0 读取。
-        if let Some(seconds) = start_at {
-            // mpv 的 start 选项只接受字符串格式，传 double 会报 OPTION_NOT_FOUND。
-            match init.set_option("start", seconds.to_string().as_str()) {
-                Ok(()) => start_applied = true,
-                Err(err) => eprintln!("[ani-qt] 设置续播起点失败，改用加载后 seek：{err}"),
-            }
-        }
         Ok(())
     })?;
-    if let Some(parsed) = &user_conf {
+    if let Some(parsed) = user_conf {
         eprintln!(
             "[ani-qt] embed-mpv.conf 已读取 {} 项（忽略内嵌必需项 {} 项）",
             parsed.options.len(),
@@ -786,12 +1325,6 @@ fn create_mpv(
             eprintln!("[ani-qt] embed-mpv.conf：{warning}");
         }
     }
-    mpv.set_property("force-media-title", title)?;
-    // 音量 / 静音 / 倍速 / 字幕样式在建 mpv 时一次设好，避免首帧先按默认值闪一下。
-    mpv.set_property("volume", i64::from(settings.volume))?;
-    mpv.set_property("mute", settings.muted)?;
-    mpv.set_property("speed", settings.speed)?;
-    apply_subtitle_style(&mpv, &settings.subtitles);
     // 自动重试与错误提示都要读 HTTP 状态码；请求错误级日志。
     // SAFETY: ctx 来自刚创建好的 libmpv2 句柄，字符串静态且以 NUL 结尾。
     unsafe {
@@ -817,7 +1350,201 @@ fn create_mpv(
     {
         mpv.observe_property(name, format, index as u64 + 1)?;
     }
-    Ok((mpv, preferred, start_applied))
+    let defaults = read_mpv_defaults(&mpv, user_conf);
+    Ok((mpv, preferred, defaults))
+}
+
+fn user_conf_value(user_conf: Option<&conf::Parsed>, name: &str) -> Option<String> {
+    user_conf.and_then(|parsed| {
+        parsed
+            .options
+            .iter()
+            .rev()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.clone())
+    })
+}
+
+fn base_shader_options(user_conf: Option<&conf::Parsed>) -> Vec<(String, String)> {
+    user_conf
+        .map(|parsed| {
+            parsed
+                .options
+                .iter()
+                .filter(|(key, _)| {
+                    key.eq_ignore_ascii_case("glsl-shaders")
+                        || key.eq_ignore_ascii_case("glsl-shader")
+                        || key.eq_ignore_ascii_case("glsl-shaders-append")
+                })
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn read_mpv_defaults(mpv: &Mpv, user_conf: Option<&conf::Parsed>) -> MpvDefaults {
+    let user_options: Vec<String> = user_conf
+        .map(|parsed| parsed.options.iter().map(|(key, _)| key.clone()).collect())
+        .unwrap_or_default();
+    let user_agent = user_conf_value(user_conf, "user-agent")
+        .or_else(|| mpv.get_property::<String>("user-agent").ok())
+        .unwrap_or_else(|| "libmpv".to_owned());
+    let referrer = user_conf_value(user_conf, "referrer")
+        .or_else(|| mpv.get_property::<String>("referrer").ok())
+        .unwrap_or_default();
+    let http_header_fields = user_conf_value(user_conf, "http-header-fields").unwrap_or_default();
+    let cache_pause_wait = user_conf_value(user_conf, "cache-pause-wait")
+        .and_then(|value| value.parse::<f64>().ok())
+        .or_else(|| mpv.get_property::<f64>("cache-pause-wait").ok())
+        .or(Some(1.0));
+    let user_defined_demuxer_max = user_options
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case("demuxer-max-bytes"));
+    let user_defined_demuxer_back = user_options
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case("demuxer-max-back-bytes"));
+    let demuxer_max_bytes = mpv
+        .get_property::<i64>("demuxer-max-bytes")
+        .ok()
+        .or_else(|| (!user_defined_demuxer_max).then_some(150 * 1024 * 1024));
+    let demuxer_max_back_bytes = mpv
+        .get_property::<i64>("demuxer-max-back-bytes")
+        .ok()
+        .or_else(|| (!user_defined_demuxer_back).then_some(50 * 1024 * 1024));
+    let alang = user_conf_value(user_conf, "alang")
+        .or_else(|| mpv.get_property::<String>("alang").ok())
+        .unwrap_or_default();
+    let slang = user_conf_value(user_conf, "slang")
+        .or_else(|| mpv.get_property::<String>("slang").ok())
+        .unwrap_or_default();
+    MpvDefaults {
+        user_agent,
+        referrer,
+        http_header_fields,
+        cache_pause_wait,
+        demuxer_max_bytes,
+        demuxer_max_back_bytes,
+        alang,
+        slang,
+        base_shaders: base_shader_options(user_conf),
+        user_options,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_session_settings(
+    mpv: &Mpv,
+    settings: &SessionSettings,
+    title: &str,
+    url: &str,
+    anime4k_tier: Anime4kMode,
+    resume_seconds: Option<u64>,
+    defaults: &MpvDefaults,
+    shader_state: &mut Option<Anime4kMode>,
+) -> Option<u64> {
+    let set = |name: &str, result: Result<(), Error>| {
+        if let Err(err) = result {
+            eprintln!("[ani-qt] 内嵌播放器设置 {name} 失败：{err}");
+        }
+    };
+    set(
+        "force-media-title",
+        mpv.set_property("force-media-title", title),
+    );
+    // 音量 / 静音 / 倍速 / 暂停状态逐集重新套用，不能继承上一集。
+    set(
+        "volume",
+        mpv.set_property("volume", i64::from(settings.volume)),
+    );
+    set("mute", mpv.set_property("mute", settings.muted));
+    set("speed", mpv.set_property("speed", settings.speed));
+    set("pause", mpv.set_property("pause", false));
+    apply_subtitle_style(mpv, &settings.subtitles);
+
+    let alang = if settings.audio_lang.is_empty() {
+        defaults.alang.as_str()
+    } else {
+        settings.audio_lang.as_str()
+    };
+    let slang = if settings.sub_lang.is_empty() {
+        defaults.slang.as_str()
+    } else {
+        settings.sub_lang.as_str()
+    };
+    set("alang", mpv.set_property("alang", alang));
+    set("slang", mpv.set_property("slang", slang));
+
+    let mut user_agent = defaults.user_agent.clone();
+    let mut referrer = defaults.referrer.clone();
+    let mut header_fields = defaults.http_header_fields.clone();
+    for (name, value) in http_header_options(&settings.http_headers) {
+        match name {
+            "user-agent" => user_agent = value,
+            "referrer" => referrer = value,
+            "http-header-fields" => header_fields = value,
+            _ => {}
+        }
+    }
+    set(
+        "user-agent",
+        mpv.set_property("user-agent", user_agent.as_str()),
+    );
+    set("referrer", mpv.set_property("referrer", referrer.as_str()));
+    set(
+        "http-header-fields",
+        mpv.set_property("http-header-fields", header_fields.as_str()),
+    );
+
+    if let Some(wait) = settings.cache_pause_wait.or(defaults.cache_pause_wait) {
+        set(
+            "cache-pause-wait",
+            mpv.set_property("cache-pause-wait", wait),
+        );
+    }
+    let (forward, back) = resolve_demuxer_limits(
+        url,
+        settings.demuxer_max_bytes,
+        settings.demuxer_max_back_bytes,
+        |name| defaults.user_defined(name),
+    );
+    let forward = forward.or_else(|| defaults.demuxer_max_bytes.map(|value| value.max(0) as u64));
+    let back = back.or_else(|| {
+        defaults
+            .demuxer_max_back_bytes
+            .map(|value| value.max(0) as u64)
+    });
+    for (name, bytes) in [
+        ("demuxer-max-bytes", forward),
+        ("demuxer-max-back-bytes", back),
+    ] {
+        if let Some(bytes) = bytes {
+            set(
+                name,
+                mpv.set_property(name, bytes.min(i64::MAX as u64) as i64),
+            );
+        }
+    }
+
+    apply_anime4k(mpv, anime4k_tier, &defaults.base_shaders, shader_state);
+
+    // 续播在加载阶段定位；不续播时必须清掉上一集留下的 start。
+    if let Some(seconds) = resume_seconds {
+        match mpv.set_property("start", seconds.to_string().as_str()) {
+            Ok(()) => None,
+            Err(err) => {
+                eprintln!("[ani-qt] 设置续播起点失败，改用加载后 seek：{err}");
+                Some(seconds)
+            }
+        }
+    } else {
+        if let Err(err) = mpv.set_property("start", "none") {
+            eprintln!("[ani-qt] 清除续播起点失败：{err}");
+            if let Err(err) = mpv.set_property("start", "0") {
+                eprintln!("[ani-qt] 重置续播起点失败：{err}");
+            }
+        }
+        None
+    }
 }
 
 fn resolve_demuxer_limits(
@@ -910,17 +1637,52 @@ fn http_header_options(headers: &[(String, String)]) -> Vec<(&'static str, Strin
 }
 
 /// 播放中切换 Anime4K：mpv 会重建滤镜链，不需要重新加载文件。
-fn apply_anime4k(mpv: &Mpv, mode: Anime4kMode) {
-    let result = match anime4k::option_value(mode) {
-        Ok(Some(value)) => mpv.command("change-list", &["glsl-shaders", "set", &value]),
-        Ok(None) => mpv.command("change-list", &["glsl-shaders", "clr", ""]),
-        Err(err) => {
-            eprintln!("[ani-qt] 内置 Anime4K 不可用：{err}");
-            return;
+///
+/// `shader_state` 记录当前 `glsl-shaders` 是 mpv 初始（含用户配置）状态，
+/// 还是被内置档位覆盖；从内置档位回到 Off 时恢复 `embed-mpv.conf` 里的
+/// `glsl-shaders` / `glsl-shader`，而不是简单清空。
+fn apply_anime4k(
+    mpv: &Mpv,
+    mode: Anime4kMode,
+    base_shaders: &[(String, String)],
+    shader_state: &mut Option<Anime4kMode>,
+) {
+    match anime4k::option_value(mode) {
+        Ok(Some(value)) => {
+            if *shader_state == Some(mode) {
+                return;
+            }
+            let result = mpv.command("change-list", &["glsl-shaders", "set", &value]);
+            if let Err(err) = result {
+                eprintln!("[ani-qt] 内置 Anime4K 设置失败：{err}");
+            } else {
+                eprintln!("[ani-qt] 内置 {} 已启用", mode.label());
+                *shader_state = Some(mode);
+            }
         }
-    };
-    if let Err(err) = result {
-        eprintln!("[ani-qt] 切换 {} 失败：{err}", mode.label());
+        Ok(None) => {
+            if shader_state.is_none() {
+                return;
+            }
+            let result = mpv.command("change-list", &["glsl-shaders", "clr", ""]);
+            if let Err(err) = result {
+                eprintln!("[ani-qt] 关闭 Anime4K 失败：{err}");
+                return;
+            }
+            for (name, value) in base_shaders {
+                let operation = if name.eq_ignore_ascii_case("glsl-shaders") {
+                    "set"
+                } else {
+                    "append"
+                };
+                if let Err(err) = mpv.command("change-list", &["glsl-shaders", operation, value]) {
+                    eprintln!("[ani-qt] 恢复用户 glsl-shaders 失败：{err}");
+                    break;
+                }
+            }
+            *shader_state = None;
+        }
+        Err(err) => eprintln!("[ani-qt] 内置 Anime4K 不可用：{err}"),
     }
 }
 
@@ -954,11 +1716,17 @@ fn apply_color_target(mpv: &Mpv, target: color::ColorTarget) {
 /// 内嵌渲染后端（`gpu-context` + `gpu-api`）。
 ///
 /// 默认跟随设置（Vulkan）；`KICHI_EMBED_GPU` 可强制覆盖，方便对比与排查。
-fn gpu_backend(use_vulkan: bool) -> (&'static str, &'static str) {
+pub(super) fn backend_for(use_vulkan: bool) -> (&'static str, &'static str) {
     let override_value = std::env::var("ANI_EMBED_GPU")
         .ok()
         .or_else(|| std::env::var("KICHI_EMBED_GPU").ok());
-    let backend = parse_gpu_backend(override_value.as_deref(), use_vulkan);
+    parse_gpu_backend(override_value.as_deref(), use_vulkan)
+}
+
+pub(super) fn log_backend(backend: (&'static str, &'static str)) {
+    let override_value = std::env::var("ANI_EMBED_GPU")
+        .ok()
+        .or_else(|| std::env::var("KICHI_EMBED_GPU").ok());
     if let Some(value) = override_value {
         if !value.eq_ignore_ascii_case("vulkan") && !value.eq_ignore_ascii_case("opengl") {
             eprintln!(
@@ -968,7 +1736,6 @@ fn gpu_backend(use_vulkan: bool) -> (&'static str, &'static str) {
         }
     }
     eprintln!("[ani-qt] 内嵌播放渲染后端：{}", backend.1);
-    backend
 }
 
 /// 自动选档所需的当前输出尺寸：视口逻辑尺寸 × devicePixelRatio。
@@ -976,11 +1743,11 @@ fn gpu_backend(use_vulkan: bool) -> (&'static str, &'static str) {
 /// 视口尚未到达时宽高为 0，由 [`anime4k::resolve`] 按 1080p 默认处理，
 /// 视口到达后 mpv 事件循环会再算一次。
 fn anime4k_context(
-    session: &Session,
+    shared: &Shared,
     backend: anime4k::RenderBackend,
     software: bool,
 ) -> anime4k::AutoContext {
-    let viewport = *session
+    let viewport = *shared
         .viewport
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1331,12 +2098,40 @@ fn read_cache_ranges(mpv: &Mpv) -> Vec<(f64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::{
-        describe_error, failure_message, failure_reason, hint_from_log, http_header_options,
-        is_retryable_load_error, merge_ranges, parse_gpu_backend, resolve_demuxer_limits,
-        sanitize_log_line, video_resolution, STREAM_DEMUXER_MAX_BACK_BYTES,
-        STREAM_DEMUXER_MAX_BYTES,
+        describe_error, entry_matches, failure_message, failure_reason, hint_from_log,
+        http_header_options, is_retryable_load_error, merge_ranges, parse_gpu_backend,
+        resolve_demuxer_limits, sanitize_log_line, source_path_matches, video_resolution,
+        STREAM_DEMUXER_MAX_BACK_BYTES, STREAM_DEMUXER_MAX_BYTES,
     };
     use libmpv2::{mpv_error, Error};
+
+    #[test]
+    fn stale_playlist_entries_do_not_match_new_load() {
+        assert!(entry_matches(Some(7), 7));
+        assert!(!entry_matches(Some(7), 6));
+        assert!(entry_matches(Some(7), 0));
+        assert!(entry_matches(None, 6));
+    }
+
+    #[test]
+    fn loaded_path_matches_file_url_and_remote_url() {
+        assert!(source_path_matches(
+            "/tmp/Show Episode.mkv",
+            "file:///tmp/Show%20Episode.mkv"
+        ));
+        assert!(!source_path_matches(
+            "/tmp/other.mkv",
+            "file:///tmp/Show%20Episode.mkv"
+        ));
+        assert!(source_path_matches(
+            "http://127.0.0.1:9000/video?id=1",
+            "http://127.0.0.1:9000/video?id=1"
+        ));
+        assert!(!source_path_matches(
+            "http://127.0.0.1:9000/video?id=2",
+            "http://127.0.0.1:9000/video?id=1"
+        ));
+    }
 
     #[test]
     fn video_resolution_labels_common_heights() {

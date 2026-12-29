@@ -45,7 +45,7 @@ use wl_proxy::protocols::xdg_shell::xdg_wm_base::XdgWmBase;
 use wl_proxy::protocols::ObjectInterface;
 use wl_proxy::state::State;
 
-use super::{Session, Viewport};
+use super::{Shared, Viewport};
 use dmabuf::{BufferInfo as DmabufBufferInfo, DmabufHandler};
 use shm::BufferInfo as ShmBufferInfo;
 use surface::{
@@ -191,6 +191,8 @@ pub(crate) struct SharedState {
     /// 最新一帧；Qt 侧取走后由它负责释放
     pub(crate) frame_slot: Arc<Mutex<Option<Frame>>>,
     pub(crate) frame_dirty: Arc<AtomicBool>,
+    /// 等待新文件 start-file 期间不接收旧文件的尾帧。
+    pub(crate) accept_frames: Arc<AtomicBool>,
     /// mpv 请求的 wp_presentation_feedback 与真实 presented / discarded 的对照。
     pub(crate) presentation: presentation::PresentationState,
 }
@@ -256,23 +258,23 @@ impl SharedState {
 
 /// 启动代理线程；返回后 mpv 就可以通过 `WAYLAND_SOCKET` 连上来了。
 pub(super) fn spawn(
-    session: Arc<Session>,
+    core: Arc<Shared>,
     upstream: String,
     server: UnixStream,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("ani-qt-wl-proxy".into())
-        .spawn(move || run(session, upstream, server))
+        .spawn(move || run(core, upstream, server))
 }
 
-fn run(session: Arc<Session>, upstream: String, server: UnixStream) {
+fn run(core: Arc<Shared>, upstream: String, server: UnixStream) {
     let state = match State::builder(Baseline::ALL_OF_THEM)
         .with_server_display_name(&upstream)
         .build()
     {
         Ok(state) => state,
         Err(err) => {
-            session.fail_proxy(format!("代理创建失败：{err}"));
+            core.fail_proxy(format!("代理创建失败：{err}"));
             return;
         }
     };
@@ -285,7 +287,7 @@ fn run(session: Arc<Session>, upstream: String, server: UnixStream) {
     let client = match state.add_client(&Rc::new(server)) {
         Ok(client) => client,
         Err(err) => {
-            session.fail_proxy(format!("代理接入播放器失败：{err}"));
+            core.fail_proxy(format!("代理接入播放器失败：{err}"));
             return;
         }
     };
@@ -299,22 +301,23 @@ fn run(session: Arc<Session>, upstream: String, server: UnixStream) {
         frame_callbacks: HashMap::new(),
         next_callback_batch: 1,
         toplevels: Vec::new(),
-        viewport: *session.viewport.lock().unwrap_or_else(|e| e.into_inner()),
+        viewport: *core.viewport.lock().unwrap_or_else(|e| e.into_inner()),
         configure_serial: 1,
         fractional_scales: Vec::new(),
         surfaces: Vec::new(),
-        frame_slot: Arc::clone(&session.frame_slot),
-        frame_dirty: Arc::clone(&session.frame_dirty),
+        frame_slot: Arc::clone(&core.frame_slot),
+        frame_dirty: Arc::clone(&core.frame_dirty),
+        accept_frames: Arc::clone(&core.accept_frames),
         presentation: presentation::PresentationState::new(),
     }));
     client.display().set_handler(DisplayHandler {
         state: Rc::clone(&shared),
-        session: Arc::clone(&session),
+        shared: Arc::clone(&core),
         presentation_advertised: false,
     });
 
     loop {
-        if session.proxy_stop.load(Ordering::Acquire) || !state.is_not_destroyed() {
+        if core.proxy_stop.load(Ordering::Acquire) || !state.is_not_destroyed() {
             break;
         }
         while let Ok(event) = event_rx.try_recv() {
@@ -323,10 +326,10 @@ fn run(session: Arc<Session>, upstream: String, server: UnixStream) {
         // C++ presenter 在真实 child surface 上收到的 presented / discarded：
         // 按 token 兑现给 mpv。没有真实事件时什么都不发，绝不编时间戳。
         presentation::drain(&shared);
-        if session.viewport_dirty.swap(false, Ordering::AcqRel) {
-            let viewport = *session.viewport.lock().unwrap_or_else(|e| e.into_inner());
+        if core.viewport_dirty.swap(false, Ordering::AcqRel) {
+            let viewport = *core.viewport.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(viewport) = viewport {
-                if session.viewport_nudge.swap(false, Ordering::AcqRel) {
+                if core.viewport_nudge.swap(false, Ordering::AcqRel) {
                     let mut shared = shared.borrow_mut();
                     shared.viewport = Some(viewport);
                     // mpv 对“尺寸没变”的重复 configure 可能直接忽略；先给
@@ -339,19 +342,19 @@ fn run(session: Arc<Session>, upstream: String, server: UnixStream) {
             }
         }
         if let Err(err) = state.dispatch_available() {
-            session.fail_proxy(format!("代理分发失败：{err}"));
+            core.fail_proxy(format!("代理分发失败：{err}"));
             break;
         }
         if let Err(err) = state.before_poll() {
-            session.fail_proxy(format!("代理刷新失败：{err}"));
+            core.fail_proxy(format!("代理刷新失败：{err}"));
             break;
         }
         if let Err(err) = poll_once(state.poll_fd().as_raw_fd()) {
-            session.fail_proxy(format!("代理等待失败：{err}"));
+            core.fail_proxy(format!("代理等待失败：{err}"));
             break;
         }
     }
-    session.proxy_stop.store(true, Ordering::Release);
+    core.proxy_stop.store(true, Ordering::Release);
 }
 
 fn poll_once(fd: std::os::fd::RawFd) -> std::io::Result<()> {
@@ -404,7 +407,7 @@ fn update_viewport(shared: &Rc<RefCell<SharedState>>, viewport: Viewport) {
 
 struct DisplayHandler {
     state: Rc<RefCell<SharedState>>,
-    session: Arc<Session>,
+    shared: Arc<Shared>,
     /// 只给第一个 registry 广告合成的 wp_presentation。Vulkan WSI 之后创建的
     /// 临时 registry 只拿它做 present-mode 查询，绑定后又不销毁代理对象，
     /// 徒增 libwayland 的 “queue destroyed while proxies still attached” 噪音。
@@ -415,7 +418,7 @@ impl WlDisplayHandler for DisplayHandler {
     fn handle_get_registry(&mut self, slf: &Rc<WlDisplay>, registry: &Rc<WlRegistry>) {
         // 客户端的第一个请求：libwayland 早已读过并接管 WAYLAND_SOCKET，
         // 从这里开始恢复环境变量才安全。
-        self.session.mark_wayland_connected();
+        self.shared.mark_wayland_connected();
         slf.send_get_registry(registry);
         let mut mapper = GlobalMapper::default();
         let xdg_wm_base = mapper.add_synthetic_global(registry, ObjectInterface::XdgWmBase, 4);

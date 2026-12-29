@@ -93,8 +93,8 @@ ani-source   ani-pikpak   ani-bt
 | BT 共享 Session | 进程（单例） | 单一 librqbit Session、DHT、listener 与 BT 总限速 | 各 torrent 的选片与生命周期 |
 | BT Range 服务 | 每次串流 | `127.0.0.1` 上的 axum Range 服务 | 选片与下载策略 |
 | PikPak Range 代理 | 每次 PikPak 串流 | tiny_http 接入 + 8 个分块下载线程 + 首块对冲线程 | 账号与取链 |
-| mpv 线程 | 每次内嵌播放 | libmpv 事件循环、属性、字幕、进度汇总 | Qt 窗口 |
-| Wayland 代理线程 | 每次内嵌播放 | 截获 mpv 提交的 dmabuf / shm 帧 | 合成与显示 |
+| mpv 线程 | 进程（首次播放创建，跨集复用） | libmpv 事件循环、属性、字幕、进度汇总 | Qt 窗口 |
+| Wayland 代理线程 | 随 mpv 引擎 | 截获 mpv 提交的 dmabuf / shm 帧 | 合成与显示 |
 | 下载管理器 | 进程 | 任务表、状态持久化、缓存库扫描 | 独立工作线程（事件由各 BT 会话产生） |
 
 约束：
@@ -289,7 +289,7 @@ tokio runtime、DHT 和 listener，BT 总限速只设在共享会话上；任务
 ```text
 PlayerRust
   → embed::start
-      ├─ 创建 UnixStream 对，替换 mpv 的 WAYLAND_SOCKET
+      ├─ 首次播放创建 UnixStream 对，替换 mpv 的 WAYLAND_SOCKET
       ├─ ani-qt-embed-mpv 线程运行 libmpv
       └─ 代理线程接收 mpv 的 Wayland 请求
             └─ 截获 dmabuf / shm 帧
@@ -309,6 +309,17 @@ QML 只画控制条、标题、加载环等 2D 内容；窗口背景透明，视
 - mpv 自己的 OSC / 键位 / OSD 不参与交互，按键由 QML 转发；
 - 不走 `QQuickFramebufferObject`，避免多一次 GPU 拷贝和与 Qt 渲染线程的耦合。
 
+内嵌 mpv 与 Wayland 代理按进程复用：切集、自动连播、重试和换源都通过
+`loadfile replace` 替换文件，不重建 mpv、Vulkan 设备或代理线程。每集开播前会
+重新套用音量 / 静音 / 倍速 / 暂停、字幕样式、音轨与字幕偏好、HTTP 请求头、
+demuxer 缓存限制、Anime4K、续播位置和标题，切集期间代理还会丢弃旧文件的尾帧。
+旧文件的 `StartFile` / `FileLoaded` / `EndFile` 按 mpv playlist entry id 与目标
+路径过滤，GUI 侧再用 `embed_generation` 隔离迟到的 `Progress` / `Stopped`。
+
+只有渲染后端或引擎相关配置变化、mpv / 代理异常退出，或用户真正退出播放器时才
+回收引擎；`embed::close` 异步等待 mpv 与代理退出并归还内存，之后再次进入播放器
+会新建引擎。文件级加载失败保留当前引擎，供重试或换源继续复用。
+
 `embed` 线程把结果回投成 `StartEvent`：
 
 - `Ready`：首帧文件已加载，字幕已挂载；
@@ -316,7 +327,7 @@ QML 只画控制条、标题、加载环等 2D 内容；窗口背景透明，视
 - `Stopped`：正常停止或 EOF，带最后进度；
 - `Failed` / `Cancelled`：失败或主动取消。
 
-所有事件带 `embed_generation`；换片后旧会话的迟到事件不会影响新会话。
+所有回投事件带 `embed_generation`；换片后旧会话的迟到事件不会影响新会话。
 
 ### 5.7 进度、已看与连播
 

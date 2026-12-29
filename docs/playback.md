@@ -25,6 +25,12 @@ Qt 窗口下的 `wl_subsurface` 直接提交给合成器。因此只支持 Wayla
 支持 `linux-dmabuf` / `viewporter`，缺失时回退 shm。取舍与线程模型见
 [`architecture.md`](architecture.md#56-内嵌播放器)。
 
+在播放器内切集、自动连播、失败重试和换源时，内嵌 mpv、Vulkan 设备和 Wayland
+代理会继续复用，只通过 `loadfile replace` 换文件；音量 / 静音 / 倍速 / 暂停、
+音轨与字幕偏好、字幕样式、HTTP 请求头、Anime4K、续播位置和缓存区间按新一集
+重新初始化，旧会话的播放事件不会影响新集。只有 mpv / 代理失败、渲染后端或
+引擎配置变化时才会重建；退出播放器会回收引擎，再次进入时重新创建。
+
 通过 HTTP(S) 播放时，demuxer 前向 / 回退缓存默认限制为 96 / 32 MiB，避免高速
 网络下无谓抬高内存占用；需要更大的回看缓冲时，可以在 `embed-mpv.conf` 中显式
 设置 `demuxer-max-bytes` / `demuxer-max-back-bytes` 覆盖。本地文件沿用 mpv 默认值。

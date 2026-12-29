@@ -28,6 +28,10 @@
 - `cargo test -p ani-bt` 覆盖选片、集数 / 字幕排序、Range 解析、元数据缓存，
   以及本地回环种子串流；不访问 tracker、DHT 或外网，真实磁力播放仍需本人网络
   环境手动验收。
+- 内嵌播放的 ignored 回归测试需要 Wayland 会话与 ffmpeg，覆盖多轮本地文件切集
+  的线程 / RSS 平台期、快速切集旧事件过滤、坏链接后复用、HTTP 直链请求头切换和
+  退出播放器后重新进入；BT / PikPak 到内嵌 mpv 的真实联动仍建议在本人环境手动
+  验收。
 - QML 可以用 `QT_QPA_PLATFORM=offscreen` 加 `ANI_BANGUMI_DISABLE_AUTH=1` 做加载
   检查。
 - 观看历史测试只使用临时目录，不读写真实用户历史；真实续播仍需在 KDE Wayland

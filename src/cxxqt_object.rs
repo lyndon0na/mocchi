@@ -4042,7 +4042,7 @@ impl qobject::Player {
             rust.file_name = QString::default();
             finished
         };
-        embed::stop();
+        embed::close();
         self.as_mut().stop_bt();
         {
             let mut rust = self.as_mut().rust_mut();
