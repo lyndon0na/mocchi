@@ -19,7 +19,10 @@ use crate::session::download::Cancel;
 #[test]
 fn cache_ranges_are_normalized_by_duration() {
     let ranges = vec![(0.0, 30.0), (90.0, 100.0)];
-    assert_eq!(cache_ranges_to_json(&ranges, 100.0), "[[0.000000,0.300000],[0.900000,1.000000]]");
+    assert_eq!(
+        cache_ranges_to_json(&ranges, 100.0),
+        "[[0.000000,0.300000],[0.900000,1.000000]]"
+    );
 }
 
 #[test]

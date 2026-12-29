@@ -49,7 +49,7 @@ impl BufferInfo {
                 .file
                 .read_exact_at(&mut data[start..start + row_bytes], source)
                 .ok()?;
-            for pixel in data[start..start + row_bytes].chunks_exact_mut(4) {
+            for pixel in data[start..start + row_bytes].as_chunks_mut::<4>().0 {
                 pixel[3] = 0xFF;
             }
         }

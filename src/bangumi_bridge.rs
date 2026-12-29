@@ -2722,7 +2722,7 @@ impl qobject::Bangumi {
                 } => {
                     if generation == rust.subject_generation && id == rust.subject_id {
                         if let Some(view) = view {
-                            rust.subject_view = Some(view);
+                            rust.subject_view = Some(*view);
                             rust.subject_json =
                                 json_qstring(rust.subject_view.as_ref().expect("subject view"));
                             rust.status = if cached {
@@ -2763,8 +2763,7 @@ impl qobject::Bangumi {
                     {
                         if let Some(items) = characters {
                             rust.characters_json = json_qstring(&items);
-                            rust.characters_total =
-                                characters_total.max(items.len() as i32);
+                            rust.characters_total = characters_total.max(items.len() as i32);
                         }
                         if let Some(items) = relations {
                             rust.relations_json = json_qstring(&items);
@@ -3089,12 +3088,12 @@ impl qobject::Bangumi {
                                 previous,
                                 episode_type,
                                 true,
-                            ) {
-                                if same_subject {
-                                    rust.error = QString::default();
-                                    rust.status =
-                                        QString::from("网络不可用，已记录，联网后自动同步");
-                                }
+                            )
+                            && same_subject
+                            {
+                                rust.error = QString::default();
+                                rust.status =
+                                    QString::from("网络不可用，已记录，联网后自动同步");
                             }
                         } else {
                             eprintln!("[ani-qt] 自动标记失败，已留在本机：{message}");
@@ -3321,12 +3320,14 @@ impl qobject::Bangumi {
                                 QString::from(format!("移至看过失败：{message}").as_str());
                         } else {
                             let title = rust.remove_completed_subject(id);
-                            rust.collection_notice = QString::from(if title.trim().is_empty() {
-                                "已移至看过".to_owned()
-                            } else {
-                                format!("《{title}》已移至看过")
-                            }
-                            .as_str());
+                            rust.collection_notice = QString::from(
+                                if title.trim().is_empty() {
+                                    "已移至看过".to_owned()
+                                } else {
+                                    format!("《{title}》已移至看过")
+                                }
+                                .as_str(),
+                            );
                             rust.refresh_collections();
                         }
                     }

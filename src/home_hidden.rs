@@ -4,7 +4,7 @@
 //! 由 QML 比较「最新播出日期 / 本机最近播放时间」是否晚于隐藏时间来判定。
 //! 这样出新集或者重新播放都会自动回到首页，后台不用维护额外回调。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -98,7 +98,7 @@ impl Default for HomeHiddenStore {
     }
 }
 
-fn load(path: &PathBuf) -> Vec<HiddenEntry> {
+fn load(path: &Path) -> Vec<HiddenEntry> {
     store::read_json::<HiddenFile>(path)
         .map(|file| file.items)
         .unwrap_or_default()

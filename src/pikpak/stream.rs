@@ -973,10 +973,8 @@ fn hedge_first_block(shared: Arc<Shared>) {
             if hit {
                 state.blocks[block as usize] = 2;
                 state.probe_done = true;
-                if state.url_epoch == url_epoch {
-                    if state.preferred_host.is_none() {
-                        state.preferred_host = Some(host);
-                    }
+                if state.url_epoch == url_epoch && state.preferred_host.is_none() {
+                    state.preferred_host = Some(host);
                 }
                 if !state.startup_done && startup_window_ready(&state) {
                     state.startup_done = true;

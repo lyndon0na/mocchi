@@ -148,11 +148,7 @@ fn normalize_rating_count(value: Option<serde_json::Value>) -> Vec<i32> {
         serde_json::Value::Array(items) => {
             let numbers: Vec<i32> = items
                 .iter()
-                .map(|item| {
-                    item.as_i64()
-                        .unwrap_or_default()
-                        .clamp(0, i32::MAX as i64) as i32
-                })
+                .map(|item| item.as_i64().unwrap_or_default().clamp(0, i32::MAX as i64) as i32)
                 .collect();
             // 当前私有接口实际返回 10 项（下标 0 对应 1 分）；也兼容长度 11
             // 的数组（下标 0 预留，1..=10 对应 1..10 分）。
@@ -166,10 +162,8 @@ fn normalize_rating_count(value: Option<serde_json::Value>) -> Vec<i32> {
         serde_json::Value::Object(map) => {
             for score in 1..=10 {
                 if let Some(count) = map.get(&score.to_string()) {
-                    counts[score - 1] = count
-                        .as_i64()
-                        .unwrap_or_default()
-                        .clamp(0, i32::MAX as i64) as i32;
+                    counts[score - 1] =
+                        count.as_i64().unwrap_or_default().clamp(0, i32::MAX as i64) as i32;
                 }
             }
         }
@@ -1135,14 +1129,13 @@ mod tests {
         .expect("public rating");
         assert_eq!(public.distribution(), vec![1, 2, 3, 4, 5, 0, 0, 0, 0, 0]);
 
-        let missing: Rating = serde_json::from_str(r#"{"rank":1,"total":1,"score":7.0}"#)
-            .expect("missing count");
+        let missing: Rating =
+            serde_json::from_str(r#"{"rank":1,"total":1,"score":7.0}"#).expect("missing count");
         assert_eq!(missing.distribution(), vec![0; 10]);
 
-        let short: Rating = serde_json::from_str(
-            r#"{"rank":1,"total":3,"score":7.0,"count":[2,1]}"#,
-        )
-        .expect("short count");
+        let short: Rating =
+            serde_json::from_str(r#"{"rank":1,"total":3,"score":7.0,"count":[2,1]}"#)
+                .expect("short count");
         assert_eq!(short.distribution(), vec![2, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
     }
 
@@ -1204,10 +1197,9 @@ mod tests {
 
     #[test]
     fn subject_cards_keep_subject_type() {
-        let page: Page<SubjectSummary> = serde_json::from_str(
-            r#"{"total":1,"data":[{"id":1,"type":2,"name":"Anime"}]}"#,
-        )
-        .expect("summary page");
+        let page: Page<SubjectSummary> =
+            serde_json::from_str(r#"{"total":1,"data":[{"id":1,"type":2,"name":"Anime"}]}"#)
+                .expect("summary page");
         assert_eq!(SubjectCard::from(&page.data[0]).subject_type, 2);
 
         let days: Vec<CalendarDay> = serde_json::from_str(
@@ -1247,15 +1239,12 @@ mod tests {
 
     #[test]
     fn relation_and_rec_items_roundtrip_flat_json() {
-        let relation: SubjectRelationItem = serde_json::from_str(
-            r#"{"id":1,"title":"示例","relation":"前传"}"#,
-        )
-        .expect("relation");
+        let relation: SubjectRelationItem =
+            serde_json::from_str(r#"{"id":1,"title":"示例","relation":"前传"}"#).expect("relation");
         assert_eq!(relation.subject.id, 1);
         assert_eq!(relation.relation, "前传");
         let rec: SubjectRecItem =
-            serde_json::from_str(r#"{"id":2,"title":"推荐","sim":80,"count":3}"#)
-                .expect("rec");
+            serde_json::from_str(r#"{"id":2,"title":"推荐","sim":80,"count":3}"#).expect("rec");
         assert_eq!(rec.subject.title, "推荐");
         assert_eq!(rec.sim, 80);
     }

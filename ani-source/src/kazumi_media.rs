@@ -110,9 +110,9 @@ pub fn resolve_page(
     }
 
     if successes == 0 {
-        return Err(last_error.unwrap_or_else(|| {
-            SourceError::Parse("无法访问 Kazumi 播放页".to_owned())
-        }));
+        return Err(
+            last_error.unwrap_or_else(|| SourceError::Parse("无法访问 Kazumi 播放页".to_owned()))
+        );
     }
 
     Err(SourceError::Parse(
@@ -388,10 +388,8 @@ fn absolute_media_regex() -> &'static Regex {
 fn relative_media_regex() -> &'static Regex {
     static REGEX: OnceLock<Regex> = OnceLock::new();
     REGEX.get_or_init(|| {
-        Regex::new(
-            r#"(?i)["']([^"'\s<>]+?\.(?:m3u8|mp4|webm|mkv|flv)(?:\?[^"'\s<>]*)?)["']"#,
-        )
-        .expect("valid relative media regex")
+        Regex::new(r#"(?i)["']([^"'\s<>]+?\.(?:m3u8|mp4|webm|mkv|flv)(?:\?[^"'\s<>]*)?)["']"#)
+            .expect("valid relative media regex")
     })
 }
 
@@ -620,10 +618,9 @@ fn decode_html_entities(text: &str) -> String {
                     .ok()
                     .and_then(char::from_u32)
             }
-            _ if entity.starts_with('#') => entity[1..]
-                .parse::<u32>()
-                .ok()
-                .and_then(char::from_u32),
+            _ if entity.starts_with('#') => {
+                entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+            }
             _ => None,
         };
         if let Some(character) = replacement {
@@ -783,8 +780,8 @@ fn parse_http_url(raw: &str) -> Result<Url, SourceError> {
     if raw.is_empty() {
         return Err(SourceError::Parse("播放页地址不能为空".to_owned()));
     }
-    let url = Url::parse(raw)
-        .map_err(|error| SourceError::Parse(format!("播放页地址无效：{error}")))?;
+    let url =
+        Url::parse(raw).map_err(|error| SourceError::Parse(format!("播放页地址无效：{error}")))?;
     if !is_http_url(&url) {
         return Err(SourceError::Parse(
             "播放页地址必须以 http:// 或 https:// 开头".to_owned(),
@@ -888,12 +885,15 @@ mod tests {
         let page_url = format!("{}/watch/1", server.base_url());
         let mock = server.mock(|when, then| {
             when.method(GET).path("/watch/1");
-            then.status(200)
-                .header("content-type", "text/html")
-                .body(r#"<html><body><video><source src="/cdn/episode.m3u8"></video></body></html>"#);
+            then.status(200).header("content-type", "text/html").body(
+                r#"<html><body><video><source src="/cdn/episode.m3u8"></video></body></html>"#,
+            );
         });
         let target = resolve(&page_url).expect("video source should resolve");
-        assert_eq!(target.url, format!("{}/cdn/episode.m3u8", server.base_url()));
+        assert_eq!(
+            target.url,
+            format!("{}/cdn/episode.m3u8", server.base_url())
+        );
         mock.assert_calls(1);
     }
 
@@ -936,10 +936,7 @@ mod tests {
                 );
         });
         let target = resolve(&page_url).expect("player config should resolve");
-        assert_eq!(
-            target.url,
-            "https://cdn.example.test/video.m3u8"
-        );
+        assert_eq!(target.url, "https://cdn.example.test/video.m3u8");
         mock.assert_calls(1);
     }
 
@@ -966,14 +963,12 @@ mod tests {
         let page_url = format!("{}/watch", server.base_url());
         let mock = server.mock(|when, then| {
             when.method(GET).path("/watch");
-            then.status(200)
-                .header("content-type", "text/html")
-                .body(
-                    r#"<html><script>
+            then.status(200).header("content-type", "text/html").body(
+                r#"<html><script>
                     var mp4 = "https://media.example.test/video.mp4";
                     var hls = "https://media.example.test/video.m3u8";
                     </script></html>"#,
-                );
+            );
         });
         let target = resolve(&page_url).expect("embedded media should resolve");
         assert_eq!(target.url, "https://media.example.test/video.m3u8");

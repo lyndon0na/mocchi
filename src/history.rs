@@ -217,7 +217,7 @@ impl HistoryStore {
         }
         self.items.insert(0, item);
         self.items
-            .sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+            .sort_by_key(|left| std::cmp::Reverse(left.updated_at));
         self.items.truncate(MAX_ITEMS);
         if let Err(error) = self.save() {
             eprintln!("[ani-qt] 写入观看历史失败：{error}");
@@ -277,7 +277,7 @@ fn load_items(path: &std::path::Path) -> Vec<HistoryItem> {
             item
         })
         .collect();
-    items.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+    items.sort_by_key(|left| std::cmp::Reverse(left.updated_at));
     items.truncate(MAX_ITEMS);
     items
 }

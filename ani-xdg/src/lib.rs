@@ -115,7 +115,12 @@ pub fn runtime_dir() -> Option<PathBuf> {
 fn resolve(env_name: &str, default_suffix: &str) -> PathBuf {
     let xdg = env::var_os(env_name);
     let home = env::var_os("HOME");
-    resolve_base(xdg.as_deref(), home.as_deref(), default_suffix, &fallback_root())
+    resolve_base(
+        xdg.as_deref(),
+        home.as_deref(),
+        default_suffix,
+        &fallback_root(),
+    )
 }
 
 fn resolve_base(
@@ -177,7 +182,11 @@ mod tests {
 
     #[test]
     fn empty_or_relative_xdg_path_uses_home_default() {
-        for value in [Some(OsStr::new("")), Some(OsStr::new("relative/config")), None] {
+        for value in [
+            Some(OsStr::new("")),
+            Some(OsStr::new("relative/config")),
+            None,
+        ] {
             assert_eq!(
                 resolve_base(
                     value,

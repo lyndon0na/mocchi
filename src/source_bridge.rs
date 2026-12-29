@@ -316,10 +316,8 @@ impl Default for SourceRust {
     fn default() -> Self {
         let events = Arc::new(Mutex::new(Vec::new()));
         let prefs = crate::source_prefs::SourcePrefsStore::new();
-        let mut worker = SourceWorker::from_state(
-            load_kazumi_state(),
-            source_subscriptions::load_records(),
-        );
+        let mut worker =
+            SourceWorker::from_state(load_kazumi_state(), source_subscriptions::load_records());
         worker.kazumi_enabled = prefs.prefs().kazumi;
         worker.animeko_enabled = prefs.prefs().animeko;
         worker.publish();
@@ -583,11 +581,7 @@ impl qobject::Source {
             .begin_kazumi_request(Command::RemoveKazumiPlugin { id: id.to_string() });
     }
 
-    pub fn set_kazumi_plugin_enabled(
-        mut self: Pin<&mut Self>,
-        id: QString,
-        enabled: bool,
-    ) {
+    pub fn set_kazumi_plugin_enabled(mut self: Pin<&mut Self>, id: QString, enabled: bool) {
         self.as_mut()
             .begin_kazumi_request(Command::SetKazumiPluginEnabled {
                 id: id.to_string(),
@@ -731,8 +725,7 @@ impl qobject::Source {
                         error,
                     } => {
                         rust.kazumi_plugins_json = QString::from(snapshot_json.as_str());
-                        rust.kazumi_subscriptions_json =
-                            QString::from(subscriptions_json.as_str());
+                        rust.kazumi_subscriptions_json = QString::from(subscriptions_json.as_str());
                         rust.kazumi_plugin_error =
                             QString::from(error.unwrap_or_default().as_str());
                         if finished {
@@ -831,9 +824,7 @@ fn manage_kazumi_plugin(record: KazumiPluginRecord) -> ManagedKazumiPlugin {
     let source_ref = format!("kz:{}", record.id);
     let parsed = serde_json::from_str::<serde_json::Value>(&record.rule_json)
         .map_err(|error| format!("规则 JSON 无效：{error}"))
-        .and_then(|value| {
-            KazumiRule::from_value(&value).map_err(|error| error.message())
-        });
+        .and_then(|value| KazumiRule::from_value(&value).map_err(|error| error.message()));
     let (provider, supported, reason) = match parsed {
         Ok(rule) => match build_kazumi_provider(&source_ref, &rule) {
             Ok(provider) => (
@@ -1492,9 +1483,7 @@ impl SourceWorker {
                     .kazumi_plugins
                     .iter()
                     .enumerate()
-                    .position(|(position, plugin)| {
-                        position != index && plugin.record.id == new_id
-                    });
+                    .position(|(position, plugin)| position != index && plugin.record.id == new_id);
                 match existing_new {
                     Some(other) => {
                         self.kazumi_plugins[other] = managed;
@@ -1583,7 +1572,10 @@ impl SourceWorker {
         if applied == 0 {
             Err(failures.join("；"))
         } else {
-            Err(format!("已导入 {applied} 条，部分失败：{}", failures.join("；")))
+            Err(format!(
+                "已导入 {applied} 条，部分失败：{}",
+                failures.join("；")
+            ))
         }
     }
 
@@ -1712,9 +1704,7 @@ impl SourceWorker {
                     !name.is_empty() && kazumi_plugin_id(&name) == item_id
                 })
                 .cloned()
-                .or_else(|| {
-                    (imported.rules.len() == 1).then(|| imported.rules[0].clone())
-                });
+                .or_else(|| (imported.rules.len() == 1).then(|| imported.rules[0].clone()));
             let Some(value) = matched else {
                 let message = if item_failures.is_empty() {
                     format!("{}：规则地址中没有找到当前规则", item.name)
@@ -1829,10 +1819,7 @@ impl SourceWorker {
             }
         };
         if items.is_empty() {
-            let error = self.mark_subscription_error(
-                &repository,
-                "规则仓库目录为空".to_owned(),
-            );
+            let error = self.mark_subscription_error(&repository, "规则仓库目录为空".to_owned());
             return Err(error);
         }
         self.sync_kazumi_subscription_items(&repository, &items)
@@ -2016,11 +2003,7 @@ impl SourceWorker {
         self.persist_kazumi()
     }
 
-    fn set_kazumi_subscription_enabled(
-        &mut self,
-        id: &str,
-        enabled: bool,
-    ) -> Result<(), String> {
+    fn set_kazumi_subscription_enabled(&mut self, id: &str, enabled: bool) -> Result<(), String> {
         let Some(subscription) = self
             .kazumi_subscriptions
             .iter_mut()
@@ -2354,9 +2337,7 @@ mod tests {
 
     fn kazumi_test_env() -> KazumiStoreEnv {
         static LOCK: Mutex<()> = Mutex::new(());
-        let guard = LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let dir = tempfile::tempdir().expect("tempdir");
         let previous = std::env::var_os("ANI_SOURCE_KAZUMI_PLUGINS_FILE");
         std::env::set_var(
@@ -2507,10 +2488,7 @@ mod tests {
         assert!(error.contains("规则地址"));
         let snapshot: serde_json::Value =
             serde_json::from_str(&worker.kazumi_plugins_json()).expect("snapshot");
-        assert!(!snapshot[0]["error"]
-            .as_str()
-            .unwrap_or_default()
-            .is_empty());
+        assert!(!snapshot[0]["error"].as_str().unwrap_or_default().is_empty());
         assert!(!load_kazumi_state().plugins[0].error.is_empty());
 
         worker.remove_kazumi_plugin(&id).expect("remove plugin");
@@ -2536,8 +2514,7 @@ mod tests {
 
         let mut unsupported = synthetic_kazumi_rule("Missing Chapter Rule");
         unsupported["chapterMode"] = serde_json::json!("api");
-        let record =
-            build_kazumi_record(&unsupported, None, String::new(), None).expect("record");
+        let record = build_kazumi_record(&unsupported, None, String::new(), None).expect("record");
         let managed = manage_kazumi_plugin(record);
         assert!(!managed.supported);
         assert!(managed.reason.contains("chapterApiConfig"));

@@ -540,7 +540,10 @@ impl Default for SnapshotStore {
 
 fn migrate_watch_state(cache: &Cache, state: &Cache) {
     for key in [PENDING_WATCHES_KEY, LOCAL_WATCHES_KEY] {
-        if state.load::<serde_json::Value>(key, Duration::ZERO).is_some() {
+        if state
+            .load::<serde_json::Value>(key, Duration::ZERO)
+            .is_some()
+        {
             continue;
         }
         let Some(legacy) = cache.load::<serde_json::Value>(key, Duration::ZERO) else {

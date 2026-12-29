@@ -200,10 +200,7 @@ fn parse_api_level(value: Option<&Value>) -> Result<i64, String> {
     }
 }
 
-fn rule_mode(
-    object: &serde_json::Map<String, Value>,
-    key: &str,
-) -> Result<&'static str, String> {
+fn rule_mode(object: &serde_json::Map<String, Value>, key: &str) -> Result<&'static str, String> {
     match object.get(key) {
         None | Some(Value::Null) => Ok("xpath"),
         Some(Value::String(mode)) => match mode.trim() {
@@ -293,8 +290,12 @@ fn validate_chapter_api_config(
     let format = string_field_or(config, "format", "nested", "chapterApiConfig.format")?;
     match format.trim() {
         "delimited" => {
-            let names_path =
-                string_field_or(config, "roadNamesPath", "", "chapterApiConfig.roadNamesPath")?;
+            let names_path = string_field_or(
+                config,
+                "roadNamesPath",
+                "",
+                "chapterApiConfig.roadNamesPath",
+            )?;
             validate_jsonpath(&names_path, "chapterApiConfig.roadNamesPath")?;
             let episodes_path = string_field_or(
                 config,
@@ -769,12 +770,12 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
     }
 
     let mut output = Vec::with_capacity(values.len() / 4 * 3 + 2);
-    for chunk in values.chunks_exact(4) {
+    let (chunks, tail) = values.as_chunks::<4>();
+    for chunk in chunks {
         output.push((chunk[0] << 2) | (chunk[1] >> 4));
         output.push((chunk[1] << 4) | (chunk[2] >> 2));
         output.push((chunk[2] << 6) | chunk[3]);
     }
-    let tail = values.chunks_exact(4).remainder();
     if tail.len() == 2 {
         output.push((tail[0] << 2) | (tail[1] >> 4));
     } else if tail.len() == 3 {
@@ -1097,10 +1098,7 @@ mod tests {
 
     fn import_failure(value: &Value) -> String {
         let result = parse_import(&value.to_string());
-        assert!(
-            result.rules.is_empty(),
-            "unexpected rule imported: {value}"
-        );
+        assert!(result.rules.is_empty(), "unexpected rule imported: {value}");
         assert_eq!(result.failures.len(), 1, "{:?}", result.failures);
         result.failures.into_iter().next().unwrap_or_default()
     }
@@ -1112,11 +1110,7 @@ mod tests {
         assert_eq!(single.rules[0]["name"].as_str(), Some("Demo"));
         assert!(single.failures.is_empty());
 
-        let array = parse_import(&format!(
-            "[{}, {}]",
-            rule("One", "1.0"),
-            rule("Two", "2.0")
-        ));
+        let array = parse_import(&format!("[{}, {}]", rule("One", "1.0"), rule("Two", "2.0")));
         let names: Vec<_> = array
             .rules
             .iter()
@@ -1307,8 +1301,7 @@ mod tests {
         import_failure(&missing_delimited_path);
 
         let mut bad_episode_page = api_rule("Bad Episode Page");
-        bad_episode_page["chapterApiConfig"]["episodePage"]["url"] =
-            json!("javascript:alert(1)");
+        bad_episode_page["chapterApiConfig"]["episodePage"]["url"] = json!("javascript:alert(1)");
         import_failure(&bad_episode_page);
     }
 

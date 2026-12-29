@@ -262,7 +262,7 @@ pub enum Event {
     Subject {
         generation: u64,
         id: i32,
-        view: Option<SubjectView>,
+        view: Option<Box<SubjectView>>,
         cached: bool,
         error: Option<String>,
         final_event: bool,
@@ -540,13 +540,8 @@ impl Worker {
             None
         };
         let result = retry_api(|| {
-            self.api.browse_subjects(
-                &query,
-                BROWSE_LIMIT,
-                offset,
-                token.as_deref(),
-                show_nsfw,
-            )
+            self.api
+                .browse_subjects(&query, BROWSE_LIMIT, offset, token.as_deref(), show_nsfw)
         });
         match result {
             Ok(page) => {
@@ -811,16 +806,14 @@ impl Worker {
             .iter()
             .filter_map(|item| CollectionCard::try_from(item).ok())
             .collect::<Vec<_>>();
-        if offset == 0 {
-            if self.sessions.view().is_some() {
-                let snapshot = CollectionSnapshot {
-                    collection_type,
-                    collections_json: serde_json::to_string(&data)
-                        .unwrap_or_else(|_| "[]".to_owned()),
-                    collections_total: page.total,
-                };
-                let _ = self.snapshot.save_collections(&snapshot);
-            }
+        if offset == 0 && self.sessions.view().is_some() {
+            let snapshot = CollectionSnapshot {
+                collection_type,
+                collections_json: serde_json::to_string(&data)
+                    .unwrap_or_else(|_| "[]".to_owned()),
+                collections_total: page.total,
+            };
+            let _ = self.snapshot.save_collections(&snapshot);
         }
         self.emit(Event::Collections {
             generation,
@@ -1071,7 +1064,7 @@ impl Worker {
             self.emit(Event::Subject {
                 generation,
                 id,
-                view: Some(view),
+                view: Some(Box::new(view)),
                 cached: true,
                 error: None,
                 final_event: fresh,
@@ -1087,7 +1080,7 @@ impl Worker {
                 self.emit(Event::Subject {
                     generation,
                     id,
-                    view: Some(SubjectView::from(&detail)),
+                    view: Some(Box::new(SubjectView::from(&detail))),
                     cached: false,
                     error: None,
                     final_event: true,
@@ -1135,12 +1128,13 @@ impl Worker {
         let cached_recs = self
             .cache
             .load::<Vec<SubjectRecItem>>(&recs_key, SUBJECT_EXTRAS_TTL);
-        let all_fresh = cached_characters.as_ref().is_some_and(|cached| cached.fresh)
+        let all_fresh = cached_characters
+            .as_ref()
+            .is_some_and(|cached| cached.fresh)
             && cached_relations.as_ref().is_some_and(|cached| cached.fresh)
             && cached_recs.as_ref().is_some_and(|cached| cached.fresh);
-        let has_cached = cached_characters.is_some()
-            || cached_relations.is_some()
-            || cached_recs.is_some();
+        let has_cached =
+            cached_characters.is_some() || cached_relations.is_some() || cached_recs.is_some();
         if has_cached {
             self.emit(Event::SubjectExtras {
                 generation,
@@ -1231,9 +1225,7 @@ impl Worker {
             }
         }
 
-        match self
-            .with_optional_auth(|api, token| api.episodes(id, EPISODE_LIMIT, offset, token))
-        {
+        match self.with_optional_auth(|api, token| api.episodes(id, EPISODE_LIMIT, offset, token)) {
             Ok(page) => {
                 let _ = self.cache.store(&key, &page);
                 self.emit(Event::Episodes {
@@ -2069,9 +2061,7 @@ fn run(receiver: Receiver<Command>, events: Arc<Mutex<Vec<Event>>>) {
                 comment,
                 generation,
             } => worker.set_collection(id, collection_type, rate, comment, generation),
-            Command::MoveToWatched { id, generation } => {
-                worker.move_to_watched(id, generation)
-            }
+            Command::MoveToWatched { id, generation } => worker.move_to_watched(id, generation),
             Command::SetEpisodeRange {
                 id,
                 episode_ids,
@@ -2571,7 +2561,8 @@ mod tests {
                 .query_param("limit", "50")
                 .query_param("type", "2")
                 .header("authorization", "Bearer token");
-            then.status(403).json_body(serde_json::json!({"error": "forbidden"}));
+            then.status(403)
+                .json_body(serde_json::json!({"error": "forbidden"}));
         });
         let recs = server.mock(|when, then| {
             when.method(GET)
@@ -2665,6 +2656,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::approx_constant)]
     fn subject_refetches_cached_detail_when_rating_counts_missing() {
         let server = MockServer::start();
         let fresh = server.mock(|when, then| {

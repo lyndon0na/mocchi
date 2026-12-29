@@ -1,10 +1,14 @@
 mod bangumi;
+#[allow(clippy::drop_non_drop, clippy::too_many_arguments)]
 mod bangumi_bridge;
 mod cache_scan;
+#[allow(clippy::drop_non_drop, clippy::too_many_arguments)]
 mod cxxqt_object;
+#[allow(clippy::too_many_arguments)]
 mod downloads;
 mod history;
 mod home_hidden;
+mod kazumi_plugins;
 mod media;
 mod pikpak;
 mod pikpak_bridge;
@@ -18,10 +22,9 @@ mod source_bridge;
 mod source_plan;
 mod source_prefs;
 mod source_subscriptions;
+mod store;
 mod stream_registry;
 mod stream_webview;
-mod kazumi_plugins;
-mod store;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 

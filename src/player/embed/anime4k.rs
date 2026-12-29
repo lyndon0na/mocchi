@@ -130,9 +130,7 @@ fn cache_dir() -> PathBuf {
     if let Some(dir) = ani_xdg::env_path("ANI_SHADER_CACHE_DIR") {
         return dir;
     }
-    ani_xdg::cache_dir()
-        .join("shaders")
-        .join("anime4k-v4.0.1")
+    ani_xdg::cache_dir().join("shaders").join("anime4k-v4.0.1")
 }
 
 fn ensure_shader_files(dir: &Path) -> Result<PathBuf, String> {

@@ -249,7 +249,6 @@ mod tests {
         StreamingEpisode {
             title: title.to_owned(),
             thumbnail: thumbnail.to_owned(),
-            ..Default::default()
         }
     }
 
@@ -260,7 +259,10 @@ mod tests {
     #[test]
     fn parses_common_episode_title_forms() {
         assert_eq!(parse_episode_number("Episode 1 - Rebirth"), Some(1));
-        assert_eq!(parse_episode_number("Episode 25 - On to the Next Target"), Some(25));
+        assert_eq!(
+            parse_episode_number("Episode 25 - On to the Next Target"),
+            Some(25)
+        );
         assert_eq!(parse_episode_number("EP12"), Some(12));
         assert_eq!(parse_episode_number("#4"), Some(4));
         assert_eq!(parse_episode_number("第3集 某个标题"), Some(3));
@@ -285,8 +287,14 @@ mod tests {
             ),
             0,
         );
-        assert_eq!(map.by_episode.get(&1).map(String::as_str), Some("https://a/1.jpg"));
-        assert_eq!(map.by_episode.get(&2).map(String::as_str), Some("https://a/2.jpg"));
+        assert_eq!(
+            map.by_episode.get(&1).map(String::as_str),
+            Some("https://a/1.jpg")
+        );
+        assert_eq!(
+            map.by_episode.get(&2).map(String::as_str),
+            Some("https://a/2.jpg")
+        );
         assert!(!map.by_episode.contains_key(&3));
         assert_eq!(map.by_episode.len(), 2);
     }
@@ -364,7 +372,10 @@ mod tests {
         resolver.ttl = Duration::ZERO;
 
         let map = resolver.resolve(1).expect("stale");
-        assert_eq!(map.by_episode.get(&1).map(String::as_str), Some("https://old/1.jpg"));
+        assert_eq!(
+            map.by_episode.get(&1).map(String::as_str),
+            Some("https://old/1.jpg")
+        );
     }
 
     #[test]

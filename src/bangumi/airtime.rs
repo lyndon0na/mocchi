@@ -1170,7 +1170,7 @@ mod tests {
         let (resolver, _dir) = resolver(Arc::clone(&source));
         let wanted = request("测试番", 2025, 12);
 
-        let first = resolver.resolve_many(&[wanted.clone()]);
+        let first = resolver.resolve_many(std::slice::from_ref(&wanted));
         let second = resolver.resolve_many(&[wanted]);
         assert_eq!(source.search_hits.load(Ordering::SeqCst), 1);
         assert_eq!(source.schedule_hits.load(Ordering::SeqCst), 1);
@@ -1197,7 +1197,7 @@ mod tests {
         );
         let wanted = request("测试番", 2025, 12);
 
-        let first = resolver.resolve_many(&[wanted.clone()]);
+        let first = resolver.resolve_many(std::slice::from_ref(&wanted));
         let second = resolver.resolve_many(&[wanted]);
         assert_eq!(source.search_hits.load(Ordering::SeqCst), 0);
         assert_eq!(source.media_hits.load(Ordering::SeqCst), 1);
@@ -1263,7 +1263,7 @@ mod tests {
         );
         let wanted = request("光阴之外 第二季", 2026, 52);
 
-        let first = resolver.resolve_many(&[wanted.clone()]);
+        let first = resolver.resolve_many(std::slice::from_ref(&wanted));
         assert_eq!(first[&1].media_id, 213356);
         assert_eq!(first[&1].airing_at(23.0), Some(1_800_000_000));
         assert_eq!(source.media_hits.load(Ordering::SeqCst), 1);
@@ -1284,7 +1284,7 @@ mod tests {
         let source = Arc::new(MockSource::new());
         let (resolver, _dir) = resolver(Arc::clone(&source));
         let mut wanted = request("测试番", 2025, 12);
-        resolver.resolve_many(&[wanted.clone()]);
+        resolver.resolve_many(std::slice::from_ref(&wanted));
 
         wanted.episodes = 13;
         *source.nodes.lock().expect("nodes") = vec![
@@ -1329,7 +1329,7 @@ mod tests {
         let source = Arc::new(MockSource::new());
         let (resolver, _dir) = resolver(Arc::clone(&source));
         let wanted = request("测试番", 2025, 12);
-        resolver.resolve_many(&[wanted.clone()]);
+        resolver.resolve_many(std::slice::from_ref(&wanted));
 
         let key = schedule_key(42);
         let mut cached = resolver
@@ -1357,7 +1357,9 @@ mod tests {
         let (resolver, _dir) = resolver(Arc::clone(&source));
         let wanted = request("测试番", 2025, 12);
 
-        assert!(resolver.resolve_many(&[wanted.clone()]).is_empty());
+        assert!(resolver
+            .resolve_many(std::slice::from_ref(&wanted))
+            .is_empty());
         assert!(resolver.resolve_many(&[wanted]).is_empty());
         assert_eq!(source.search_hits.load(Ordering::SeqCst), 1);
     }

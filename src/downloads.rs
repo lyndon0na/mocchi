@@ -1600,7 +1600,7 @@ fn release_title_key(name: &str) -> String {
     static TRAILING_QUALITY: OnceLock<Regex> = OnceLock::new();
 
     let base = name
-        .rsplit(|ch| ch == '/' || ch == '\\')
+        .rsplit(['/', '\\'])
         .next()
         .unwrap_or(name);
     let stem = match base.rsplit_once('.') {
@@ -1625,7 +1625,7 @@ fn release_title_key(name: &str) -> String {
         .get_or_init(|| Regex::new(r"(?i)[._\s-]+s\d{1,2}e\d{1,4}(?:v\d)?").unwrap())
         .replace_all(&cleaned, " ")
         .into_owned();
-    cleaned = cleaned.replace('.', " ").replace('_', " ");
+    cleaned = cleaned.replace(['.', '_'], " ");
     cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     cleaned = TRAILING_EPISODE
         .get_or_init(|| Regex::new(r"(?i)[\s._-]+(?:e|ep|episode)?\s*\d{1,4}(?:v\d)?$").unwrap())
@@ -1850,7 +1850,6 @@ mod tests {
             foreground: ForegroundTransfers {
                 bt_upload: true,
                 bt_upload_bytes_per_second: 128,
-                ..ForegroundTransfers::default()
             },
             download_limit_bps: None,
             upload_limit_bps: None,

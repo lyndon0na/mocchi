@@ -235,11 +235,7 @@ pub mod qobject {
 
         #[qinvokable]
         #[cxx_name = "updateAutoSources"]
-        fn update_auto_sources(
-            self: Pin<&mut Self>,
-            releases_json: QString,
-            search_pending: bool,
-        );
+        fn update_auto_sources(self: Pin<&mut Self>, releases_json: QString, search_pending: bool);
 
         /// 只把候选资源装进选源计划供面板预览，不开始播放，也不打断当前播放。
         #[qinvokable]
@@ -660,6 +656,12 @@ impl Default for PlayerRust {
 #[derive(Debug, Clone)]
 struct PlaybackContext {
     meta: PlaybackMeta,
+}
+
+struct BtDownloadTransfer {
+    session: BtSession,
+    events: Arc<Mutex<Vec<BtEvent>>>,
+    draft: DownloadDraft,
 }
 
 /// 一次新播放会话里与来源无关的 QML 可见状态。
@@ -2993,8 +2995,7 @@ impl qobject::Player {
                 Action::Waiting => {
                     rust.refresh_auto_props();
                     rust.error = QString::from(reason.as_str());
-                    rust.resolve_status =
-                        QString::from("当前资源不可用，继续检索其他来源…");
+                    rust.resolve_status = QString::from("当前资源不可用，继续检索其他来源…");
                     rust.status = rust.resolve_status.clone();
                     rust.resolving = true;
                     rust.resolve_deadline = None;
@@ -3042,8 +3043,7 @@ impl qobject::Player {
                             .map(|candidate| candidate.key.clone())
                             .collect::<HashSet<_>>();
                         for candidate in candidates {
-                            if plan.candidates.len()
-                                >= source_plan::max_candidates(AUTO_PLAN_LIMIT)
+                            if plan.candidates.len() >= source_plan::max_candidates(AUTO_PLAN_LIMIT)
                             {
                                 break;
                             }
@@ -3876,12 +3876,12 @@ impl qobject::Player {
 
     pub fn stop_keep_downloading(mut self: Pin<&mut Self>) {
         let transferred = self.as_mut().take_bt_for_download(true);
-        if let Some((session, events, draft)) = transferred {
+        if let Some(transfer) = transferred {
             let id = {
                 let mut manager = downloads::service()
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                manager.transfer(session, events, draft)
+                manager.transfer(transfer.session, transfer.events, transfer.draft)
             };
             eprintln!("[ani-qt] 退出播放器，已转入后台下载：{id}");
         }
@@ -3893,7 +3893,7 @@ impl qobject::Player {
     fn take_bt_for_download(
         mut self: Pin<&mut Self>,
         require_selected: bool,
-    ) -> Option<(BtSession, Arc<Mutex<Vec<BtEvent>>>, DownloadDraft)> {
+    ) -> Option<BtDownloadTransfer> {
         let mut rust = self.as_mut().rust_mut();
         if !rust.bt_active {
             return None;
@@ -3918,7 +3918,11 @@ impl qobject::Player {
         rust.bt_speed = 0;
         rust.bt_upload_speed = 0;
         rust.bt_note.clear();
-        Some((session, events, draft))
+        Some(BtDownloadTransfer {
+            session,
+            events,
+            draft,
+        })
     }
 
     pub fn play_download(mut self: Pin<&mut Self>, id: QString) {

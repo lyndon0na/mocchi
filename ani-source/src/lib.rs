@@ -23,8 +23,8 @@ mod rss;
 mod site;
 pub mod stream;
 pub mod subscription;
-pub mod webselector;
 mod title;
+pub mod webselector;
 
 pub use aggregate::{SourceProviders, Sources};
 pub use anibt::{AniBt, AniBtConfig, Provider, SearchOutcome};

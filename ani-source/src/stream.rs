@@ -170,8 +170,6 @@ pub fn playback_page_request(
     match factory_id {
         "kazumi" => crate::kazumi::playback_page_request(arguments, stream),
         "web-selector" => crate::webselector::playback_page_request(arguments, stream),
-        other => Err(SourceError::Parse(format!(
-            "不支持的流媒体页类型：{other}"
-        ))),
+        other => Err(SourceError::Parse(format!("不支持的流媒体页类型：{other}"))),
     }
 }

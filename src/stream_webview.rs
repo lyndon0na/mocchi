@@ -56,19 +56,17 @@ pub struct SniffTarget {
 }
 
 pub fn sniff(page_url: &str, headers: &[(String, String)]) -> Result<SniffTarget, SniffError> {
-    let url = CString::new(page_url)
-        .map_err(|_| SniffError::Unavailable)?;
-    let headers_json = serde_json::to_string(headers)
-        .map_err(|_| SniffError::Unavailable)?;
-    let headers_json = CString::new(headers_json)
-        .map_err(|_| SniffError::Unavailable)?;
-    let raw = unsafe {
-        ani_stream_webview_sniff(url.as_ptr(), headers_json.as_ptr(), SNIFF_TIMEOUT_MS)
-    };
+    let url = CString::new(page_url).map_err(|_| SniffError::Unavailable)?;
+    let headers_json = serde_json::to_string(headers).map_err(|_| SniffError::Unavailable)?;
+    let headers_json = CString::new(headers_json).map_err(|_| SniffError::Unavailable)?;
+    let raw =
+        unsafe { ani_stream_webview_sniff(url.as_ptr(), headers_json.as_ptr(), SNIFF_TIMEOUT_MS) };
     if raw.is_null() {
         return Err(SniffError::Unavailable);
     }
-    let text = unsafe { CStr::from_ptr(raw) }.to_string_lossy().into_owned();
+    let text = unsafe { CStr::from_ptr(raw) }
+        .to_string_lossy()
+        .into_owned();
     unsafe { ani_stream_webview_free(raw) };
     let response: SniffResponse = serde_json::from_str(&text)
         .map_err(|error| SniffError::Failed(format!("WebView 嗅探结果无效：{error}")))?;

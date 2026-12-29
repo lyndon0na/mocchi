@@ -1,4 +1,4 @@
-use cxx_qt_build::{CxxQtBuilder, QmlModule, QResource, QResources};
+use cxx_qt_build::{CxxQtBuilder, QResource, QResources, QmlModule};
 
 const QML_FILES: &[&str] = &[
     "qml/main.qml",
@@ -141,9 +141,7 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=assets/bangumi-mark.svg");
 
-    let mut module = QmlModule::new("io.ani")
-        .depend("QtQuick")
-        .depend("QtCore");
+    let mut module = QmlModule::new("io.ani").depend("QtQuick").depend("QtCore");
     for file in QML_FILES {
         module = module.qml_file(*file);
     }

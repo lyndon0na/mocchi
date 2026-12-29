@@ -233,7 +233,7 @@ pub fn resource_display_name(source: &str) -> String {
     }
     if lower.starts_with("http://") || lower.starts_with("https://") {
         let path = source
-            .split(|ch| ch == '?' || ch == '#')
+            .split(['?', '#'])
             .next()
             .unwrap_or(source);
         if let Some(name) = path.rsplit('/').find(|segment| !segment.is_empty()) {

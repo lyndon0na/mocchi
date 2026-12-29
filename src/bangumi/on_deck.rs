@@ -343,12 +343,8 @@ pub fn build_backlog(collections: &[CollectionCard], on_deck: &[OnDeckItem]) -> 
             name_cn: collection.subject.name_cn.clone(),
             cover: collection.subject.cover.clone(),
             nsfw: collection.subject.nsfw,
-            air_status: air_status_at(
-                &collection.subject.date,
-                collection.subject.eps,
-                &today,
-            )
-            .to_owned(),
+            air_status: air_status_at(&collection.subject.date, collection.subject.eps, &today)
+                .to_owned(),
             ep_status: collection.ep_status.max(0),
             eps: collection.subject.eps,
             updated_at: collection.updated_at.clone(),

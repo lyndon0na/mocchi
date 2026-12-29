@@ -168,10 +168,12 @@ fn from_releases_with_stream_limit(
         if !*is_stream {
             continue;
         }
-        let bucket = *group_index.entry(plan.group_key.clone()).or_insert_with(|| {
-            group_buckets.push((plan.group_key.clone(), Vec::new()));
-            group_buckets.len() - 1
-        });
+        let bucket = *group_index
+            .entry(plan.group_key.clone())
+            .or_insert_with(|| {
+                group_buckets.push((plan.group_key.clone(), Vec::new()));
+                group_buckets.len() - 1
+            });
         group_buckets[bucket].1.push(index);
     }
     let mut selected = HashSet::new();
@@ -496,11 +498,7 @@ mod tests {
             stream_release("sub:test:b", "line-b"),
         ];
         for index in 0..3 {
-            let mut magnet = release(
-                &format!("{index:040x}"),
-                "INTERNAL",
-                "",
-            );
+            let mut magnet = release(&format!("{index:040x}"), "INTERNAL", "");
             magnet.title = format!("Magnet {index}");
             releases.push(magnet);
         }

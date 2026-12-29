@@ -457,7 +457,6 @@ impl Worker {
                 let handles: Vec<_> = pending
                     .into_iter()
                     .map(|(index, magnet, episode)| {
-                        let client = client;
                         scope.spawn(move || {
                             (
                                 index,

@@ -217,9 +217,11 @@ impl BrowseQuery {
         BrowseFilter {
             subject_types: vec![2],
             meta_tags,
-            tag: (!tag.is_empty())
-                .then(|| vec![tag.to_owned()])
-                .unwrap_or_default(),
+            tag: if tag.is_empty() {
+                Vec::new()
+            } else {
+                vec![tag.to_owned()]
+            },
             air_date: air_date_filter(self.year_from, self.year_to, self.season),
             // Bangumi 搜索的 nsfw=true 表示“只看 R18”，不是“包含 R18”；
             // 需要同时显示普通与 R18 条目时应省略该字段。
@@ -261,19 +263,11 @@ where
 struct PublicSubject {
     #[serde(default, deserialize_with = "null_as_default")]
     id: i32,
-    #[serde(
-        default,
-        rename = "type",
-        deserialize_with = "null_as_default"
-    )]
+    #[serde(default, rename = "type", deserialize_with = "null_as_default")]
     subject_type: i32,
     #[serde(default, deserialize_with = "null_as_default")]
     name: String,
-    #[serde(
-        default,
-        rename = "name_cn",
-        deserialize_with = "null_as_default"
-    )]
+    #[serde(default, rename = "name_cn", deserialize_with = "null_as_default")]
     name_cn: String,
     #[serde(default, deserialize_with = "null_as_default")]
     summary: String,
@@ -497,7 +491,11 @@ impl PrivateSubjectCharacter {
             id: self.character.id,
             name: self.character.name,
             name_cn: self.character.name_cn,
-            role: if self.role > 0 { self.role } else { self.character.role },
+            role: if self.role > 0 {
+                self.role
+            } else {
+                self.character.role
+            },
             avatar: self.character.images.avatar().to_owned(),
             casts,
         }
@@ -2382,7 +2380,10 @@ mod tests {
         assert_eq!(characters.total, 1);
         assert_eq!(characters.data[0].id, 7);
         assert_eq!(characters.data[0].name_cn, "爱丽丝");
-        assert_eq!(characters.data[0].avatar, "https://example.invalid/alice.jpg");
+        assert_eq!(
+            characters.data[0].avatar,
+            "https://example.invalid/alice.jpg"
+        );
         assert_eq!(characters.data[0].casts, vec!["葵", "Aoi EN"]);
 
         let relations_items = client

@@ -16,8 +16,8 @@ pub struct Config {
 impl Config {
     pub fn from_env() -> Self {
         let cache_root = ani_xdg::env_path("ANI_BT_CACHE_DIR").unwrap_or_else(ani_xdg::cache_dir);
-        let download_dir = ani_xdg::env_path("ANI_BT_DOWNLOAD_DIR")
-            .unwrap_or_else(|| cache_root.join("bt"));
+        let download_dir =
+            ani_xdg::env_path("ANI_BT_DOWNLOAD_DIR").unwrap_or_else(|| cache_root.join("bt"));
         let meta_dir = cache_root.join("meta");
         let subtitle_dir = cache_root.join("subs");
         let subtitle_tags = std::env::var("ANI_SUB_LANG")

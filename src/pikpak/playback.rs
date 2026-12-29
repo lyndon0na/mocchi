@@ -169,9 +169,7 @@ impl MagnetCache {
     }
 
     fn file_id(&mut self, file: &MagnetFile) -> Option<String> {
-        let Some(key) = file_key(file) else {
-            return None;
-        };
+        let key = file_key(file)?;
         let now = now_secs();
         let cached = self
             .files
@@ -294,7 +292,7 @@ impl MagnetCache {
             .filter(|entry| !entry.key.is_empty() && !entry.id.is_empty())
             .filter(|entry| now.saturating_sub(entry.saved_at) < ttl)
             .collect();
-        files.sort_by(|left, right| right.saved_at.cmp(&left.saved_at));
+        files.sort_by_key(|entry| std::cmp::Reverse(entry.saved_at));
         files.truncate(FILE_CACHE_LIMIT);
         self.files = files
             .into_iter()
@@ -315,7 +313,7 @@ impl MagnetCache {
             .filter(|entry| !entry.key.is_empty() && !entry.file_id.is_empty())
             .filter(|entry| now.saturating_sub(entry.saved_at) < ttl)
             .collect();
-        resolved.sort_by(|left, right| right.saved_at.cmp(&left.saved_at));
+        resolved.sort_by_key(|entry| std::cmp::Reverse(entry.saved_at));
         resolved.truncate(FILE_CACHE_LIMIT);
         self.resolved = resolved
             .into_iter()
@@ -356,7 +354,7 @@ impl MagnetCache {
                 saved_at: entry.saved_at,
             })
             .collect();
-        files.sort_by(|left, right| right.saved_at.cmp(&left.saved_at));
+        files.sort_by_key(|entry| std::cmp::Reverse(entry.saved_at));
         files.truncate(FILE_CACHE_LIMIT);
 
         let mut resolved: Vec<StoredResolvedFile> = self
@@ -370,7 +368,7 @@ impl MagnetCache {
                 saved_at: entry.saved_at,
             })
             .collect();
-        resolved.sort_by(|left, right| right.saved_at.cmp(&left.saved_at));
+        resolved.sort_by_key(|entry| std::cmp::Reverse(entry.saved_at));
         resolved.truncate(FILE_CACHE_LIMIT);
 
         let store = FileStore {

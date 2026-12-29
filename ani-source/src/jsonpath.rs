@@ -84,8 +84,7 @@ fn parse_step(input: &str) -> (Step, &str) {
     if let Some(rest) = input.strip_prefix('.') {
         let end = rest
             .find(|character: char| {
-                !(character.is_ascii_alphanumeric()
-                    || matches!(character, '_' | '-' | '$'))
+                !(character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '$'))
             })
             .unwrap_or(rest.len());
         let key = &rest[..end];
@@ -203,9 +202,6 @@ mod tests {
             Some("Synthetic")
         );
         assert_eq!(select_string(&root, "$.price$").as_deref(), Some("12"));
-        assert_eq!(
-            select_string(&root, "$['it\\'s']").as_deref(),
-            Some("true")
-        );
+        assert_eq!(select_string(&root, "$['it\\'s']").as_deref(), Some("true"));
     }
 }

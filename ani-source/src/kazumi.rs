@@ -336,7 +336,9 @@ fn parse_api_search_config(rule: &KazumiRule) -> ApiSearchConfig {
     let request_value = object
         .get("request")
         .filter(|value| value.is_object())
-        .or_else(|| value.filter(|value| value.as_object().is_some_and(|obj| obj.contains_key("url"))));
+        .or_else(|| {
+            value.filter(|value| value.as_object().is_some_and(|obj| obj.contains_key("url")))
+        });
     let request = parse_api_request(request_value);
     ApiSearchConfig {
         request,
@@ -408,7 +410,9 @@ fn parse_api_chapter_config(rule: &KazumiRule) -> ApiChapterConfig {
     let request_value = object
         .get("request")
         .filter(|value| value.is_object())
-        .or_else(|| value.filter(|value| value.as_object().is_some_and(|obj| obj.contains_key("url"))));
+        .or_else(|| {
+            value.filter(|value| value.as_object().is_some_and(|obj| obj.contains_key("url")))
+        });
     let request = parse_api_request(request_value);
     let format = object
         .get("format")
@@ -515,8 +519,7 @@ impl AntiCrawlerConfig {
                     .is_some_and(|regex| regex.is_match(body)),
                 _ => {
                     let html = Html::parse_document(body);
-                    eval_xpath_nonempty(html.root_element(), &self.detect_value)
-                        .unwrap_or(false)
+                    eval_xpath_nonempty(html.root_element(), &self.detect_value).unwrap_or(false)
                 }
             };
         }
@@ -566,7 +569,9 @@ pub fn build_provider(
         validate_api_path(&config.name_path, "searchApiConfig.namePath")?;
         validate_api_path(&config.source_path, "searchApiConfig.sourcePath")?;
         if !config.source_template.is_empty() && !config.source_template.contains("@source") {
-            return Err(parse_error("searchApiConfig.sourceTemplate 必须引用 @source"));
+            return Err(parse_error(
+                "searchApiConfig.sourceTemplate 必须引用 @source",
+            ));
         }
     } else if rule.search_url().is_empty() {
         return Err(parse_error("Kazumi 规则缺少 searchURL"));
@@ -589,7 +594,10 @@ pub fn build_provider(
         }
         if config.format == "delimited" {
             validate_api_path(&config.road_names_path, "chapterApiConfig.roadNamesPath")?;
-            validate_api_path(&config.road_episodes_path, "chapterApiConfig.roadEpisodesPath")?;
+            validate_api_path(
+                &config.road_episodes_path,
+                "chapterApiConfig.roadEpisodesPath",
+            )?;
             if config.road_separator.is_empty()
                 || config.episode_separator.is_empty()
                 || config.field_separator.is_empty()
@@ -604,7 +612,10 @@ pub fn build_provider(
                 validate_api_path(&config.road_name_path, "chapterApiConfig.roadNamePath")?;
             }
             validate_api_path(&config.episodes_path, "chapterApiConfig.episodesPath")?;
-            validate_api_path(&config.episode_name_path, "chapterApiConfig.episodeNamePath")?;
+            validate_api_path(
+                &config.episode_name_path,
+                "chapterApiConfig.episodeNamePath",
+            )?;
             if !config.episode_url_path.is_empty() {
                 validate_api_path(&config.episode_url_path, "chapterApiConfig.episodeUrlPath")?;
             }
@@ -791,7 +802,8 @@ impl KazumiProvider {
         if name_expression.is_empty() || result_expression.is_empty() {
             return Err(parse_error("Kazumi 规则缺少 searchName / searchResult"));
         }
-        let keyword_encoded = url::form_urlencoded::byte_serialize(keyword.as_bytes()).collect::<String>();
+        let keyword_encoded =
+            url::form_urlencoded::byte_serialize(keyword.as_bytes()).collect::<String>();
         let template = self.rule.search_url();
         if template.is_empty() {
             return Err(parse_error("Kazumi 规则缺少 searchURL"));
@@ -815,7 +827,11 @@ impl KazumiProvider {
                 form.append_pair(&key, &value);
             }
             body = Some(form.finish());
-            upsert_header(&mut headers, "Content-Type", "application/x-www-form-urlencoded");
+            upsert_header(
+                &mut headers,
+                "Content-Type",
+                "application/x-www-form-urlencoded",
+            );
         }
         let response = http_send(
             &self.agent,
@@ -929,11 +945,7 @@ impl KazumiProvider {
             if !roads_expression.is_empty() {
                 return Err(parse_error("Kazumi 规则没有解析出播放线路"));
             }
-            let episodes = parse_chapter_episodes(
-                root,
-                &result_expression,
-                &base_url,
-            )?;
+            let episodes = parse_chapter_episodes(root, &result_expression, &base_url)?;
             if episodes.is_empty() {
                 return Err(parse_error("Kazumi 规则没有解析出可播放的剧集"));
             }
@@ -981,25 +993,14 @@ impl KazumiProvider {
             .map_err(|error| parse_error(format!("Kazumi API 响应不是合法 JSON：{error}")))?;
         let mut root_variables = variables;
         for (key, path) in &config.variables {
-            let value = jsonpath::select_string(&document, path).ok_or_else(|| {
-                parse_error(format!("章节响应变量 {key} 未匹配到值：{path}"))
-            })?;
+            let value = jsonpath::select_string(&document, path)
+                .ok_or_else(|| parse_error(format!("章节响应变量 {key} 未匹配到值：{path}")))?;
             root_variables.insert(key.clone(), Value::String(value));
         }
         if config.format == "delimited" {
-            parse_delimited_chapters(
-                &document,
-                &config,
-                &root_variables,
-                &self.rule.base_url(),
-            )
+            parse_delimited_chapters(&document, &config, &root_variables, &self.rule.base_url())
         } else {
-            parse_nested_chapters(
-                &document,
-                &config,
-                &root_variables,
-                &self.rule.base_url(),
-            )
+            parse_nested_chapters(&document, &config, &root_variables, &self.rule.base_url())
         }
     }
 
@@ -1039,13 +1040,8 @@ impl KazumiProvider {
                     headers: Vec::new(),
                 };
                 let title = format!("{} · {}", subject.name, episode.name);
-                let mut release = stream_release(
-                    self.rule.name(),
-                    &title,
-                    Some(number),
-                    &road.name,
-                    stream,
-                );
+                let mut release =
+                    stream_release(self.rule.name(), &title, Some(number), &road.name, stream);
                 if let Some(range_key) = matched.range_key {
                     release.episode_key = range_key;
                 }
@@ -1208,7 +1204,9 @@ fn parse_delimited_chapters(
         return Err(parse_error("Kazumi API 没有解析出可播放的剧集"));
     }
     let road_names: Vec<&str> = names_text.split(config.road_separator.as_str()).collect();
-    let groups: Vec<&str> = episodes_text.split(config.road_separator.as_str()).collect();
+    let groups: Vec<&str> = episodes_text
+        .split(config.road_separator.as_str())
+        .collect();
     let mut roads = Vec::new();
     for (road_index, group) in groups.iter().enumerate() {
         let mut episodes = Vec::new();
@@ -1288,9 +1286,7 @@ fn resolve_api_episode_url(
     variables.insert("episodeNumber".to_owned(), json!(episode_index + 1));
     let rendered_path = render_template(page.url.trim(), &variables, true)?;
     let mut url = Url::parse(&rendered_path)
-        .or_else(|_| {
-            Url::parse(base_url).and_then(|base| base.join(&rendered_path))
-        })
+        .or_else(|_| Url::parse(base_url).and_then(|base| base.join(&rendered_path)))
         .map_err(|error| parse_error(format!("剧集页面 URL 无效：{error}")))?;
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
         return Err(parse_error(format!(
@@ -1836,9 +1832,7 @@ fn render_template(
         let previous_valid = template[..at]
             .chars()
             .next_back()
-            .is_none_or(|character| {
-                !(character.is_ascii_alphanumeric() || character == '_')
-            });
+            .is_none_or(|character| !(character.is_ascii_alphanumeric() || character == '_'));
         let after = &template[at + 1..];
         let first_valid = after
             .chars()
@@ -2089,8 +2083,9 @@ fn is_extra_label(label: &str) -> bool {
             matches!(
                 token,
                 "pv" | "sp" | "op" | "ed" | "ova" | "oad" | "ncop" | "nced" | "trailer"
-            )
-                || ["pv", "sp", "op", "ed", "ova", "oad"].into_iter().any(|prefix| {
+            ) || ["pv", "sp", "op", "ed", "ova", "oad"]
+                .into_iter()
+                .any(|prefix| {
                     token.strip_prefix(prefix).is_some_and(|rest| {
                         !rest.is_empty() && rest.chars().all(|character| character.is_ascii_digit())
                     })
@@ -2126,9 +2121,10 @@ impl<'a> XMatch<'a> {
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Element(left), Self::Element(right)) => left == right,
-            (Self::Attr(left, left_name, left_value), Self::Attr(right, right_name, right_value)) => {
-                left == right && left_name == right_name && left_value == right_value
-            }
+            (
+                Self::Attr(left, left_name, left_value),
+                Self::Attr(right, right_name, right_value),
+            ) => left == right && left_name == right_name && left_value == right_value,
             (Self::Text(left, left_text), Self::Text(right, right_text)) => {
                 left == right && left_text == right_text
             }
@@ -2449,12 +2445,7 @@ fn apply_xpath_step<'a>(
                 };
                 let mut contexts = vec![element];
                 if step.descendant {
-                    contexts.extend(
-                        element
-                            .descendants()
-                            .skip(1)
-                            .filter_map(ElementRef::wrap),
-                    );
+                    contexts.extend(element.descendants().skip(1).filter_map(ElementRef::wrap));
                 }
                 for context in contexts {
                     if name == "*" {
@@ -2471,11 +2462,7 @@ fn apply_xpath_step<'a>(
                     } else if let Some(attribute_value) = context.attr(name) {
                         push_unique(
                             &mut matches,
-                            XMatch::Attr(
-                                context,
-                                name.clone(),
-                                attribute_value.to_owned(),
-                            ),
+                            XMatch::Attr(context, name.clone(), attribute_value.to_owned()),
                         );
                     }
                 }
@@ -2490,18 +2477,10 @@ fn apply_xpath_step<'a>(
                 };
                 let mut contexts = vec![element];
                 if step.descendant {
-                    contexts.extend(
-                        element
-                            .descendants()
-                            .skip(1)
-                            .filter_map(ElementRef::wrap),
-                    );
+                    contexts.extend(element.descendants().skip(1).filter_map(ElementRef::wrap));
                 }
                 for context in contexts {
-                    push_unique(
-                        &mut matches,
-                        XMatch::Text(context, element_text(context)),
-                    );
+                    push_unique(&mut matches, XMatch::Text(context, element_text(context)));
                 }
             }
             return Ok(matches);
@@ -2540,7 +2519,11 @@ fn axis_candidates<'a>(
 ) -> Result<Vec<ElementRef<'a>>, SourceError> {
     match axis {
         "self" => Ok(vec![element]),
-        "parent" => Ok(element.parent().and_then(ElementRef::wrap).into_iter().collect()),
+        "parent" => Ok(element
+            .parent()
+            .and_then(ElementRef::wrap)
+            .into_iter()
+            .collect()),
         "child" => Ok(element.children().filter_map(ElementRef::wrap).collect()),
         "descendant" => Ok(element
             .descendants()
@@ -2676,9 +2659,7 @@ fn eval_xpath_predicate(
         if let Some(body) = strip_function_call(predicate, function) {
             let args = split_top_level(body, ',');
             if args.len() != 2 {
-                return Err(parse_error(format!(
-                    "XPath 函数参数无效：{predicate}"
-                )));
+                return Err(parse_error(format!("XPath 函数参数无效：{predicate}")));
             }
             let left = eval_predicate_operand(element, args[0], position, length);
             let right = eval_predicate_operand(element, args[1], position, length);
@@ -2779,14 +2760,9 @@ fn split_top_level_keyword<'a>(input: &'a str, keyword: &str) -> Option<Vec<&'a 
                 index += 1;
             }
             _ if depth == 0 && index + keyword_chars.len() <= entries.len() => {
-                let matched = keyword_chars
-                    .iter()
-                    .enumerate()
-                    .all(|(offset, expected)| {
-                        entries[index + offset]
-                            .1
-                            .eq_ignore_ascii_case(expected)
-                    });
+                let matched = keyword_chars.iter().enumerate().all(|(offset, expected)| {
+                    entries[index + offset].1.eq_ignore_ascii_case(expected)
+                });
                 if matched {
                     parts.push(input[start..byte_index].trim());
                     index += keyword_chars.len();
@@ -3082,8 +3058,7 @@ mod tests {
             episode_separator: "#".to_owned(),
             field_separator: "$".to_owned(),
             episode_page: Some(ApiEpisodePageConfig {
-                url: "https://example.test/play/@source-@episodeNumber-@roadNumber.html"
-                    .to_owned(),
+                url: "https://example.test/play/@source-@episodeNumber-@roadNumber.html".to_owned(),
                 query: Vec::new(),
             }),
             ..ApiChapterConfig::default()
@@ -3094,13 +3069,9 @@ mod tests {
         });
         let mut variables = HashMap::new();
         variables.insert("source".to_owned(), json!("42"));
-        let roads = parse_delimited_chapters(
-            &document,
-            &config,
-            &variables,
-            "https://example.test/",
-        )
-        .expect("chapters");
+        let roads =
+            parse_delimited_chapters(&document, &config, &variables, "https://example.test/")
+                .expect("chapters");
         assert_eq!(roads.len(), 1);
         assert_eq!(roads[0].name, "线路A");
         assert_eq!(roads[0].episodes.len(), 2);
