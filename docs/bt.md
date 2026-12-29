@@ -6,8 +6,9 @@
 ## 开始播放
 
 播放页顶栏点「磁力播放」，粘贴 `magnet:?xt=urn:btih:…` 或
-`http(s)://…torrent` 即可。磁力优先 PikPak，失败回退 BT；`.torrent` URL 直接
-走 BT。也可以直接从命令行启动：
+`http(s)://…torrent` 即可。开启「优先通过 PikPak 播放」时，磁力优先秒传，失败
+回退 BT；默认关闭时磁力直接走 BT。`.torrent` URL 始终直接走 BT。也可以直接从
+命令行启动：
 
 ```sh
 ./target/debug/mocchi 'magnet:?xt=urn:btih:...'

@@ -334,7 +334,7 @@ QtObject {
                             title: "优先通过 PikPak 播放",
                             description: "关闭后保留账号。",
                             checked: function () {
-                                return catalog.backend ? catalog.backend.pikpakEnabled : true
+                                return catalog.backend ? catalog.backend.pikpakEnabled : false
                             },
                             set: function (value) {
                                 if (catalog.backend)

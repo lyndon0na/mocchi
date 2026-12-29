@@ -68,7 +68,7 @@ pub struct PlayerPrefs {
     #[serde(default)]
     pub episode_grid: bool,
     /// 是否优先使用 PikPak 秒传取链；关闭后磁力一律走 BT。
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub pikpak_enabled: bool,
     /// 是否在 Bangumi 搜索、探索与筛选浏览中显示 NSFW 条目。
     #[serde(default = "default_true")]
@@ -114,7 +114,7 @@ impl Default for PlayerPrefs {
             local_watch_uncollected: true,
             auto_play_next: true,
             episode_grid: false,
-            pikpak_enabled: true,
+            pikpak_enabled: false,
             show_nsfw: true,
             nsfw_blur: true,
             download_limit_kbps: 0,
@@ -379,7 +379,7 @@ mod tests {
     }
 
     #[test]
-    fn old_prefs_enable_new_switches_by_default() {
+    fn old_prefs_fill_new_switches_with_current_defaults() {
         let dir = std::env::temp_dir().join(format!("mocchi-prefs-old-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("dir");
@@ -395,7 +395,7 @@ mod tests {
         assert!(prefs.local_watch_uncollected);
         assert!(prefs.auto_play_next);
         assert!(!prefs.episode_grid);
-        assert!(prefs.pikpak_enabled);
+        assert!(!prefs.pikpak_enabled);
         assert!(prefs.show_nsfw);
         assert!(prefs.nsfw_blur);
         assert_eq!(prefs.download_limit_kbps, 0);
