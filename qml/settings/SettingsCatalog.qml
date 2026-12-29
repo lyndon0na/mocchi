@@ -383,9 +383,11 @@ QtObject {
                 var total = 0
                 var keys = ["anibtEnabled", "animegardenEnabled", "mikanByIdEnabled",
                             "dmhyEnabled", "mikanEnabled", "nyaaEnabled"]
-                for (var i = 0; i < keys.length; ++i) {
-                    if (catalog.source && catalog.source[keys[i]])
-                        ++total
+                if (catalog.source && catalog.source.builtinSourcesEnabled) {
+                    for (var i = 0; i < keys.length; ++i) {
+                        if (catalog.source[keys[i]])
+                            ++total
+                    }
                 }
                 var pluginTotal = 0
                 if (catalog.source && catalog.source.kazumiEnabled) {
@@ -418,11 +420,29 @@ QtObject {
                     rows: [
                         {
                             kind: "switch",
+                            span: true,
+                            title: "启用内置源",
+                            description: "关闭后停用全部内置源，保留各站点开关。",
+                            checked: function () {
+                                return catalog.source
+                                    ? catalog.source.builtinSourcesEnabled : true
+                            },
+                            set: function (value) {
+                                if (catalog.source)
+                                    catalog.source.setBuiltinSourcesEnabled(value)
+                            }
+                        },
+                        {
+                            kind: "switch",
                             card: true,
                             tag: "内置",
                             title: "AniBT",
                             meta: "Bangumi ID · 字幕组资源",
                             link: "https://anibt.net",
+                            enabled: function () {
+                                return catalog.source
+                                    ? catalog.source.builtinSourcesEnabled : true
+                            },
                             checked: function () {
                                 return catalog.source ? catalog.source.anibtEnabled : true
                             },
@@ -438,6 +458,10 @@ QtObject {
                             title: "AnimeGarden",
                             meta: "Bangumi ID · 花园 / 萌番组",
                             link: "https://animes.garden",
+                            enabled: function () {
+                                return catalog.source
+                                    ? catalog.source.builtinSourcesEnabled : true
+                            },
                             checked: function () {
                                 return catalog.source ? catalog.source.animegardenEnabled : true
                             },
@@ -453,6 +477,10 @@ QtObject {
                             title: "Mikan",
                             meta: "Mikan 条目 ID · 整季 RSS",
                             link: "https://mikanani.me",
+                            enabled: function () {
+                                return catalog.source
+                                    ? catalog.source.builtinSourcesEnabled : true
+                            },
                             checked: function () {
                                 return catalog.source ? catalog.source.mikanByIdEnabled : true
                             },
@@ -468,6 +496,10 @@ QtObject {
                             title: "动漫花园",
                             meta: "标题搜索 · 备用源",
                             link: "https://share.dmhy.org",
+                            enabled: function () {
+                                return catalog.source
+                                    ? catalog.source.builtinSourcesEnabled : true
+                            },
                             checked: function () {
                                 return catalog.source ? catalog.source.dmhyEnabled : false
                             },
@@ -483,6 +515,10 @@ QtObject {
                             title: "Mikan",
                             meta: "标题搜索 · 备用源",
                             link: "https://mikanani.me",
+                            enabled: function () {
+                                return catalog.source
+                                    ? catalog.source.builtinSourcesEnabled : true
+                            },
                             checked: function () {
                                 return catalog.source ? catalog.source.mikanEnabled : false
                             },
@@ -498,6 +534,10 @@ QtObject {
                             title: "Nyaa",
                             meta: "标题搜索 · 备用源",
                             link: "https://nyaa.si",
+                            enabled: function () {
+                                return catalog.source
+                                    ? catalog.source.builtinSourcesEnabled : true
+                            },
                             checked: function () {
                                 return catalog.source ? catalog.source.nyaaEnabled : false
                             },

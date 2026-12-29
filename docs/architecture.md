@@ -342,7 +342,7 @@ QML 只画控制条、标题、加载环等 2D 内容；窗口背景透明，视
 | 文件 | 内容 |
 | --- | --- |
 | `player.json` | 音量、静音、倍速、字幕样式、语言偏好等 |
-| `source-prefs.json` | 内置搜源站与扩展源总开关 |
+| `source-prefs.json` | 内置源总开关与站点开关、扩展源总开关 |
 | `source-kazumi-plugins.json` | Kazumi 规则插件、仓库订阅、启用状态与最近错误 |
 | `source-subscriptions.json` | Animeko 订阅地址、成功快照、源开关与最近错误 |
 

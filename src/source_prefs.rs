@@ -15,6 +15,9 @@ fn default_true() -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourcePrefs {
+    /// 内置源总开关：关闭时只停用，不覆盖各站点的单独开关。
+    #[serde(default = "default_true")]
+    pub builtin: bool,
     /// 旧文件没有这些字段时按主源开启处理。
     #[serde(default = "default_true")]
     pub anibt: bool,
@@ -35,6 +38,7 @@ pub struct SourcePrefs {
 impl Default for SourcePrefs {
     fn default() -> Self {
         Self {
+            builtin: true,
             anibt: true,
             animegarden: true,
             mikan_by_id: true,
@@ -48,7 +52,7 @@ impl Default for SourcePrefs {
 }
 
 impl SourcePrefs {
-    pub fn providers(&self) -> SourceProviders {
+    pub fn configured_providers(&self) -> SourceProviders {
         SourceProviders {
             anibt: self.anibt,
             animegarden: self.animegarden,
@@ -56,6 +60,20 @@ impl SourcePrefs {
             dmhy: self.dmhy,
             mikan: self.mikan,
             nyaa: self.nyaa,
+        }
+    }
+
+    pub fn providers(&self) -> SourceProviders {
+        if self.builtin {
+            return self.configured_providers();
+        }
+        SourceProviders {
+            anibt: false,
+            animegarden: false,
+            mikan_by_id: false,
+            dmhy: false,
+            mikan: false,
+            nyaa: false,
         }
     }
 }
@@ -123,6 +141,7 @@ mod tests {
         let path = dir.join("source-prefs.json");
         let mut store = SourcePrefsStore::at(path.clone());
         assert_eq!(store.prefs(), &SourcePrefs::default());
+        assert!(store.prefs().builtin);
         assert!(!store.prefs().providers().dmhy);
         assert!(store.prefs().providers().anibt);
         assert!(store.prefs().kazumi);
@@ -130,6 +149,7 @@ mod tests {
 
         store
             .save(SourcePrefs {
+                builtin: false,
                 anibt: false,
                 animegarden: true,
                 mikan_by_id: true,
@@ -144,6 +164,7 @@ mod tests {
         assert_eq!(
             reloaded.prefs(),
             &SourcePrefs {
+                builtin: false,
                 anibt: false,
                 animegarden: true,
                 mikan_by_id: true,
@@ -154,6 +175,8 @@ mod tests {
                 animeko: false,
             }
         );
+        assert!(!reloaded.prefs().providers().animegarden);
+        assert!(reloaded.prefs().configured_providers().animegarden);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -180,6 +203,7 @@ mod tests {
         )
         .expect("write");
         let prefs = SourcePrefsStore::at(path).prefs().clone();
+        assert!(prefs.builtin);
         assert!(prefs.anibt);
         assert!(prefs.animegarden);
         assert!(prefs.mikan_by_id);
@@ -187,5 +211,26 @@ mod tests {
         assert!(prefs.kazumi);
         assert!(prefs.animeko);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn builtin_switch_gates_providers_without_clearing_site_choices() {
+        let prefs = SourcePrefs {
+            builtin: false,
+            anibt: true,
+            animegarden: false,
+            mikan_by_id: true,
+            dmhy: true,
+            mikan: false,
+            nyaa: false,
+            kazumi: true,
+            animeko: true,
+        };
+        assert!(!prefs.providers().anibt);
+        assert!(!prefs.providers().mikan_by_id);
+        assert!(!prefs.providers().dmhy);
+        assert!(prefs.configured_providers().anibt);
+        assert!(prefs.configured_providers().mikan_by_id);
+        assert!(prefs.configured_providers().dmhy);
     }
 }

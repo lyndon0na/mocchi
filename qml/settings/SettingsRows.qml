@@ -10,7 +10,25 @@ ColumnLayout {
     property var catalog
     property var theme
 
-    readonly property int rowCount: rows ? rows.length : 0
+    readonly property var spanRows: {
+        var result = []
+        var sourceRows = root.rows || []
+        for (var i = 0; i < sourceRows.length; ++i) {
+            if (sourceRows[i] && sourceRows[i].span)
+                result.push(sourceRows[i])
+        }
+        return result
+    }
+    readonly property var gridRows: {
+        var result = []
+        var sourceRows = root.rows || []
+        for (var i = 0; i < sourceRows.length; ++i) {
+            if (sourceRows[i] && !sourceRows[i].span)
+                result.push(sourceRows[i])
+        }
+        return result
+    }
+    readonly property int rowCount: gridRows ? gridRows.length : 0
     readonly property int effectiveColumns: {
         if (columns <= 1 || rowCount <= 1)
             return 1
@@ -27,6 +45,19 @@ ColumnLayout {
 
     spacing: 16
 
+    Repeater {
+        model: root.spanRows
+
+        delegate: SettingsRow {
+            required property var modelData
+
+            Layout.fillWidth: true
+            rowData: modelData
+            catalog: root.catalog
+            theme: root.theme
+        }
+    }
+
     Item {
         Layout.fillWidth: true
         visible: root.effectiveColumns > 1
@@ -39,7 +70,7 @@ ColumnLayout {
             spacing: root.spacing
 
             Repeater {
-                model: root.effectiveColumns > 1 ? root.rows : []
+                model: root.effectiveColumns > 1 ? root.gridRows : []
 
                 delegate: SettingsRow {
                     required property var modelData
@@ -54,7 +85,7 @@ ColumnLayout {
     }
 
     Repeater {
-        model: root.effectiveColumns > 1 ? [] : root.rows
+        model: root.effectiveColumns > 1 ? [] : root.gridRows
 
         delegate: SettingsRow {
             required property var modelData

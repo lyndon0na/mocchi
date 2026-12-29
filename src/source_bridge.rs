@@ -72,6 +72,7 @@ pub mod qobject {
         #[qproperty(bool, dmhy_enabled, cxx_name = "dmhyEnabled", READ, NOTIFY = changed)]
         #[qproperty(bool, mikan_enabled, cxx_name = "mikanEnabled", READ, NOTIFY = changed)]
         #[qproperty(bool, nyaa_enabled, cxx_name = "nyaaEnabled", READ, NOTIFY = changed)]
+        #[qproperty(bool, builtin_sources_enabled, cxx_name = "builtinSourcesEnabled", READ, NOTIFY = changed)]
         #[qproperty(bool, kazumi_enabled, cxx_name = "kazumiEnabled", READ, NOTIFY = changed)]
         #[qproperty(bool, animeko_enabled, cxx_name = "animekoEnabled", READ, NOTIFY = changed)]
         type Source = super::SourceRust;
@@ -90,6 +91,10 @@ pub mod qobject {
 
         #[qinvokable]
         fn clear(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "setBuiltinSourcesEnabled"]
+        fn set_builtin_sources_enabled(self: Pin<&mut Self>, enabled: bool);
 
         #[qinvokable]
         #[cxx_name = "setDmhyEnabled"]
@@ -211,6 +216,7 @@ pub struct SourceRust {
     generation: u64,
     prefs: crate::source_prefs::SourcePrefsStore,
     enabled: SourceProviders,
+    builtin_sources_enabled: bool,
     anibt_enabled: bool,
     animegarden_enabled: bool,
     mikan_by_id_enabled: bool,
@@ -312,6 +318,25 @@ enum SourceSwitch {
     Nyaa,
 }
 
+fn prefs_from_state(
+    enabled: SourceProviders,
+    builtin_sources_enabled: bool,
+    kazumi_enabled: bool,
+    animeko_enabled: bool,
+) -> crate::source_prefs::SourcePrefs {
+    crate::source_prefs::SourcePrefs {
+        builtin: builtin_sources_enabled,
+        anibt: enabled.anibt,
+        animegarden: enabled.animegarden,
+        mikan_by_id: enabled.mikan_by_id,
+        dmhy: enabled.dmhy,
+        mikan: enabled.mikan,
+        nyaa: enabled.nyaa,
+        kazumi: kazumi_enabled,
+        animeko: animeko_enabled,
+    }
+}
+
 impl Default for SourceRust {
     fn default() -> Self {
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -325,7 +350,8 @@ impl Default for SourceRust {
         let kazumi_subscriptions_json = worker.kazumi_subscriptions_json();
         let subscriptions_json = worker.subscription_snapshot_json();
         let sender = spawn(Arc::clone(&events), worker);
-        let enabled = prefs.prefs().providers();
+        let enabled = prefs.prefs().configured_providers();
+        let builtin_sources_enabled = prefs.prefs().builtin;
         let kazumi_enabled = prefs.prefs().kazumi;
         let animeko_enabled = prefs.prefs().animeko;
         Self {
@@ -351,6 +377,7 @@ impl Default for SourceRust {
             sender,
             generation: 0,
             enabled,
+            builtin_sources_enabled,
             anibt_enabled: enabled.anibt,
             animegarden_enabled: enabled.animegarden,
             mikan_by_id_enabled: enabled.mikan_by_id,
@@ -401,7 +428,7 @@ impl qobject::Source {
                 source_episode,
                 titles,
                 generation: rust.generation,
-                enabled: rust.enabled,
+                enabled: rust.prefs.prefs().providers(),
             };
             if rust.sender.send(command).is_err() {
                 rust.busy = false;
@@ -454,16 +481,32 @@ impl qobject::Source {
             rust.dmhy_enabled = rust.enabled.dmhy;
             rust.mikan_enabled = rust.enabled.mikan;
             rust.nyaa_enabled = rust.enabled.nyaa;
-            let prefs = crate::source_prefs::SourcePrefs {
-                anibt: rust.enabled.anibt,
-                animegarden: rust.enabled.animegarden,
-                mikan_by_id: rust.enabled.mikan_by_id,
-                dmhy: rust.enabled.dmhy,
-                mikan: rust.enabled.mikan,
-                nyaa: rust.enabled.nyaa,
-                kazumi: rust.kazumi_enabled,
-                animeko: rust.animeko_enabled,
-            };
+            let prefs = prefs_from_state(
+                rust.enabled,
+                rust.builtin_sources_enabled,
+                rust.kazumi_enabled,
+                rust.animeko_enabled,
+            );
+            if let Err(error) = rust.prefs.save(prefs) {
+                eprintln!("[ani-qt] 写入搜源设置失败：{error}");
+            }
+        }
+        self.as_mut().notify();
+    }
+
+    pub fn set_builtin_sources_enabled(mut self: Pin<&mut Self>, enabled: bool) {
+        {
+            let mut rust = self.as_mut().rust_mut();
+            if rust.builtin_sources_enabled == enabled {
+                return;
+            }
+            rust.builtin_sources_enabled = enabled;
+            let prefs = prefs_from_state(
+                rust.enabled,
+                rust.builtin_sources_enabled,
+                rust.kazumi_enabled,
+                rust.animeko_enabled,
+            );
             if let Err(error) = rust.prefs.save(prefs) {
                 eprintln!("[ani-qt] 写入搜源设置失败：{error}");
             }
@@ -511,16 +554,12 @@ impl qobject::Source {
             } else {
                 rust.animeko_enabled = enabled;
             }
-            let prefs = crate::source_prefs::SourcePrefs {
-                anibt: rust.enabled.anibt,
-                animegarden: rust.enabled.animegarden,
-                mikan_by_id: rust.enabled.mikan_by_id,
-                dmhy: rust.enabled.dmhy,
-                mikan: rust.enabled.mikan,
-                nyaa: rust.enabled.nyaa,
-                kazumi: rust.kazumi_enabled,
-                animeko: rust.animeko_enabled,
-            };
+            let prefs = prefs_from_state(
+                rust.enabled,
+                rust.builtin_sources_enabled,
+                rust.kazumi_enabled,
+                rust.animeko_enabled,
+            );
             if let Err(error) = rust.prefs.save(prefs) {
                 eprintln!("[ani-qt] 写入搜源设置失败：{error}");
             }

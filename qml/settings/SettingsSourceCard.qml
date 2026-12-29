@@ -68,6 +68,7 @@ Rectangle {
                 theme: root.theme
                 text: ""
                 enabled: root.switchEnabled
+                opacity: root.switchEnabled ? 1.0 : 0.55
                 Accessible.name: root.title
                 onToggled: root.toggled(checked)
             }

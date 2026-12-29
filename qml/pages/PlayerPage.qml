@@ -192,18 +192,20 @@ Item {
         if (source === null)
             return []
         var names = []
-        if (source.anibtEnabled)
-            names.push("AniBT")
-        if (source.animegardenEnabled)
-            names.push("AnimeGarden")
-        if (source.mikanByIdEnabled)
-            names.push("Mikan")
-        if (source.dmhyEnabled)
-            names.push("动漫花园")
-        if (source.mikanEnabled)
-            names.push("Mikan RSS")
-        if (source.nyaaEnabled)
-            names.push("Nyaa")
+        if (source.builtinSourcesEnabled) {
+            if (source.anibtEnabled)
+                names.push("AniBT")
+            if (source.animegardenEnabled)
+                names.push("AnimeGarden")
+            if (source.mikanByIdEnabled)
+                names.push("Mikan")
+            if (source.dmhyEnabled)
+                names.push("动漫花园")
+            if (source.mikanEnabled)
+                names.push("Mikan RSS")
+            if (source.nyaaEnabled)
+                names.push("Nyaa")
+        }
         var kazumiPlugins = []
         try {
             kazumiPlugins = JSON.parse(source.kazumiPluginsJson || "[]")

@@ -725,12 +725,13 @@ Item {
 
     function allBuiltinSourcesDisabled() {
         return !!source
-            && !source.anibtEnabled
-            && !source.animegardenEnabled
-            && !source.mikanByIdEnabled
-            && !source.dmhyEnabled
-            && !source.mikanEnabled
-            && !source.nyaaEnabled
+            && (!source.builtinSourcesEnabled
+                || (!source.anibtEnabled
+                    && !source.animegardenEnabled
+                    && !source.mikanByIdEnabled
+                    && !source.dmhyEnabled
+                    && !source.mikanEnabled
+                    && !source.nyaaEnabled))
     }
 
     function finishAutoPlay() {
