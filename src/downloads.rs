@@ -213,6 +213,8 @@ struct CacheGroupView {
 struct TaskJsonCache {
     text: String,
     dirty: bool,
+    /// 任一对界面可见的下载/缓存状态变化时递增，供 QML 桥接跳过空闲同步。
+    revision: u64,
     #[cfg(test)]
     rebuilds: usize,
 }
@@ -222,9 +224,16 @@ impl Default for TaskJsonCache {
         Self {
             text: String::new(),
             dirty: true,
+            revision: 0,
             #[cfg(test)]
             rebuilds: 0,
         }
+    }
+}
+
+impl TaskJsonCache {
+    fn bump_revision(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
     }
 }
 
@@ -352,11 +361,11 @@ impl Downloads {
             download_limit_bps: kbps_to_bps(prefs.download_limit_kbps),
             upload_limit_bps: kbps_to_bps(prefs.upload_limit_kbps),
             json: TaskJsonCache::default(),
-            resources: Vec::new(),
+            resources: cache.resources(config),
             library_json: String::from("[]"),
             cache_keys: HashSet::new(),
-            library_dirty: true,
-            library_view_dirty: false,
+            library_dirty: false,
+            library_view_dirty: true,
             seed_refreshed_at: Instant::now(),
             seed_stats_dirty: false,
             dirty: false,
@@ -435,11 +444,12 @@ impl Downloads {
 
     /// 接收播放器当前的内存历史；只有影响缓存归组的字段变化时才标脏，
     /// 避免播放进度更新触发全量缓存扫描。归组变化只重建展示，磁盘快照仍有效。
-    pub fn set_history(&mut self, items: Vec<HistoryItem>) {
-        if !same_library_owners(&self.history, &items) {
+    pub fn set_history(&mut self, items: &[HistoryItem]) {
+        if !same_library_owners(&self.history, items) {
             self.library_view_dirty = true;
+            self.json.bump_revision();
+            self.history = items.to_vec();
         }
-        self.history = items;
     }
 
     pub fn set_download_limit_bps(&mut self, limit: Option<u32>) {
@@ -454,7 +464,11 @@ impl Downloads {
 
     /// 更新播放器前台 BT 会话的上传统计。
     pub fn set_foreground_transfers(&mut self, foreground: ForegroundTransfers) {
+        if self.foreground == foreground {
+            return;
+        }
         self.foreground = foreground;
+        self.json.bump_revision();
     }
 
     fn bt_config() -> BtConfig {
@@ -528,6 +542,7 @@ impl Downloads {
             });
         }
         self.json.dirty = true;
+        self.json.bump_revision();
         self.save_now();
         id
     }
@@ -758,6 +773,9 @@ impl Downloads {
         if seed_stats_changed {
             self.seed_stats_dirty = true;
         }
+        if changed || completed || json_dirty || (self.seed_stats_dirty && refresh_seed_stats) {
+            self.json.bump_revision();
+        }
         if completed {
             self.library_dirty = true;
             self.library_view_dirty = true;
@@ -930,6 +948,7 @@ impl Downloads {
         self.library_dirty = false;
         self.seed_stats_dirty = false;
         self.seed_refreshed_at = Instant::now();
+        self.json.bump_revision();
     }
 
     /// 用最近一次磁盘快照重建分组和展示 JSON；不读取元数据，也不扫描文件区。
@@ -947,6 +966,7 @@ impl Downloads {
         self.cache_keys = cache_keys;
         self.library_json = serde_json::to_string(&groups).unwrap_or_else(|_| "[]".to_owned());
         self.library_view_dirty = false;
+        self.json.bump_revision();
     }
 
     fn ensure_library_view(&mut self) {
@@ -1150,6 +1170,10 @@ impl Downloads {
 
     pub fn library_json(&self) -> &str {
         &self.library_json
+    }
+
+    pub fn view_revision(&self) -> u64 {
+        self.json.revision
     }
 
     pub fn remove_cached(&mut self, path: &str) {
@@ -2569,25 +2593,17 @@ mod tests {
             saved_at: Instant::now(),
         };
 
-        downloads.set_history(vec![history_item(
-            "magnet:?xt=urn:btih:history",
-            7,
-            "Other",
-        )]);
+        downloads.set_history(&[history_item("magnet:?xt=urn:btih:history", 7, "Other")]);
         assert!(downloads.library_view_dirty);
 
         downloads.library_view_dirty = false;
         let mut advanced = history_item("magnet:?xt=urn:btih:history", 7, "Other");
         advanced.position += 30;
         advanced.updated_at += 30;
-        downloads.set_history(vec![advanced]);
+        downloads.set_history(&[advanced]);
         assert!(!downloads.library_view_dirty);
 
-        downloads.set_history(vec![history_item(
-            "magnet:?xt=urn:btih:history",
-            7,
-            "Renamed",
-        )]);
+        downloads.set_history(&[history_item("magnet:?xt=urn:btih:history", 7, "Renamed")]);
         assert!(downloads.library_view_dirty);
     }
 
@@ -2817,6 +2833,7 @@ pub struct DownloadsRust {
     paused_seed_count: i32,
     seed_uploaded_bytes: f64,
     seed_uploaded_speed: f64,
+    view_revision: u64,
 }
 
 impl Default for DownloadsRust {
@@ -2831,6 +2848,7 @@ impl Default for DownloadsRust {
             paused_seed_count: 0,
             seed_uploaded_bytes: 0.0,
             seed_uploaded_speed: 0.0,
+            view_revision: 0,
         };
         rust.sync();
         rust
@@ -2858,6 +2876,7 @@ impl DownloadsRust {
         self.paused_seed_count = manager.paused_seed_count();
         self.seed_uploaded_bytes = manager.seed_uploaded_bytes();
         self.seed_uploaded_speed = manager.seed_uploaded_speed();
+        self.view_revision = manager.view_revision();
     }
 }
 
@@ -2866,10 +2885,7 @@ impl qobject::Downloads {
         self.as_mut().changed();
     }
 
-    fn sync_props(mut self: Pin<&mut Self>) {
-        let mut manager = service()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+    fn sync_props_from(mut self: Pin<&mut Self>, manager: &mut Downloads) {
         manager.ensure_library_view();
         let mut rust = self.as_mut().rust_mut();
         if rust.json.to_string() != manager.json() {
@@ -2885,17 +2901,28 @@ impl qobject::Downloads {
         rust.paused_seed_count = manager.paused_seed_count();
         rust.seed_uploaded_bytes = manager.seed_uploaded_bytes();
         rust.seed_uploaded_speed = manager.seed_uploaded_speed();
+        rust.view_revision = manager.view_revision();
+    }
+
+    fn sync_props(mut self: Pin<&mut Self>) {
+        let mut manager = service()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.as_mut().sync_props_from(&mut manager);
     }
 
     pub fn tick(mut self: Pin<&mut Self>) {
-        let changed = {
-            let mut manager = service()
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            manager.tick()
-        };
-        self.as_mut().sync_props();
-        if changed {
+        let mut manager = service()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let changed = manager.tick();
+        let stale = self.as_ref().rust().view_revision != manager.view_revision();
+        let needs_sync = changed || stale;
+        if needs_sync {
+            self.as_mut().sync_props_from(&mut manager);
+        }
+        drop(manager);
+        if needs_sync {
             self.as_mut().notify();
         }
     }

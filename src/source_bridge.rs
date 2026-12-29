@@ -779,20 +779,47 @@ impl qobject::Source {
 
     pub fn tick(mut self: Pin<&mut Self>) {
         let events = {
-            let queue = {
-                let rust = self.as_mut().rust_mut();
-                Arc::clone(&rust.events)
-            };
-            let mut guard = queue.lock().unwrap_or_else(|err| err.into_inner());
+            let this = self.as_ref();
+            let rust = this.rust();
+            let mut guard = rust.events.lock().unwrap_or_else(|err| err.into_inner());
             std::mem::take(&mut *guard)
         };
         if events.is_empty() {
             return;
         }
 
+        // 一轮搜索会按资源站陆续推送 Partial；同一 tick 内只保留最新一条。
+        // 若最终 Search 已到达，则这一批里的 Partial 都不必再排序和序列化。
+        let current_generation = self.as_ref().rust().generation;
+        let final_arrived = events.iter().any(|event| {
+            matches!(
+                event,
+                Event::Search { generation, .. } if *generation == current_generation
+            )
+        });
+        let last_partial = events.iter().rposition(|event| {
+            matches!(
+                event,
+                Event::Partial { generation, .. } if *generation == current_generation
+            )
+        });
+        let mut filtered = Vec::with_capacity(events.len());
+        for (index, event) in events.into_iter().enumerate() {
+            let stale_partial = match &event {
+                Event::Partial { generation, .. } if *generation == current_generation => {
+                    final_arrived || Some(index) != last_partial
+                }
+                _ => false,
+            };
+            if !stale_partial {
+                filtered.push(event);
+            }
+        }
+
         {
             let mut rust = self.as_mut().rust_mut();
-            for event in events {
+            let mut preferences: Option<PlanPreferences> = None;
+            for event in filtered {
                 match event {
                     Event::Search {
                         generation,
@@ -810,9 +837,10 @@ impl qobject::Source {
                             Some(releases) => {
                                 rust.status =
                                     QString::from(format!("{} 个候选", releases.len()).as_str());
-                                let preferences = rust.plan_preferences();
+                                let preferences =
+                                    preferences.get_or_insert_with(|| rust.plan_preferences());
                                 rust.candidates_json =
-                                    candidate_preview_json(&releases, &preferences);
+                                    candidate_preview_json(&releases, preferences);
                                 rust.releases_json = json_qstring(&releases);
                             }
                             None => {
@@ -838,8 +866,9 @@ impl qobject::Source {
                             )
                             .as_str(),
                         );
-                        let preferences = rust.plan_preferences();
-                        rust.candidates_json = candidate_preview_json(&releases, &preferences);
+                        let preferences =
+                            preferences.get_or_insert_with(|| rust.plan_preferences());
+                        rust.candidates_json = candidate_preview_json(&releases, preferences);
                         rust.releases_json = json_qstring(&releases);
                     }
                     Event::KazumiPlugins {

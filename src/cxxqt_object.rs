@@ -52,6 +52,10 @@ const STREAM_SCORE_MIN_SAMPLE_SECONDS: f64 = 10.0;
 const PIKPAK_DEMUXER_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// PikPak 串流允许回退的 demuxer 缓存。
 const PIKPAK_DEMUXER_MAX_BACK_BYTES: u64 = 16 * 1024 * 1024;
+/// mpv 的缓存区间事件约 200ms 更新一次，界面无需按播放页 100ms tick 重复取。
+const CACHE_RANGES_INTERVAL: Duration = Duration::from_millis(200);
+/// 流媒体分辨率通常起播就固定；降低查询轨道列表的频率，避免重复克隆轨道快照。
+const STREAM_TRACK_PROBE_INTERVAL: Duration = Duration::from_secs(2);
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -549,6 +553,9 @@ pub struct PlayerRust {
     /// 流媒体已取到直链并启动 mpv，但尚未收到 Ready；加载层保持“准备播放”。
     preparing: bool,
     stream_observation: Option<StreamObservation>,
+    /// 上一次同步给下载管理器的前台 BT 上传状态，避免每个 tick 都抢全局锁。
+    foreground_synced: ForegroundTransfers,
+    next_cache_ranges_at: Instant,
     initial_path: String,
 }
 
@@ -562,6 +569,7 @@ struct StreamObservation {
     sample_seconds: f64,
     bitrate_integral: f64,
     last_tick: Instant,
+    next_track_probe_at: Instant,
 }
 
 struct StreamResolveEvent {
@@ -575,7 +583,7 @@ impl Default for PlayerRust {
         let prefs = PlayerPrefsStore::new();
         let saved = prefs.prefs().clone();
         if let Ok(mut manager) = downloads::service().lock() {
-            manager.set_history(history.entries().to_vec());
+            manager.set_history(history.entries());
             manager.set_download_limit_bps(kbps_to_bps(saved.download_limit_kbps));
             manager.set_upload_limit_bps(kbps_to_bps(saved.upload_limit_kbps));
         }
@@ -669,6 +677,8 @@ impl Default for PlayerRust {
             stream_deadline: None,
             preparing: false,
             stream_observation: None,
+            foreground_synced: ForegroundTransfers::default(),
+            next_cache_ranges_at: Instant::now(),
             initial_path: std::env::args().nth(1).unwrap_or_default(),
         }
     }
@@ -944,6 +954,7 @@ impl PlayerRust {
         let meta = context.meta.clone();
         self.cache_scan.reset(Instant::now());
         self.local_cache_ranges_json = QString::from("[]");
+        self.next_cache_ranges_at = Instant::now();
         self.embed_generation = self.embed_generation.wrapping_add(1);
         self.current = Some(context);
         self.title = QString::from(meta.title.as_str());
@@ -990,6 +1001,7 @@ impl PlayerRust {
                 sample_seconds: 0.0,
                 bitrate_integral: 0.0,
                 last_tick: Instant::now(),
+                next_track_probe_at: Instant::now(),
             })
         });
         self.embed_generation
@@ -1013,12 +1025,15 @@ impl PlayerRust {
             observation.sample_seconds += elapsed;
             observation.bitrate_integral += bitrate_kbps * elapsed;
         }
-        if let Some(resolution) = embed::tracks()
-            .into_iter()
-            .find(|track| track.kind == embed::TrackKind::Video && track.selected)
-            .and_then(|track| track.resolution)
-        {
-            observation.resolution = resolution;
+        if now >= observation.next_track_probe_at {
+            observation.next_track_probe_at = now + STREAM_TRACK_PROBE_INTERVAL;
+            if let Some(resolution) = embed::tracks()
+                .into_iter()
+                .find(|track| track.kind == embed::TrackKind::Video && track.selected)
+                .and_then(|track| track.resolution)
+            {
+                observation.resolution = resolution;
+            }
         }
     }
 
@@ -1193,11 +1208,10 @@ impl PlayerRust {
     }
 
     fn sync_downloads_history(&self) {
-        let items = self.history.entries().to_vec();
         let mut manager = downloads::service()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        manager.set_history(items);
+        manager.set_history(self.history.entries());
     }
 
     /// 记录当前进度；达到完成条件时返回对应剧集，供调用方在借用结束后通知 QML。
@@ -1315,7 +1329,6 @@ impl PlayerRust {
 
     /// 应用 BT 线程回投的事件；返回是否有 QML 可见字段变化。
     fn apply_bt_events(&mut self, bt_events: Vec<BtEvent>, effects: &mut TickEffects) -> bool {
-        let start_events = Arc::clone(&self.events);
         let mut changed = false;
         for event in bt_events {
             match event {
@@ -1426,6 +1439,7 @@ impl PlayerRust {
                         PreferredLanguage::parse(&self.audio_lang.to_string()).audio_tags();
                     let sub_tags = PreferredLanguage::parse(&self.sub_lang.to_string()).tags();
                     let sub_mpv = sub_tags.mpv_value().unwrap_or_default();
+                    let start_events = Arc::clone(&self.events);
                     let mut settings = embed::SessionSettings::new(
                         self.volume,
                         self.muted,
@@ -1442,7 +1456,7 @@ impl PlayerRust {
                         .map(|context| context.key())
                         .and_then(|key| self.history.resume_for(&key));
                     let notify = {
-                        let events = Arc::clone(&start_events);
+                        let events = start_events;
                         let generation = self.embed_generation;
                         move |event| push_event(&events, generation, event)
                     };
@@ -1599,7 +1613,6 @@ impl PlayerRust {
         pikpak_events: Vec<PlaybackEvent>,
         effects: &mut TickEffects,
     ) -> bool {
-        let start_events = Arc::clone(&self.events);
         let mut changed = false;
         for event in pikpak_events {
             match event {
@@ -1722,8 +1735,9 @@ impl PlayerRust {
                         sub_tags.names,
                     );
                     settings.anime4k = embed::Anime4kMode::from_index(self.anime4k);
+                    let start_events = Arc::clone(&self.events);
                     let notify = {
-                        let events = Arc::clone(&start_events);
+                        let events = start_events;
                         let generation = self.embed_generation;
                         move |event| push_event(&events, generation, event)
                     };
@@ -2272,12 +2286,12 @@ impl PlayerRust {
 
     /// 刷新缓存条：本地磁盘优先，其次 mpv，最后 PikPak 代理。
     fn update_cache_ranges(&mut self) -> bool {
+        let now = Instant::now();
         let mut changed = false;
         // 缓存条优先反映本地磁盘：完整缓存 / 本地文件画满，BT 边下边播画
         // 已经落盘的数据区间；PikPak 与尚未落盘的部分退回 mpv 时间缓冲。
         let disk_scan_active = self.has_video && self.bt_active && !self.local_cache_complete;
         if disk_scan_active {
-            let now = Instant::now();
             if let Some(ranges) = self.cache_scan.take_result(now) {
                 self.local_cache_ranges_json = QString::from(
                     serde_json::to_string(&ranges)
@@ -2297,29 +2311,53 @@ impl PlayerRust {
                     }
                 }
             }
-        } else if self.cache_scan.cancel(Instant::now()) {
+        } else if self.cache_scan.cancel(now) {
             self.local_cache_ranges_json = QString::from("[]");
         }
-        let mpv_ranges = if self.has_video {
-            embed::cache_ranges_json()
-        } else {
-            String::new()
-        };
-        let local_ranges = if self.has_video && self.bt_active && !self.local_cache_complete {
+
+        if !self.has_video {
+            if self.pikpak_proxy.is_none() {
+                if self.cache_ranges_json.len() != 2 {
+                    self.cache_ranges_json = QString::from("[]");
+                    changed = true;
+                }
+                return changed;
+            }
+            let cache_ranges = self
+                .pikpak_proxy
+                .as_ref()
+                .map(RangeProxy::cached_ranges_json)
+                .unwrap_or_else(|| "[]".to_owned());
+            if self.cache_ranges_json.to_string() != cache_ranges {
+                self.cache_ranges_json = QString::from(cache_ranges.as_str());
+                changed = true;
+            }
+            return changed;
+        }
+
+        if now < self.next_cache_ranges_at {
+            return false;
+        }
+        self.next_cache_ranges_at = now + CACHE_RANGES_INTERVAL;
+
+        let local_ranges = if self.bt_active && !self.local_cache_complete {
             self.local_cache_ranges_json.to_string()
         } else {
             String::new()
         };
-        let cache_ranges = if self.has_video && self.local_cache_complete {
+        let cache_ranges = if self.local_cache_complete {
             "[[0,1]]".to_owned()
         } else if local_ranges != "[]" && !local_ranges.is_empty() {
             local_ranges
-        } else if mpv_ranges != "[]" && !mpv_ranges.is_empty() {
-            mpv_ranges
-        } else if let Some(proxy) = self.pikpak_proxy.as_ref() {
-            proxy.cached_ranges_json()
         } else {
-            "[]".to_owned()
+            let mpv_ranges = embed::cache_ranges_json();
+            if mpv_ranges != "[]" && !mpv_ranges.is_empty() {
+                mpv_ranges
+            } else if let Some(proxy) = self.pikpak_proxy.as_ref() {
+                proxy.cached_ranges_json()
+            } else {
+                "[]".to_owned()
+            }
         };
         if self.cache_ranges_json.to_string() != cache_ranges {
             self.cache_ranges_json = QString::from(cache_ranges.as_str());
@@ -2486,8 +2524,12 @@ impl qobject::Player {
         self.as_mut().sync_foreground_transfers();
     }
 
-    fn sync_foreground_transfers(self: Pin<&mut Self>) {
+    fn sync_foreground_transfers(mut self: Pin<&mut Self>) {
         let foreground = self.as_ref().rust().foreground_transfers();
+        if self.as_ref().rust().foreground_synced == foreground {
+            return;
+        }
+        self.as_mut().rust_mut().foreground_synced = foreground;
         update_foreground_transfers(foreground);
     }
 
@@ -3541,11 +3583,6 @@ impl qobject::Player {
         let local_cache_complete =
             local_cache(&BtConfig::from_env(), &source, episode_hint).is_complete();
 
-        let foreground = ForegroundTransfers {
-            bt_upload: true,
-            bt_upload_bytes_per_second: 0,
-        };
-        update_foreground_transfers(foreground);
         let mut config = BtConfig::from_env();
         let preferred = PreferredLanguage::parse(&self.sub_lang.to_string()).tags();
         if !preferred.names.is_empty() {
@@ -3619,6 +3656,7 @@ impl qobject::Player {
                 }
             }
         }
+        self.as_mut().sync_foreground_transfers();
         self.as_mut().notify();
         if let Some(reason) = auto_advance {
             self.as_mut().advance_auto(reason);

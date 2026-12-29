@@ -48,6 +48,9 @@ fn background_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
     }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(BACKGROUND_RUNTIME_WORKERS)
+        // tokio::fs 的阻塞任务按需起线程；给它们同样的小上限，避免一次
+        // 元数据/分片 I/O 就留下多条常驻磁盘线程。
+        .max_blocking_threads(BACKGROUND_RUNTIME_WORKERS)
         .enable_all()
         .thread_name("ani-qt-bt-bg")
         .build()
