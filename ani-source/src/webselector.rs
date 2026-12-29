@@ -1,7 +1,7 @@
 //! Animeko `web-selector` factory 的 HTTP + CSS/JSONPath 子集。
 //!
 //! 本模块只实现静态页面解析：不运行 JavaScript、不处理验证码、不登录；播放页
-//! 静态解析失败时由应用层共享的无头 WebView 嗅探兜底。
+//! 静态解析失败时由应用层按需启动的 `ani-sniff` 无头 WebView 嗅探兜底。
 //! 支持三种条目格式（`a` / `indexed` / `json-path-indexed`）和两种线路格式
 //! （`no-channel` / `index-grouped`），以及播放页中的直接视频地址和一层到两层嵌套页。
 

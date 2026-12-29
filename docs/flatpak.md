@@ -37,6 +37,10 @@ toolbox run -c <项目容器名> -- ./packaging/flatpak/build.sh
 以及 `libunibreak`、`libass`、`uchardet`、`libplacebo`、`mpv` 的固定版本源码，
 耗时较长。应用模块在无网络的构建阶段只使用
 `packaging/flatpak/cargo-sources.json` 解包出的离线 crate，不执行 `cargo fetch`。
+清单使用 `cargo build --release --locked --offline --workspace` 同时构建主程序与
+按需嗅探 helper，并把 `target/release/ani-qt`、`target/release/ani-sniff` 安装到
+`/app/bin/`。主程序优先在自身同目录查找 `ani-sniff`，因此 Flatpak 内无需额外
+配置路径。
 
 产物位于：
 
@@ -50,6 +54,9 @@ packaging/flatpak/output/ani-qt-0.1.0.flatpak
 flatpak install --user ./packaging/flatpak/output/ani-qt-0.1.0.flatpak
 flatpak run io.ani.AniQt
 ```
+
+`ani-sniff` 只在首次需要通用页面嗅探时由主程序启动，空闲启动不会创建 helper
+或 `QtWebEngineProcess`；调试时可用 `ANI_SNIFF_BIN` 覆盖 helper 路径。
 
 卸载：
 
@@ -117,4 +124,6 @@ toolbox run -c <项目容器名> -- python3 /path/to/flatpak-cargo-generator.py 
 - PulseAudio 音频、Vulkan/OpenGL 切换、硬解与 Anime4K；
 - Bangumi/PikPak 登录令牌写入系统钥匙串；
 - 网络访问、BT 播放/下载、后台下载和播放时屏幕抑制；
+- 首次流媒体嗅探时 `/app/bin/ani-qt` 能启动同目录 `/app/bin/ani-sniff`，
+  helper 日志只出现在 stderr，且 `readelf -d` 检查主程序不含 WebEngine 依赖；
 - 用户数据确实位于 `~/.var/app/io.ani.AniQt`，且应用无法读取未授权宿主文件。

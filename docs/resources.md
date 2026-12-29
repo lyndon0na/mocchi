@@ -137,13 +137,15 @@ mpv 采样 `video-bitrate`（不可用时回退到视频轨 `demux-bitrate`）�
 - 播放页优先走静态 HTTP 解析：从 `video` / `source` / `iframe` / `embed` /
   `object`、脚本中的转义 URL 和通用播放器配置里提取 m3u8 / mp4 等直链，最多
   跟进 3 层 iframe。
-- 静态页面找不到媒体地址时，回退到临时无头 QtWebEngine 页面加载播放页：脚本只做
-  通用 hook（fetch / XHR 的 `#EXTM3U` 响应、`<video>` / `<source>` / `<iframe>`），
-  同时拦截媒体请求；规则与站点不写死在代码里。不执行规则 JSON 里的任意脚本。
-  Animeko 订阅里的 `web-selector` 复用同一嗅探器。
+- 静态页面找不到媒体地址时，按需启动独立 `ani-sniff` helper，在临时无头
+  QtWebEngine 页面加载播放页：脚本只做通用 hook（fetch / XHR 的 `#EXTM3U`
+  响应、`<video>` / `<source>` / `<iframe>`），同时拦截媒体请求；规则与站点
+  不写死在代码里。不执行规则 JSON 里的任意脚本。Animeko 订阅里的
+  `web-selector` 复用同一嗅探器。
 - 验证码等需要人工交互的反爬挑战仍不支持，会提示浏览器验证或嗅探未找到地址。
-- WebView 嗅探依赖 QtWebEngine 运行时；初始化或事件循环不可用时回退并提示静态
-  解析错误。
+- 主程序不链接 QtWebEngine，只在首次嗅探时启动 helper；helper 启动失败、崩溃、
+  非零退出或协议异常时回退并提示静态解析错误。协议按请求 `id` 关联响应，
+  支持重复请求、超时与取消，并在任务结束 / 取消 / 退出时清理页面与 profile。
 - 搜索 / 选集候选使用稳定的 `anistream:v1:` 引用；播放前才解析直链与请求头，
   历史不保存过期直链，也不进入 BT / PikPak 下载流程。
 
@@ -160,9 +162,10 @@ mpv 采样 `video-bitrate`（不可用时回退到视频轨 `demux-bitrate`）�
 - 订阅里的 `rss` 源复用普通 RSS 搜源，候选走现有 BT / PikPak 流程。
 - 订阅里的 `json-api` 与 `web-selector` 返回流媒体候选；播放前在后台线程解析
   出直链与请求头，再交给内嵌 mpv。`json-api` 走声明式 HTTP 请求；`web-selector`
-  先做静态 HTTP + CSS / JSONPath 解析，找不到媒体地址时与 Kazumi 共用同一套
-  无头 QtWebEngine 嗅探。解析失败按普通候选失败处理，自动选源时继续尝试同阶段
-  后续候选，阶段内全部失败后才切换来源类型；手动选源则保留候选列表供重试。
+  先做静态 HTTP + CSS / JSONPath 解析，找不到媒体地址时与 Kazumi 共用同一个
+  按需启动的 `ani-sniff` 无头 QtWebEngine 嗅探 helper。解析失败按普通候选失败
+  处理，自动选源时继续尝试同阶段后续候选，阶段内全部失败后才切换来源类型；
+  手动选源则保留候选列表供重试。
 - 流媒体候选历史保存稳定的 `anistream:v1:` 引用，续播时会重新解析，不依赖已经
   过期的签名直链。
 - 下载页与后台下载只管理 BT 资源；流媒体源不进入 BT 缓存、做种或下载队列。

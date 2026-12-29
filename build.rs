@@ -94,7 +94,6 @@ const CPP_FILES: &[&str] = &[
     "cpp/wayland_video_surface.cpp",
     "cpp/app_platform.h",
     "cpp/app_platform.cpp",
-    "cpp/stream_webview.cpp",
     "cpp/protocol/color-management-v1-protocol.cpp",
     "cpp/protocol/content-type-v1-protocol.cpp",
     "cpp/protocol/linux-dmabuf-v1-protocol.cpp",
@@ -108,7 +107,6 @@ const CPP_HEADERS: &[&str] = &[
     "cpp/source_icon_provider.h",
     "cpp/cover_palette.h",
     "cpp/embed_ffi.h",
-    "cpp/stream_webview.h",
     "cpp/protocol/color-management-v1-client-protocol.h",
     "cpp/protocol/content-type-v1-client-protocol.h",
     "cpp/protocol/linux-dmabuf-v1-client-protocol.h",
@@ -162,9 +160,7 @@ fn main() {
         ])
         .qt_module("Quick")
         .qt_module("Qml")
-        .qt_module("Network")
-        .qt_module("WebEngineQuick")
-        .qt_module("WebEngineCore");
+        .qt_module("Network");
     for file in CPP_FILES {
         builder = builder.cpp_file(*file);
     }

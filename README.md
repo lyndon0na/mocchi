@@ -38,9 +38,10 @@ JSON 与 Animeko 数据源订阅，把订阅里的 RSS 与流媒体源作为额�
   `kazumi://` 分享链接、单条规则地址或规则仓库地址，不内置任何站点规则或默认
   仓库；仓库会保存为可整体开关、刷新、删除的订阅，并保留每条规则自己的开关。
   XPath / API 搜索与选集作为额外在线播放源接入，播放前先静态解析 m3u8 / mp4
-  等直链与请求头，静态页面找不到媒体地址时回退到共享的无头 QtWebEngine 页面
-  做通用脚本嗅探；Animeko `web-selector` 也复用同一嗅探器。需要人工验证码交互
-  的规则仍会明确提示无法处理。
+  等直链与请求头，静态页面找不到媒体地址时按需启动独立 `ani-sniff` helper，
+  在无头 QtWebEngine 页面里做通用脚本嗅探；Animeko `web-selector` 也复用同一
+  嗅探器，主程序本身不链接或映射 QtWebEngine。需要人工验证码交互的规则仍会
+  明确提示无法处理。
 - **Animeko 订阅兼容**：设置页可添加 schemaVersion ≤ 2 的订阅 JSON，兼容
   `rss`、`json-api` 与声明式 `web-selector`；流媒体候选解析出直链与请求头后
   直接交给内嵌 mpv 播放，不下载、不走 PikPak / BT。
@@ -94,7 +95,7 @@ JSON 与 Animeko 数据源订阅，把订阅里的 RSS 与流媒体源作为额�
 - 设置页可添加 / 刷新 / 删除 / 单独开关 Kazumi 规则插件；仓库地址保存为可整体
   开关、刷新和删除的订阅，规则只来自用户输入的 JSON、`kazumi://` 链接或
   http(s) 地址，保存在本机状态目录；搜索与选集支持 `xpath` 与 `api` 模式，
-  播放页优先静态解析直链，必要时用临时无头 WebView 嗅探
+  播放页优先静态解析直链，必要时才启动独立无头 WebView helper 嗅探
 - 插件候选通过稳定的 `anistream:v1:` 引用传给播放器，播放前解析直链、Referer、
   User-Agent 与自定义请求头；同一候选也能续播，历史不保存会过期的签名直链
 - 设置页可添加 / 刷新 / 删除 Animeko 订阅，并单独开关订阅里的每个数据源；读取
@@ -160,7 +161,7 @@ Fedora 自带的 `ffmpeg-free` 不含 H.264 / HEVC 等解码器，播放部分�
 ### 构建与运行
 
 ```sh
-cargo build
+cargo build --workspace
 ./target/debug/ani-qt [视频路径] [外挂字幕路径]
 ```
 
@@ -196,6 +197,7 @@ qml/{home,subject,player,downloads}/  各功能域组件
 cpp/                                Wayland subsurface、mpv 嵌入与平台适配
 ani-bt/                             librqbit 按需串流与本地 Range 服务
 ani-pikpak/                         磁力解析、秒传与取链
+ani-sniff/                          按需启动的 QtWebEngine 无头嗅探 helper
 ani-source/                         多站 RSS 聚合、Kazumi 规则、Animeko 订阅与流媒体解析
 ani-xdg/                            XDG Base Directory 路径解析
 ```
@@ -205,7 +207,7 @@ ani-xdg/                            XDG Base Directory 路径解析
 ## 验证
 
 ```sh
-cargo test
+cargo test --workspace
 ```
 
 单元测试使用 mock 与临时目录，不访问真实 Bangumi / PikPak 账号或外网 tracker。

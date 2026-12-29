@@ -8,9 +8,14 @@
 ```sh
 sudo dnf install rust cargo gcc gcc-c++ cmake mold mpv-devel wayland-devel \
     pkgconf-pkg-config qt6-qtbase-devel qt6-qtdeclarative-devel \
-    kf6-qqc2-desktop-style
-cargo build
+    qt6-qtwebengine-devel kf6-qqc2-desktop-style
+cargo build --workspace
 ```
+
+`ani-sniff` 是独立 workspace crate / 可执行文件，只在首次需要 WebView 嗅探时由
+主程序按需启动；根目标 `ani-qt` 不链接 QtWebEngine。开发构建请使用
+`cargo build --workspace`，让 `target/debug/ani-qt` 与 `target/debug/ani-sniff`
+同时生成。
 
 `mold`（或 `lld`）是链接 Qt / cxx-qt 程序所必需的。缺少时 `qt-build-utils` 会退回
 GNU `ld.bfd`，链接阶段会因 `--as-needed` 丢弃 `libwayland-client` 而报
@@ -30,7 +35,7 @@ Fedora 45 起 QQC2 Desktop Style 的包名是 `kf6-qqc2-desktop-style`（旧名
 podman exec -u root fedora-toolbox-45 dnf install ...
 ```
 
-然后用 `toolbox run -c fedora-toolbox-45 -- cargo build` 构建 / 运行。
+然后用 `toolbox run -c fedora-toolbox-45 -- cargo build --workspace` 构建 / 运行。
 
 ## 完整编解码器
 
@@ -64,7 +69,8 @@ Toolbx 里同样可用 `podman exec -u root <容器名> dnf install ...` 完成�
 
 ```sh
 # 全量测试
-cargo test
+cargo test --workspace
+cargo test -p ani-sniff
 
 # 只跑底层库的单测（不访问真实账号）
 cargo test -p ani-pikpak
@@ -143,6 +149,8 @@ cargo test -p ani-bt
   `$XDG_CONFIG_HOME/ani-qt/player.json`）
 - `ANI_SEARCH_HISTORY_FILE`：覆盖搜索历史文件（默认
   `$XDG_STATE_HOME/ani-qt/search-history.json`）
+- `ANI_SNIFF_BIN`：覆盖 `ani-sniff` helper 路径（默认先找 `ani-qt` 同目录，
+  再回退到 `PATH`；Flatpak 中为 `/app/bin/ani-sniff`）
 
 ## 安装桌面文件
 

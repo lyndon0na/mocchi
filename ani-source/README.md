@@ -116,9 +116,10 @@ union）；API 配置支持 GET / POST、请求头、模板变量以及受限 JS
 `StreamTarget { url, headers }`：支持直链、`video` / `source` / `iframe` /
 `embed` / `object`、最多 3 层 iframe、脚本内转义 / 百分号编码 URL、通用
 `player_aaaa` 播放器配置解码和 HLS 优先。`kazumi_media` 本身只做静态 HTTP
-解析、不执行页面脚本；静态页面找不到媒体地址时，由应用层经共享的
-`src/stream_webview.rs` 与 `cpp/stream_webview.cpp` 用临时无头 QtWebEngine 页面
-继续做通用嗅探，`web-selector` 复用同一路径。
+解析、不执行页面脚本；静态页面找不到媒体地址时，由应用层经
+`src/stream_webview.rs` 按需启动独立 `ani-sniff` helper
+（`ani-sniff/cpp/stream_webview.cpp`），用临时无头 QtWebEngine 页面继续做
+通用嗅探，`web-selector` 复用同一路径。
 
 ## Animeko 订阅与流媒体
 
@@ -145,8 +146,8 @@ union）；API 配置支持 GET / POST、请求头、模板变量以及受限 JS
 `kazumi` 与 `web-selector` 的静态播放页解析共用 `stream::PlaybackPageRequest`
 准备的入口页与请求头。模块内只做静态 HTTP 解析，不执行页面 JavaScript；静态
 页面找不到媒体地址时，由应用层（根 crate 的 `src/stream_registry.rs`、
-`src/stream_webview.rs` 与 `cpp/stream_webview.cpp`）用临时无头 QtWebEngine
-页面继续做通用嗅探（fetch / XHR 的 `#EXTM3U`、`<video>` / `<source>` /
-`<iframe>` 与媒体请求拦截）。嗅探不内置站点规则，也不执行规则 JSON 中的任意
-脚本；需要人工验证码或其它浏览器交互的站点仍会返回明确错误。`json-api` 直接
-走声明式 HTTP 解析，不使用 WebView。
+`src/stream_webview.rs` 与独立 workspace crate `ani-sniff/`）按需启动 helper，
+用临时无头 QtWebEngine 页面继续做通用嗅探（fetch / XHR 的 `#EXTM3U`、
+`<video>` / `<source>` / `<iframe>` 与媒体请求拦截）。嗅探不内置站点规则，
+也不执行规则 JSON 中的任意脚本；需要人工验证码或其它浏览器交互的站点仍会返回
+明确错误。`json-api` 直接走声明式 HTTP 解析，不使用 WebView。

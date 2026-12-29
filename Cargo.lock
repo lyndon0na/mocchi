@@ -101,6 +101,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ani-sniff"
+version = "0.2.0"
+dependencies = [
+ "cxx-qt-build",
+ "libc",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "ani-source"
 version = "0.1.0"
 dependencies = [

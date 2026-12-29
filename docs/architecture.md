@@ -9,12 +9,15 @@
 
 ## 1. 设计目标与约束
 
-- **单进程、原生窗口**：Qt 应用内嵌 libmpv，视频帧通过 Wayland subsurface
-  直接交给合成器，不另开播放器窗口，也不把视频纹理塞进 Qt 场景图。
+- **最小进程集、原生窗口**：Qt 主进程内嵌 libmpv，视频帧通过 Wayland subsurface
+  直接交给合成器，不另开播放器窗口，也不把视频纹理塞进 Qt 场景图；仅首次
+  WebView 嗅探按需启动独立 `ani-sniff` helper。
 - **界面只做展示与转发**：网络、钥匙串、BT、PikPak 取链都在后台线程；GUI
   线程只发命令、排空事件和刷新属性。
 - **资源按需获取**：BT 只下当前视频与匹配字幕；PikPak 只做秒传取链；搜源只
   返回候选，不提前下载。
+- **WebEngine 进程隔离**：主程序不链接 / 映射 QtWebEngine，只有首次需要通用
+  页面嗅探时才启动独立 `ani-sniff` helper，空闲启动不产生该进程。
 - **无可信明文密钥**：Bangumi / PikPak 的令牌与密码只写系统钥匙串，失败就
   明确报错，不回退到本地明文。
 - **Linux + Wayland**：内嵌播放依赖 `linux-dmabuf` / `viewporter` 等协议，
@@ -56,7 +59,7 @@ ani-source   ani-pikpak   ani-bt
 | `src/kazumi_plugins.rs` | Kazumi 规则插件本地持久化 |
 | `src/source_subscriptions.rs` | Animeko 订阅本地持久化（地址、快照与源开关） |
 | `src/stream_registry.rs` | Kazumi 插件与 Animeko 订阅的流媒体源注册表及播放前解析 |
-| `src/stream_webview.rs` | 后台解析线程到共享 QtWebEngine 嗅探器的 FFI 桥接与超时结果解析 |
+| `src/stream_webview.rs` | 按需启动 `ani-sniff` 的客户端：JSON 行协议、请求关联、超时 / 取消、崩溃与非零退出处理 |
 | `src/pikpak_bridge.rs` | `PikPak` QObject：账号、验证码、保存的凭据 |
 | `src/downloads.rs` | `Downloads` QObject + 进程内任务管理器：后台 BT 下载与缓存库 |
 | `src/history.rs` | 观看历史：进度、续播来源与本地持久化 |
@@ -69,7 +72,8 @@ ani-source   ani-pikpak   ani-bt
 | `src/pikpak/worker.rs` | 单线程 PikPak 服务：账号会话、播放取链、刷新直链 |
 | `src/pikpak/stream.rs` | PikPak 本地多连接 Range 代理 |
 | `src/player/embed/` | 进程内 libmpv、Wayland 代理、视频帧、字幕与 Anime4K |
-| `cpp/` | Wayland presenter、视频 sub-surface、图片缓存、平台适配、共享无头 WebView 嗅探 |
+| `ani-sniff/` | 独立 QtWebEngine 嗅探 helper：在 `QGuiApplication` 前初始化 WebEngine，串行处理嗅探请求并清理页面 / profile |
+| `cpp/` | Wayland presenter、视频 sub-surface、图片缓存、平台适配 |
 | `qml/` | 页面、通用控件与播放器控制层 |
 
 ### 2.2 资源边界
@@ -87,7 +91,8 @@ ani-source   ani-pikpak   ani-bt
 | Qt GUI 线程 | 进程 | QML、桥接属性、C++ presenter、`tick` 排空事件、历史/偏好落盘 | 网络、BT、PikPak 取链 |
 | Bangumi worker | 进程 | Bangumi API、OAuth、钥匙串、缓存与快照、写回重试 | 播放与 UI |
 | Source worker | 进程 | 并行查询内置 / Kazumi 插件 / Animeko 订阅源，拉取规则与订阅，合并排序、内存缓存 | 下载与解析视频 |
-| 流媒体解析线程 | 每次解析 | 按 Kazumi / 订阅源配置换取直链与请求头，必要时调用共享 WebView 嗅探 | UI、BT、PikPak |
+| 流媒体解析线程 | 每次解析 | 按 Kazumi / 订阅源配置换取直链与请求头，必要时通过 JSON 协议请求 `ani-sniff` | UI、BT、PikPak |
+| `ani-sniff` helper | 首次嗅探按需启动，跨请求复用 | 无头 QtWebEngine 通用脚本 hook、媒体请求拦截、页面 / profile 清理 | 主界面、网络搜源、BT / PikPak |
 | PikPak worker | 进程（单例） | 账号会话、磁力解析、秒传、取链、刷新直链 | UI、BT |
 | BT 共享运行时 | 进程（单例） | 所有播放与下载任务共享的 2 线程 tokio runtime | 界面 |
 | BT 共享 Session | 进程（单例） | 单一 librqbit Session、DHT、listener 与 BT 总限速 | 各 torrent 的选片与生命周期 |
@@ -203,10 +208,14 @@ JSON（包括旧格式 `exportedMediaSourceDataList.mediaSources`），按 `fact
 `Release::torrent_url` 中携带稳定的 `anistream:v1:` 引用；播放前由解析线程按
 `source_ref` 取回源配置，通过 `resolve_stream` 换成直链与请求头。Kazumi 与
 `web-selector` 先做静态 HTTP 与通用媒体地址提取；静态页面找不到媒体地址时，
-解析线程经 `src/stream_webview.rs` 调用 `cpp/stream_webview.cpp` 里的临时无头
-QtWebEngine 页面：脚本只做通用 hook（fetch / XHR 的 `#EXTM3U` 响应、
-`video` / `source` / `iframe` 扫描、媒体请求拦截），不内置站点规则；嗅探在 GUI
-线程串行执行，后台解析线程带超时等待结果。`json-api` 直接走声明式 HTTP 请求，
+解析线程经 `src/stream_webview.rs` 按需启动独立可执行文件 `ani-sniff`，通过
+stdin/stdout 的 JSON 行协议发送带 `id` 的嗅探请求。helper 在创建
+`QGuiApplication` 之前初始化 QtWebEngine，随后在串行任务里加载临时无头页面：
+脚本只做通用 hook（fetch / XHR 的 `#EXTM3U` 响应、`video` / `source` /
+`iframe` 扫描、媒体请求拦截），不内置站点规则；每个任务结束或取消时销毁页面、
+解除 interceptor 并删除临时 profile。客户端按 `id` 关联结果，处理重复请求、
+超时取消、helper 崩溃 / 非零退出与按需重启；helper 的 Qt / WebEngine 日志固定
+写入 stderr，协议 stdout 由独立描述符独占。`json-api` 直接走声明式 HTTP 请求，
 不使用 WebView。播放页入口地址与请求头由 `ani-source/src/stream.rs` 的
 `PlaybackPageRequest` 统一准备，静态解析与 WebView 嗅探使用同一份信息。
 
@@ -423,7 +432,7 @@ PikPak 本地串流使用预分配临时文件，打开后立即 unlink，退出
 | PikPak 未登录 / 未启用 | 直接走 BT，不报错 |
 | PikPak 取链失败 / 超时 | 回退同一条候选的 BT |
 | PikPak 播放中所有节点失败 | 按 10 秒节流刷新直链；仍失败则结束本次播放 |
-| Kazumi / `web-selector` 静态播放页解析失败 | 经共享无头 WebView 继续嗅探；嗅探不可用时回退静态解析错误 |
+| Kazumi / `web-selector` 静态播放页解析失败 | 按需启动 / 复用 `ani-sniff` 继续嗅探；helper 不可用、崩溃或非零退出时回退静态解析错误 |
 | 流媒体解析失败 / 超时 | 当前候选失败，自动选源继续尝试下一条候选 |
 | 自动选源候选启动失败 / 超时 | 按顺序尝试下一条候选 |
 | 全部候选启动失败 / 超时 | 停止并保留候选，等用户手动换源 |
@@ -470,9 +479,9 @@ PikPak 本地串流使用预分配临时文件，打开后立即 unlink，退出
   依赖随机令牌，不做局域网共享。
 - **不持久化 PikPak 离线任务**：PikPak 只做秒传取链，应用退出后不保留远端
   任务或下载队列。
-- **WebView 嗅探只做通用 hook**：Kazumi 与 `web-selector` 静态解析失败时才加载
-  无头 QtWebEngine，不执行规则中的任意脚本，也不支持人工验证码；`json-api`
-  不使用 WebView。
+- **WebView 嗅探只做通用 hook**：Kazumi 与 `web-selector` 静态解析失败时才启动
+  `ani-sniff` 并在独立进程中加载无头 QtWebEngine，不执行规则中的任意脚本，
+  也不支持人工验证码；`json-api` 不使用 WebView。
 - **UI 设计稿只有静态页**：`design/home-redesign.html` 是视觉参考，不是可执行
   组件库；实际样式以实现为准。
 

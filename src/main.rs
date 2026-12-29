@@ -45,7 +45,6 @@ fn main() {
         std::env::set_var("QT_QUICK_CONTROLS_STYLE", "org.kde.desktop");
     }
 
-    stream_webview::initialize();
     let mut app = QGuiApplication::new();
 
     QGuiApplication::set_desktop_file_name(&QString::from("io.ani.AniQt"));
@@ -66,4 +65,5 @@ fn main() {
     if let Some(app) = app.as_mut() {
         app.exec();
     }
+    stream_webview::shutdown();
 }

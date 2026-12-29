@@ -37,7 +37,7 @@
 - 搜索体验：结果排序、搜索历史、探索页近期番剧流与原地搜索（已完成）
 - 数据源扩展：Kazumi 声明式规则插件与 Animeko 数据源订阅
   （`rss` / `json-api` / `web-selector`），共用源注册表、播放页请求与无头
-  QtWebEngine 嗅探（已完成）
+  QtWebEngine 嗅探；嗅探已隔离为按需启动的 `ani-sniff` helper（已完成）
 
 ## 下一步
 

@@ -48,7 +48,7 @@ tempfile = "3"
 cxx-qt-build = "0.10"
 
 [workspace]
-members = ["ani-bt", "ani-pikpak", "ani-source", "ani-xdg"]
+members = ["ani-bt", "ani-pikpak", "ani-sniff", "ani-source", "ani-xdg"]
 resolver = "2"
 
 [patch.crates-io]

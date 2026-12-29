@@ -91,9 +91,9 @@
   与声明式 `web-selector` 源；订阅可刷新、删除并单独开关每个数据源，读取失败
   保留上次成功快照，不支持的工厂或版本标为不可用
 - Kazumi 规则按 `xpath` / `api` 搜索与选集，播放页优先静态解析 m3u8 / mp4 等
-  直链后交给内嵌 mpv；静态页面找不到时回退到共享的临时无头 QtWebEngine 页面
-  做通用脚本嗅探，Animeko `web-selector` 复用同一路径；需要人工验证码的规则
-  仍会明确报错
+  直链后交给内嵌 mpv；静态页面找不到时按需启动独立 `ani-sniff` helper 做无头
+  QtWebEngine 通用脚本嗅探，主程序不链接 WebEngine；Animeko `web-selector`
+  复用同一 helper，需要人工验证码的规则仍会明确报错
 - `json-api` / `web-selector` 订阅流媒体候选播放前解析直链与请求头，用内嵌
   mpv 直接播放；历史只保存稳定引用，续播时重新解析，不进入 BT 下载 / 做种
 - 流媒体优先阶段内，首个返回的流媒体候选（Kazumi 或订阅）立即开播，后台继续检索

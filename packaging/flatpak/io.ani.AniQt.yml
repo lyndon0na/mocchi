@@ -151,8 +151,9 @@ modules:
         CARGO_NET_OFFLINE: 'true'
         RUSTFLAGS: -C link-arg=-fuse-ld=lld -L native=/app/lib
     build-commands:
-      - cargo build --release --locked --offline
+      - cargo build --release --locked --offline --workspace
       - install -Dm755 target/release/ani-qt /app/bin/ani-qt
+      - install -Dm755 target/release/ani-sniff /app/bin/ani-sniff
       - install -Dm644 packaging/io.ani.AniQt.desktop /app/share/applications/io.ani.AniQt.desktop
       - install -Dm644 packaging/io.ani.AniQt.metainfo.xml /app/share/metainfo/io.ani.AniQt.metainfo.xml
       - install -Dm644 assets/icon.svg /app/share/icons/hicolor/scalable/apps/io.ani.AniQt.svg

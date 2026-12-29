@@ -2,7 +2,7 @@
 //!
 //! 规则完全来自用户导入的 Kazumi 规则 JSON；本模块不内置站点规则、域名或
 //! 默认仓库。本模块只做静态 HTTP 解析；需要 JavaScript 渲染的播放页由应用层
-//! 的共享无头 WebView 嗅探兜底（与 Animeko `web-selector` 共用），验证码等
+//! 的按需 `ani-sniff` 无头 WebView 嗅探兜底（与 Animeko `web-selector` 共用），验证码等
 //! 人工交互不在支持范围内。
 
 use std::collections::{HashMap, HashSet};

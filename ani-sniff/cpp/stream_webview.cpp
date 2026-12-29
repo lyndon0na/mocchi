@@ -2,6 +2,7 @@
 
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QGuiApplication>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -15,6 +16,8 @@
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QString>
+#include <QSocketDescriptor>
+#include <QSocketNotifier>
 #include <QThread>
 #include <QTimer>
 #include <QUrl>
@@ -28,26 +31,26 @@
 #include <QWebEngineUrlRequestInfo>
 #include <QWebEngineUrlRequestInterceptor>
 #include <QtGlobal>
-
-#if QT_VERSION < QT_VERSION_CHECK(6, 12, 0)
 #include <QtWebEngineQuick/qtwebenginequickglobal.h>
-#endif
 
+#include <algorithm>
 #include <atomic>
-#include <chrono>
-#include <condition_variable>
+#include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <memory>
-#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <utility>
+#include <vector>
+#include <unistd.h>
 
 namespace {
 
 constexpr int kDefaultTimeoutMs = 15000;
-constexpr int kWaitMarginMs = 15000;
 constexpr int kPollIntervalMs = 500;
 constexpr int kMaxUrlLength = 8192;
 const char kDefaultUserAgent[] =
@@ -56,33 +59,23 @@ const char kDefaultUserAgent[] =
 struct SniffOutcome {
     bool ok = false;
     bool unavailable = false;
+    bool cancelled = false;
+    bool timed_out = false;
     std::string url;
     std::vector<std::pair<std::string, std::string>> headers;
     std::string error;
 };
 
 struct SniffJob {
+    std::string id;
     QString page_url;
     QString user_agent;
     QList<QPair<QString, QString>> headers;
     int timeout_ms = kDefaultTimeoutMs;
     std::atomic<bool> abandoned{false};
-    std::mutex mutex;
-    std::condition_variable cv;
-    bool finished = false;
-    SniffOutcome outcome;
-
-    void finish(SniffOutcome result) {
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            if (finished) {
-                return;
-            }
-            outcome = std::move(result);
-            finished = true;
-        }
-        cv.notify_all();
-    }
+    std::atomic<bool> delivered{false};
+    AniSniffResultCallback callback = nullptr;
+    void *userdata = nullptr;
 };
 
 // 通用 WebView 嗅探脚本：hook fetch / XHR 拿到以 #EXTM3U 开头的播放列表
@@ -450,6 +443,8 @@ char *outcomeJson(const SniffOutcome &outcome) {
         object.insert(QStringLiteral("headers"), headers);
     } else {
         object.insert(QStringLiteral("unavailable"), outcome.unavailable);
+        object.insert(QStringLiteral("cancelled"), outcome.cancelled);
+        object.insert(QStringLiteral("timedOut"), outcome.timed_out);
         object.insert(QStringLiteral("error"), QString::fromStdString(outcome.error));
     }
     const QByteArray bytes = QJsonDocument(object).toJson(QJsonDocument::Compact);
@@ -497,36 +492,107 @@ private:
 
 class StreamWebSniffer : public QObject {
 public:
-    explicit StreamWebSniffer(QObject *parent = nullptr) : QObject(parent) {}
+    explicit StreamWebSniffer(QObject *parent = nullptr) : QObject(parent)
+    {
+        m_deadline = new QTimer(this);
+        m_deadline->setSingleShot(true);
+        QObject::connect(m_deadline, &QTimer::timeout, this, [this]() {
+            SniffOutcome outcome;
+            if (m_load_failed) {
+                outcome.error = "WebView 播放页加载失败，未找到视频地址";
+            } else {
+                outcome.timed_out = true;
+                outcome.error = "WebView 嗅探超时，未找到视频地址";
+            }
+            finishActive(std::move(outcome));
+        });
+
+        m_poll = new QTimer(this);
+        m_poll->setInterval(kPollIntervalMs);
+        QObject::connect(m_poll, &QTimer::timeout, this, [this]() {
+            if (m_active_job == nullptr) {
+                return;
+            }
+            if (m_active_job->abandoned.load(std::memory_order_relaxed)) {
+                SniffOutcome outcome;
+                outcome.cancelled = true;
+                outcome.error = "WebView 嗅探已取消";
+                finishActive(std::move(outcome));
+                return;
+            }
+            if (m_page != nullptr) {
+                m_page->runJavaScript(
+                    QStringLiteral("window.__aniStreamSniffScan && window.__aniStreamSniffScan();"));
+            }
+        });
+    }
 
     ~StreamWebSniffer() override
     {
+        m_resultNotifier = nullptr;
         cleanupEngine();
         if (m_active_job) {
             std::shared_ptr<SniffJob> job = m_active_job;
             m_active_job.reset();
+            m_jobs.erase(job->id);
             SniffOutcome outcome;
             outcome.unavailable = true;
+            outcome.cancelled = true;
             outcome.error = "应用正在退出，WebView 嗅探已取消";
-            job->finish(std::move(outcome));
+            deliver(job, std::move(outcome));
         }
         while (!m_queue.empty()) {
             std::shared_ptr<SniffJob> job = m_queue.front();
             m_queue.pop_front();
+            m_jobs.erase(job->id);
             SniffOutcome outcome;
             outcome.unavailable = true;
+            outcome.cancelled = true;
             outcome.error = "应用正在退出，WebView 嗅探已取消";
-            job->finish(std::move(outcome));
+            deliver(job, std::move(outcome));
         }
+        m_jobs.clear();
     }
 
-    void enqueue(const std::shared_ptr<SniffJob> &job)
+    bool submit(const std::shared_ptr<SniffJob> &job)
     {
-        if (!job) {
-            return;
+        if (!job || job->id.empty() || m_jobs.find(job->id) != m_jobs.end()) {
+            return false;
         }
+        m_jobs.emplace(job->id, job);
         m_queue.push_back(job);
         startNext();
+        return true;
+    }
+
+    bool cancel(const std::string &id)
+    {
+        const auto found = m_jobs.find(id);
+        if (found == m_jobs.end()) {
+            return false;
+        }
+        const std::shared_ptr<SniffJob> job = found->second;
+        if (m_active_job == job) {
+            SniffOutcome outcome;
+            outcome.cancelled = true;
+            outcome.error = "WebView 嗅探已取消";
+            finishActive(std::move(outcome));
+            return true;
+        }
+
+        m_jobs.erase(found);
+        for (auto iterator = m_queue.begin(); iterator != m_queue.end(); ++iterator) {
+            if (*iterator == job) {
+                m_queue.erase(iterator);
+                break;
+            }
+        }
+        job->abandoned.store(true, std::memory_order_relaxed);
+        SniffOutcome outcome;
+        outcome.cancelled = true;
+        outcome.error = "WebView 嗅探已取消";
+        deliver(job, std::move(outcome));
+        return true;
     }
 
     void postInterceptedCandidate(quint64 generation,
@@ -549,6 +615,11 @@ public:
     void postConsoleMessage(const QString &message)
     {
         QMetaObject::invokeMethod(this, [this, message]() { handleConsoleMessage(message); }, Qt::QueuedConnection);
+    }
+
+    void setResultNotifier(std::function<void()> notifier)
+    {
+        m_resultNotifier = std::move(notifier);
     }
 
 private:
@@ -576,34 +647,6 @@ private:
         m_token = QStringLiteral("__ANISNIFF_")
             + QString::number(QRandomGenerator::global()->generate64(), 16)
             + QStringLiteral("__");
-
-        if (m_deadline == nullptr) {
-            m_deadline = new QTimer(this);
-            m_deadline->setSingleShot(true);
-            QObject::connect(m_deadline, &QTimer::timeout, this, [this]() {
-                finishActive(false,
-                             false,
-                             QString(),
-                             m_load_failed ? QStringLiteral("WebView 播放页加载失败，未找到视频地址")
-                                           : QStringLiteral("WebView 嗅探超时，未找到视频地址"));
-            });
-        }
-        if (m_poll == nullptr) {
-            m_poll = new QTimer(this);
-            m_poll->setInterval(kPollIntervalMs);
-            QObject::connect(m_poll, &QTimer::timeout, this, [this]() {
-                if (m_active_job == nullptr) {
-                    return;
-                }
-                if (m_active_job->abandoned.load(std::memory_order_relaxed)) {
-                    finishActive(false, false, QString(), QStringLiteral("WebView 嗅探已取消"));
-                    return;
-                }
-                if (m_page != nullptr) {
-                    m_page->runJavaScript(QStringLiteral("window.__aniStreamSniffScan && window.__aniStreamSniffScan();"));
-                }
-            });
-        }
 
         const QString user_agent = job->user_agent.trimmed().isEmpty()
             ? QString::fromLatin1(kDefaultUserAgent)
@@ -654,10 +697,9 @@ private:
                                                                || m_generation != generation) {
                                                                return;
                                                            }
-                                                           finishActive(false,
-                                                                        false,
-                                                                        QString(),
-                                                                        QStringLiteral("WebView 渲染进程异常退出"));
+                                                           SniffOutcome outcome;
+                                                           outcome.error = "WebView 渲染进程异常退出";
+                                                           finishActive(std::move(outcome));
                                                        },
                                                        Qt::QueuedConnection);
                          });
@@ -726,7 +768,13 @@ private:
         if (!isHttpUrl(url)) {
             return;
         }
-        finishActive(true, false, url.toString(), QString(), headers);
+        SniffOutcome outcome;
+        outcome.ok = true;
+        outcome.url = url.toString().toStdString();
+        for (const auto &header : headers) {
+            outcome.headers.emplace_back(header.first.toStdString(), header.second.toStdString());
+        }
+        finishActive(std::move(outcome));
     }
 
     void considerNestedCandidate(const QString &raw)
@@ -749,28 +797,35 @@ private:
         }
     }
 
-    void finishActive(bool ok,
-                      bool unavailable,
-                      const QString &url,
-                      const QString &error,
-                      const QList<QPair<QString, QString>> &headers = QList<QPair<QString, QString>>())
+    void finishActive(SniffOutcome outcome)
     {
         if (m_active_job == nullptr) {
             return;
         }
         std::shared_ptr<SniffJob> job = m_active_job;
         m_active_job.reset();
+        m_jobs.erase(job->id);
         cleanupEngine();
-        SniffOutcome outcome;
-        outcome.ok = ok;
-        outcome.unavailable = unavailable;
-        outcome.url = url.toStdString();
-        for (const auto &header : headers) {
-            outcome.headers.emplace_back(header.first.toStdString(), header.second.toStdString());
-        }
-        outcome.error = error.toStdString();
-        job->finish(std::move(outcome));
+        deliver(job, std::move(outcome));
         QTimer::singleShot(0, this, [this]() { startNext(); });
+    }
+
+    void deliver(const std::shared_ptr<SniffJob> &job, SniffOutcome outcome)
+    {
+        if (job->delivered.exchange(true, std::memory_order_acq_rel)) {
+            return;
+        }
+        char *json = outcomeJson(outcome);
+        if (json == nullptr) {
+            return;
+        }
+        if (job->callback != nullptr) {
+            job->callback(job->id.c_str(), json, job->userdata);
+        }
+        std::free(json);
+        if (m_resultNotifier) {
+            m_resultNotifier();
+        }
     }
 
     void cleanupEngine()
@@ -783,6 +838,7 @@ private:
         }
         if (m_page != nullptr) {
             QObject::disconnect(m_page, nullptr, this, nullptr);
+            m_page->triggerAction(QWebEnginePage::Stop);
             delete m_page;
             m_page = nullptr;
         }
@@ -800,6 +856,7 @@ private:
     }
 
     std::deque<std::shared_ptr<SniffJob>> m_queue;
+    std::unordered_map<std::string, std::shared_ptr<SniffJob>> m_jobs;
     std::shared_ptr<SniffJob> m_active_job;
     QWebEngineProfile *m_profile = nullptr;
     SniffInterceptor *m_interceptor = nullptr;
@@ -809,6 +866,7 @@ private:
     QString m_token;
     bool m_load_failed = false;
     quint64 m_generation = 0;
+    std::function<void()> m_resultNotifier;
 };
 
 void SniffInterceptor::interceptRequest(QWebEngineUrlRequestInfo &info)
@@ -886,42 +944,146 @@ bool AniStreamWebPage::acceptNavigationRequest(const QUrl &url, NavigationType t
 }
 
 StreamWebSniffer *g_sniffer = nullptr;
+bool g_webengine_initialized = false;
 
 } // namespace
 
-extern "C" void ani_stream_webview_initialize()
+extern "C" void ani_sniff_install_message_handler()
 {
-#if QT_VERSION < QT_VERSION_CHECK(6, 12, 0)
-    static bool initialized = false;
-    if (!initialized) {
-        QtWebEngineQuick::initialize();
-        initialized = true;
-    }
-#endif
+    qInstallMessageHandler([](QtMsgType type, const QMessageLogContext &, const QString &message) {
+        const char *level = "info";
+        switch (type) {
+        case QtDebugMsg:
+            level = "debug";
+            break;
+        case QtInfoMsg:
+            level = "info";
+            break;
+        case QtWarningMsg:
+            level = "warning";
+            break;
+        case QtCriticalMsg:
+            level = "critical";
+            break;
+        case QtFatalMsg:
+            level = "fatal";
+            break;
+        }
+        const QByteArray bytes = message.toUtf8();
+        std::fprintf(stderr, "[ani-sniff:qt:%s] %s\n", level, bytes.constData());
+        std::fflush(stderr);
+    });
 }
 
-extern "C" char *ani_stream_webview_sniff(const char *page_url,
-                                          const char *headers_json,
-                                          int timeout_ms)
+#if defined(__GNUC__) && QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+extern "C" int ani_sniff_initialize_webengine()
 {
-    SniffOutcome failure;
-    QCoreApplication *application = QCoreApplication::instance();
-    if (application == nullptr) {
-        failure.unavailable = true;
-        failure.error = "WebView 缺少 Qt 事件循环";
-        return outcomeJson(failure);
+    if (QCoreApplication::instance() != nullptr) {
+        return 0;
     }
-    if (QThread::currentThread() == application->thread()) {
-        failure.unavailable = true;
-        failure.error = "不能在主线程同步等待 WebView 嗅探";
-        return outcomeJson(failure);
+    if (!g_webengine_initialized) {
+        QtWebEngineQuick::initialize();
+        g_webengine_initialized = true;
+    }
+    return 1;
+}
+#if defined(__GNUC__) && QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+#pragma GCC diagnostic pop
+#endif
+
+extern "C" int ani_sniff_run(int argc,
+                             char **argv,
+                             int wake_fd,
+                             AniSniffPollCallback poll_callback,
+                             void *userdata)
+{
+    if (!g_webengine_initialized || poll_callback == nullptr || g_sniffer != nullptr) {
+        return 2;
     }
 
-    const QUrl page(QString::fromUtf8(page_url != nullptr ? page_url : ""));
+    QGuiApplication application(argc, argv);
+    std::unique_ptr<StreamWebSniffer> sniffer(new StreamWebSniffer());
+    g_sniffer = sniffer.get();
+
+    QTimer poll_timer;
+    poll_timer.setSingleShot(true);
+    auto invokePoll = [&]() {
+        const int next = poll_callback(userdata);
+        if (next == -1) {
+            poll_timer.stop();
+            QCoreApplication::exit(0);
+        } else if (next >= 0) {
+            poll_timer.start(next);
+        } else {
+            poll_timer.stop();
+        }
+    };
+    QObject::connect(&poll_timer, &QTimer::timeout, &application, invokePoll);
+    sniffer->setResultNotifier([&poll_timer, &invokePoll]() {
+        QTimer::singleShot(0, &poll_timer, [&invokePoll]() { invokePoll(); });
+    });
+
+    std::unique_ptr<QSocketNotifier> notifier;
+    if (wake_fd >= 0) {
+        notifier = std::make_unique<QSocketNotifier>(wake_fd, QSocketNotifier::Read);
+        QObject::connect(
+            notifier.get(),
+            &QSocketNotifier::activated,
+            &application,
+            [wake_fd, &invokePoll](QSocketDescriptor, QSocketNotifier::Type) {
+                char buffer[256];
+                for (;;) {
+                    const ssize_t count = ::read(wake_fd, buffer, sizeof(buffer));
+                    if (count > 0) {
+                        continue;
+                    }
+                    if (count < 0 && errno == EINTR) {
+                        continue;
+                    }
+                    break;
+                }
+                invokePoll();
+            });
+    }
+
+    QTimer::singleShot(0, &application, invokePoll);
+    const int exit_code = application.exec();
+    g_sniffer = nullptr;
+    sniffer.reset();
+    return exit_code;
+}
+
+extern "C" int ani_sniff_submit(const char *id,
+                                const char *page_url,
+                                const char *headers_json,
+                                int timeout_ms,
+                                AniSniffResultCallback result_callback,
+                                void *userdata)
+{
+    if (g_sniffer == nullptr || id == nullptr || page_url == nullptr
+        || result_callback == nullptr) {
+        return 1;
+    }
+    const QCoreApplication *application = QCoreApplication::instance();
+    if (application == nullptr || QThread::currentThread() != application->thread()) {
+        return 2;
+    }
+
+    const QUrl page(QString::fromUtf8(page_url));
     if (!isHttpUrl(page)) {
+        SniffOutcome failure;
         failure.unavailable = true;
         failure.error = "播放页地址无效";
-        return outcomeJson(failure);
+        char *json = outcomeJson(failure);
+        if (json == nullptr) {
+            return 1;
+        }
+        result_callback(id, json, userdata);
+        std::free(json);
+        return 0;
     }
 
     QString user_agent;
@@ -949,47 +1111,24 @@ extern "C" char *ani_stream_webview_sniff(const char *page_url,
     }
 
     auto job = std::make_shared<SniffJob>();
+    job->id = id;
     job->page_url = page.toString();
     job->user_agent = user_agent;
     job->headers = request_headers;
-    job->timeout_ms = timeout_ms > 0 ? timeout_ms : kDefaultTimeoutMs;
-    const int effective_timeout = job->timeout_ms;
-
-    const bool posted = QMetaObject::invokeMethod(
-        application,
-        [job]() {
-            if (g_sniffer == nullptr) {
-                g_sniffer = new StreamWebSniffer();
-            }
-            g_sniffer->enqueue(job);
-        },
-        Qt::QueuedConnection);
-    if (!posted) {
-        failure.unavailable = true;
-        failure.error = "WebView 事件循环不可用";
-        return outcomeJson(failure);
-    }
-
-    SniffOutcome outcome;
-    {
-        std::unique_lock<std::mutex> lock(job->mutex);
-        const bool completed = job->cv.wait_for(
-            lock,
-            std::chrono::milliseconds(effective_timeout + kWaitMarginMs),
-            [&job]() { return job->finished; });
-        if (!completed) {
-            job->abandoned.store(true, std::memory_order_relaxed);
-            lock.unlock();
-            SniffOutcome timeout_outcome;
-            timeout_outcome.error = "WebView 嗅探没有响应";
-            return outcomeJson(timeout_outcome);
-        }
-        outcome = job->outcome;
-    }
-    return outcomeJson(outcome);
+    job->timeout_ms = timeout_ms > 0 ? std::min(timeout_ms, 120000) : kDefaultTimeoutMs;
+    job->callback = result_callback;
+    job->userdata = userdata;
+    return g_sniffer->submit(job) ? 0 : 3;
 }
 
-extern "C" void ani_stream_webview_free(char *text)
+extern "C" int ani_sniff_cancel(const char *id)
 {
-    std::free(text);
+    if (g_sniffer == nullptr || id == nullptr) {
+        return 0;
+    }
+    const QCoreApplication *application = QCoreApplication::instance();
+    if (application == nullptr || QThread::currentThread() != application->thread()) {
+        return 0;
+    }
+    return g_sniffer->cancel(std::string(id)) ? 1 : 0;
 }
