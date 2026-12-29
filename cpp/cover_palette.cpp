@@ -14,7 +14,8 @@
 #include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
-#include <QThread>
+#include <QRunnable>
+#include <QThreadPool>
 #include <QUrl>
 
 extern "C" void ani_install_cover_palette(void *engine)
@@ -77,7 +78,7 @@ void CoverPaletteSampler::handleReply(const QString &url, QNetworkReply *reply)
     }
 
     QPointer<CoverPaletteSampler> self(this);
-    QThread *thread = QThread::create([self, url, bytes]() {
+    QThreadPool::globalInstance()->start(QRunnable::create([self, url, bytes]() {
         const Palette palette = computePalette(bytes);
         if (!self)
             return;
@@ -91,9 +92,7 @@ void CoverPaletteSampler::handleReply(const QString &url, QNetworkReply *reply)
                 self->deliver(url, palette);
             },
             Qt::QueuedConnection);
-    });
-    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    thread->start();
+    }));
 }
 
 void CoverPaletteSampler::deliver(const QString &url, const Palette &palette)

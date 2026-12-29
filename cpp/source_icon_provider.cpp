@@ -35,6 +35,20 @@ bool is_http_url(const QUrl &url)
             || scheme.compare(QStringLiteral("https"), Qt::CaseInsensitive) == 0);
 }
 
+QSize bounded_icon_size(const QSize &source, const QSize &requested)
+{
+    if (!source.isValid() || source.isEmpty())
+        return source;
+    // 菜单图标没有显式 sourceSize 时也要有上限，避免把站点大图整张解码进显存。
+    constexpr int kFallbackExtent = 64;
+    const QSize limit = requested.isValid() && !requested.isEmpty()
+        ? requested
+        : QSize(kFallbackExtent, kFallbackExtent);
+    if (source.width() <= limit.width() && source.height() <= limit.height())
+        return source;
+    return source.scaled(limit, Qt::KeepAspectRatio);
+}
+
 bool looks_like_html(const QByteArray &body)
 {
     const QByteArray head = body.left(512).trimmed().toLower();
@@ -89,7 +103,8 @@ public:
         QTimer::singleShot(0, this, [this] { emit finished(); });
     }
 
-    explicit SourceIconResponse(const QUrl &url)
+    SourceIconResponse(const QUrl &url, const QSize &requestedSize)
+        : m_requestedSize(requestedSize)
     {
         start_request(url);
     }
@@ -193,7 +208,18 @@ private:
                 buffer.open(QIODevice::ReadOnly);
                 QImageReader reader(&buffer);
                 reader.setAutoTransform(true);
+                const QSize sourceSize = reader.size();
+                const QSize scaledSize = bounded_icon_size(sourceSize, m_requestedSize);
+                if (scaledSize != sourceSize)
+                    reader.setScaledSize(scaledSize);
                 image = reader.read();
+                if (!image.isNull()) {
+                    const QSize targetSize = bounded_icon_size(image.size(), m_requestedSize);
+                    if (targetSize != image.size()) {
+                        image = image.scaled(
+                            targetSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                    }
+                }
             }
         }
         m_image = image.isNull() ? placeholder_icon() : image;
@@ -203,6 +229,7 @@ private:
     QNetworkAccessManager m_manager;
     QNetworkReply *m_reply = nullptr;
     QImage m_image;
+    QSize m_requestedSize;
     bool m_allow_html_discovery = true;
 };
 
@@ -210,14 +237,14 @@ class SourceIconProvider final : public QQuickAsyncImageProvider
 {
 public:
     QQuickImageResponse *requestImageResponse(
-        const QString &id, const QSize &) override
+        const QString &id, const QSize &requestedSize) override
     {
         const QString address =
             QUrl::fromPercentEncoding(id.toUtf8()).trimmed();
         const QUrl url(address);
         if (!is_http_url(url))
             return new SourceIconResponse;
-        return new SourceIconResponse(url);
+        return new SourceIconResponse(url, requestedSize);
     }
 };
 
