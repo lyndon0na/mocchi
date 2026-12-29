@@ -23,9 +23,9 @@
 
   <launchable type="desktop-id">io.github.lyndon0na.Mocchi.desktop</launchable>
 
-  <url type="homepage">https://github.com/lyndon0na/ani-qt</url>
-  <url type="bugtracker">https://github.com/lyndon0na/ani-qt/issues</url>
-  <url type="vcs-browser">https://github.com/lyndon0na/ani-qt</url>
+  <url type="homepage">https://github.com/lyndon0na/mocchi</url>
+  <url type="bugtracker">https://github.com/lyndon0na/mocchi/issues</url>
+  <url type="vcs-browser">https://github.com/lyndon0na/mocchi</url>
 
   <categories>
     <category>AudioVideo</category>

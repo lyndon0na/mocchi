@@ -199,7 +199,7 @@ impl AniListClient {
             agent: ureq::Agent::new_with_config(config),
             endpoint: endpoint.trim_end_matches('/').to_owned(),
             user_agent: format!(
-                "lyndon0na/ani-qt/{} (https://github.com/lyndon0na/ani-qt)",
+                "lyndon0na/mocchi/{} (https://github.com/lyndon0na/mocchi)",
                 env!("CARGO_PKG_VERSION")
             ),
         }

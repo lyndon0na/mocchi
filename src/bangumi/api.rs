@@ -869,7 +869,7 @@ impl BangumiClient {
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| {
                 format!(
-                    "lyndon0na/ani-qt/{} (https://github.com/lyndon0na/ani-qt)",
+                    "lyndon0na/mocchi/{} (https://github.com/lyndon0na/mocchi)",
                     env!("CARGO_PKG_VERSION")
                 )
             });
