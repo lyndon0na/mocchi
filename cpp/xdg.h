@@ -2,10 +2,10 @@
 
 #include <QString>
 
-namespace AniXdg {
+namespace MocchiXdg {
 
 QString configHome();
 QString cacheHome();
 QString runtimeDir();
 
-} // namespace AniXdg
+} // namespace MocchiXdg

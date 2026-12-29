@@ -108,7 +108,7 @@ impl Default for PikPakRust {
         let service = worker::service();
         let events = service.account_events();
         let sender = service.sender();
-        let disable_restore = std::env::var_os("ANI_PIKPAK_DISABLE_AUTH").is_some();
+        let disable_restore = std::env::var_os("MOCHI_PIKPAK_DISABLE_AUTH").is_some();
         Self {
             logged_in: false,
             username: QString::default(),

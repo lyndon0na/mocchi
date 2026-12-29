@@ -2,7 +2,7 @@
 //!
 //! `anime_map.json` 同时带 `bgm_id` 和 `anilist_id`，这里直接建立
 //! `bgm_id -> anilist_id` 的映射，优先于 AniList 标题搜索。整表缓存到
-//! `ANI_CACHE_DIR`，默认 24 小时刷新一次；失败时保留旧表并退避 6 小时。
+//! `MOCHI_CACHE_DIR`，默认 24 小时刷新一次；失败时保留旧表并退避 6 小时。
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -87,7 +87,7 @@ struct HttpLinkSource {
 
 impl HttpLinkSource {
     fn new() -> Self {
-        let url = std::env::var("ANI_BANGUMI_EXTLINKER_URL")
+        let url = std::env::var("MOCHI_BANGUMI_EXTLINKER_URL")
             .unwrap_or_else(|_| DEFAULT_LINK_MAP_URL.to_owned());
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(REQUEST_TIMEOUT))

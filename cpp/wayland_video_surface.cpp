@@ -31,16 +31,16 @@ namespace {
 
 std::mutex gTargetMutex;
 // 合成器原始 preferred（调试展示用）和归一化后的输出目标（mpv/surface 用）。
-AniColorInfo gPreferredInfo{};
-AniColorTarget gPreferredTarget{};
+MocchiColorInfo gPreferredInfo{};
+MocchiColorTarget gPreferredTarget{};
 bool gPreferredTargetValid = false;
 
 // 真实 wp_presentation 事件队列：C++ 回调（Qt 线程）写入，代理线程取走。
 std::mutex gPresentationMutex;
-std::deque<AniPresentationEvent> gPresentationQueue;
+std::deque<MocchiPresentationEvent> gPresentationQueue;
 std::atomic<uint32_t> gPresentationClock{1};
 
-void pushPresentationEvent(const AniPresentationEvent &event)
+void pushPresentationEvent(const MocchiPresentationEvent &event)
 {
     std::lock_guard<std::mutex> lock(gPresentationMutex);
     gPresentationQueue.push_back(event);
@@ -139,9 +139,9 @@ struct TargetQuery {
     bool hasLuminance = false;
 };
 
-AniColorInfo queryInfo(const TargetQuery &query)
+MocchiColorInfo queryInfo(const TargetQuery &query)
 {
-    AniColorInfo info{};
+    MocchiColorInfo info{};
     info.primaries = mapPrimaries(query.primaries);
     info.transfer = mapTransfer(query.transfer);
     info.min_luminance_10000 = query.minLuminance;
@@ -153,9 +153,9 @@ AniColorInfo queryInfo(const TargetQuery &query)
     return info;
 }
 
-AniColorInfo stateInfo(const InfoState &state)
+MocchiColorInfo stateInfo(const InfoState &state)
 {
-    AniColorInfo info{};
+    MocchiColorInfo info{};
     info.primaries = mapPrimaries(state.primaries);
     info.transfer = mapTransfer(state.transfer);
     info.min_luminance_10000 = state.minLuminance;
@@ -278,7 +278,7 @@ void infoDone(void *data, wp_image_description_info_v1 *info)
     if (info)
         wp_image_description_info_v1_destroy(info);
     auto *state = static_cast<InfoState *>(data);
-    qInfo() << "[ani-qt] 内嵌 Wayland 色彩：preferred primaries=" << state->primaries
+    qInfo() << "[mocchi] 内嵌 Wayland 色彩：preferred primaries=" << state->primaries
             << "transfer=" << state->transfer << "lum=" << state->minLuminance << "/"
             << state->maxLuminance << "/" << state->referenceLuminance
             << "target=" << state->targetMaxLuminance << "cll=" << state->maxCll
@@ -368,7 +368,7 @@ void descFailed(void *data, wp_image_description_v1 *description, uint32_t cause
                 const char *message)
 {
     auto *state = static_cast<DescState *>(data);
-    qWarning() << "[ani-qt] 内嵌 Wayland 色彩描述失败：" << cause << (message ? message : "");
+    qWarning() << "[mocchi] 内嵌 Wayland 色彩描述失败：" << cause << (message ? message : "");
     wp_image_description_v1_destroy(description);
     delete state;
 }
@@ -490,7 +490,7 @@ const wp_image_description_info_v1_listener targetInfoListener = {
 
 // ---------------------------------------------------------------- FFI exports
 
-extern "C" bool ani_wayland_preferred_target(AniColorTarget *out)
+extern "C" bool mocchi_wayland_preferred_target(MocchiColorTarget *out)
 {
     if (!out)
         return false;
@@ -501,12 +501,12 @@ extern "C" bool ani_wayland_preferred_target(AniColorTarget *out)
     return true;
 }
 
-extern "C" uint32_t ani_embed_presentation_clock(void)
+extern "C" uint32_t mocchi_embed_presentation_clock(void)
 {
     return gPresentationClock.load();
 }
 
-extern "C" bool ani_embed_presentation_take(AniPresentationEvent *out)
+extern "C" bool mocchi_embed_presentation_take(MocchiPresentationEvent *out)
 {
     if (!out)
         return false;
@@ -673,7 +673,7 @@ void WaylandVideoSurface::queryPreferredTarget()
         if (rememberPreferred(queryInfo(query))) {
             publishTarget();
         }
-        qInfo() << "[ani-qt] 内嵌 Wayland 首选色彩：primaries=" << query.primaries
+        qInfo() << "[mocchi] 内嵌 Wayland 首选色彩：primaries=" << query.primaries
                 << "transfer=" << query.transfer << "lum=" << query.minLuminance << "/"
                 << query.maxLuminance << "/" << query.referenceLuminance
                 << "target=" << query.targetMaxLuminance << "cll=" << query.maxCll
@@ -681,7 +681,7 @@ void WaylandVideoSurface::queryPreferredTarget()
     } else {
         // KWin 默认 SDR 混合空间；主窗口还不可查时用它兜底。归一化后
         // target-peak 会是 203，reference 也是 203；surface 按相对亮度描述。
-        AniColorInfo fallback{};
+        MocchiColorInfo fallback{};
         fallback.primaries = KICHI_PRIMARIES_BT709;
         // KWin 的 SDR 混合空间是 gamma2.2；不要用 SRGB，KWin 的
         // parametric creator 明确拒绝已弃用的 SRGB transfer。
@@ -691,7 +691,7 @@ void WaylandVideoSurface::queryPreferredTarget()
         fallback.reference_luminance = 80;
         fallback.target_max_luminance = 80;
         rememberPreferred(fallback);
-        qInfo() << "[ani-qt] 内嵌 Wayland 首选色彩：回退 gamma2.2/BT709/80";
+        qInfo() << "[mocchi] 内嵌 Wayland 首选色彩：回退 gamma2.2/BT709/80";
     }
 }
 
@@ -729,7 +729,7 @@ void WaylandVideoSurface::queryPlaybackPreferred()
     // 先让视频 surface 用新描述，再把同一个 target 投给 mpv 线程。
     applyColorDescription();
     publishTarget();
-    qInfo() << "[ani-qt] 播放窗口首选色彩更新（"
+    qInfo() << "[mocchi] 播放窗口首选色彩更新（"
             << (m_screen ? m_screen->name() : QStringLiteral("未知屏幕"))
             << "）：primaries=" << query.primaries << "transfer=" << query.transfer
             << "lum=" << query.minLuminance << "/" << query.maxLuminance << "/"
@@ -857,14 +857,14 @@ void WaylandVideoSurface::teardownChild()
 {
     for (auto &[buffer, frame] : m_frames) {
         if (frame)
-            ani_embed_frame_free(frame);
+            mocchi_embed_frame_free(frame);
         wl_buffer_destroy(buffer);
     }
     m_frames.clear();
 
     for (auto &[feedback, token] : m_pendingFeedback) {
         // 不要在 surface 销毁时让 mpv 永远等这些 feedback：明确回 discarded。
-        AniPresentationEvent event{};
+        MocchiPresentationEvent event{};
         event.token = token;
         event.presented = 0;
         pushPresentationEvent(event);
@@ -930,7 +930,7 @@ void WaylandVideoSurface::setGeometry(const QSize &logicalSize, qreal devicePixe
     if (logicalSize.isEmpty() || !std::isfinite(devicePixelRatio) || devicePixelRatio <= 0)
         return;
     m_logicalSize = logicalSize;
-    ani_embed_set_viewport(logicalSize.width(), logicalSize.height(), devicePixelRatio);
+    mocchi_embed_set_viewport(logicalSize.width(), logicalSize.height(), devicePixelRatio);
     if (m_viewport) {
         wp_viewport_set_destination(m_viewport, logicalSize.width(), logicalSize.height());
         if (m_child)
@@ -969,22 +969,22 @@ void WaylandVideoSurface::pollFrames()
 {
     if (!m_child)
         return;
-    if (!ani_embed_frame_pending())
+    if (!mocchi_embed_frame_pending())
         return;
-    AniFrame *frame = ani_embed_frame_take();
+    MocchiFrame *frame = mocchi_embed_frame_take();
     if (!frame)
         return;
     commitFrame(frame);
 }
 
-bool WaylandVideoSurface::createDmabufBuffer(AniFrame *frame, int width, int height,
+bool WaylandVideoSurface::createDmabufBuffer(MocchiFrame *frame, int width, int height,
                                              wl_buffer **out)
 {
-    const int planes = ani_embed_frame_plane_count(frame);
+    const int planes = mocchi_embed_frame_plane_count(frame);
     if (planes <= 0)
         return false;
-    const uint32_t fourcc = ani_embed_frame_fourcc(frame);
-    const uint64_t modifier = ani_embed_frame_modifier(frame);
+    const uint32_t fourcc = mocchi_embed_frame_fourcc(frame);
+    const uint64_t modifier = mocchi_embed_frame_modifier(frame);
 
     auto *params = zwp_linux_dmabuf_v1_create_params(m_dmabuf);
     if (!params)
@@ -992,9 +992,9 @@ bool WaylandVideoSurface::createDmabufBuffer(AniFrame *frame, int width, int hei
     wl_proxy_set_queue(reinterpret_cast<wl_proxy *>(params), m_queue);
 
     for (int index = 0; index < planes; ++index) {
-        const int fd = ani_embed_frame_plane_fd(frame, index);
-        const uint32_t offset = ani_embed_frame_plane_offset(frame, index);
-        const uint32_t stride = ani_embed_frame_plane_stride(frame, index);
+        const int fd = mocchi_embed_frame_plane_fd(frame, index);
+        const uint32_t offset = mocchi_embed_frame_plane_offset(frame, index);
+        const uint32_t stride = mocchi_embed_frame_plane_stride(frame, index);
         if (fd < 0) {
             zwp_linux_buffer_params_v1_destroy(params);
             return false;
@@ -1009,16 +1009,16 @@ bool WaylandVideoSurface::createDmabufBuffer(AniFrame *frame, int width, int hei
     return *out != nullptr;
 }
 
-bool WaylandVideoSurface::createShmBuffer(AniFrame *frame, int width, int height,
+bool WaylandVideoSurface::createShmBuffer(MocchiFrame *frame, int width, int height,
                                           wl_buffer **out)
 {
-    const uint8_t *pixels = ani_embed_frame_pixels(frame);
+    const uint8_t *pixels = mocchi_embed_frame_pixels(frame);
     if (!pixels)
         return false;
 
     const int stride = width * 4;
     const size_t size = size_t(stride) * size_t(height);
-    const int fd = memfd_create("ani-qt-shm", MFD_CLOEXEC);
+    const int fd = memfd_create("mocchi-shm", MFD_CLOEXEC);
     if (fd < 0)
         return false;
     if (ftruncate(fd, off_t(size)) < 0) {
@@ -1046,16 +1046,16 @@ bool WaylandVideoSurface::createShmBuffer(AniFrame *frame, int width, int height
     return *out != nullptr;
 }
 
-void WaylandVideoSurface::commitFrame(AniFrame *frame)
+void WaylandVideoSurface::commitFrame(MocchiFrame *frame)
 {
     if (!m_child) {
-        ani_embed_frame_free(frame);
+        mocchi_embed_frame_free(frame);
         return;
     }
-    const int width = int(ani_embed_frame_width(frame));
-    const int height = int(ani_embed_frame_height(frame));
+    const int width = int(mocchi_embed_frame_width(frame));
+    const int height = int(mocchi_embed_frame_height(frame));
     if (width <= 0 || height <= 0) {
-        ani_embed_frame_free(frame);
+        mocchi_embed_frame_free(frame);
         return;
     }
     // mpv 起播时偶尔会在首个 configure 生效前按视频原始尺寸出帧，viewport
@@ -1070,7 +1070,7 @@ void WaylandVideoSurface::commitFrame(AniFrame *frame)
                     qInfo() << "[video] 帧比例与窗口不符，重新 configure"
                             << width << "x" << height << "aspect" << frameAspect
                             << "expected" << expectedAspect;
-                    ani_embed_refresh_viewport();
+                    mocchi_embed_refresh_viewport();
                     m_framesSinceRefresh = 30;
                 } else {
                     --m_framesSinceRefresh;
@@ -1083,11 +1083,11 @@ void WaylandVideoSurface::commitFrame(AniFrame *frame)
     }
 
     wl_buffer *buffer = nullptr;
-    const bool shm = ani_embed_frame_is_shm(frame);
+    const bool shm = mocchi_embed_frame_is_shm(frame);
     const bool ok = shm ? createShmBuffer(frame, width, height, &buffer)
                         : createDmabufBuffer(frame, width, height, &buffer);
     if (!ok || !buffer) {
-        ani_embed_frame_free(frame);
+        mocchi_embed_frame_free(frame);
         setError(QStringLiteral("提交视频帧失败"));
         return;
     }
@@ -1097,7 +1097,7 @@ void WaylandVideoSurface::commitFrame(AniFrame *frame)
 
     // 给真实 child surface 请求 presentation feedback；token 由代理随帧传来。
     // 必须在 commit 前请求，事件才对应这次内容提交。
-    const uint64_t presentationToken = ani_embed_frame_presentation_token(frame);
+    const uint64_t presentationToken = mocchi_embed_frame_presentation_token(frame);
     if (presentationToken != 0) {
         bool requested = false;
         if (m_presentation) {
@@ -1112,7 +1112,7 @@ void WaylandVideoSurface::commitFrame(AniFrame *frame)
         }
         if (!requested) {
             // 没有协议 / 对象创建失败：明确 discarded，绝不让 mpv 等假事件。
-            AniPresentationEvent event{};
+            MocchiPresentationEvent event{};
             event.token = presentationToken;
             event.presented = 0;
             pushPresentationEvent(event);
@@ -1125,7 +1125,7 @@ void WaylandVideoSurface::commitFrame(AniFrame *frame)
     wl_display_flush(m_display);
 
     // 帧进合成器后就可以让 mpv 继续；真实 buffer 的释放由 release 事件回收。
-    ani_embed_frame_displayed(frame);
+    mocchi_embed_frame_displayed(frame);
     if (!m_hasFrame) {
         m_hasFrame = true;
         notifyFrame();
@@ -1137,7 +1137,7 @@ void WaylandVideoSurface::onBufferReleased(wl_buffer *buffer)
     auto it = m_frames.find(buffer);
     if (it != m_frames.end()) {
         if (it->second)
-            ani_embed_frame_free(it->second);
+            mocchi_embed_frame_free(it->second);
         m_frames.erase(it);
     }
     wl_buffer_destroy(buffer);
@@ -1150,7 +1150,7 @@ void WaylandVideoSurface::onPresentationPresented(struct wp_presentation_feedbac
 {
     auto it = m_pendingFeedback.find(feedback);
     if (it != m_pendingFeedback.end()) {
-        AniPresentationEvent event{};
+        MocchiPresentationEvent event{};
         event.token = it->second;
         event.presented = 1;
         event.tv_sec_hi = tvSecHi;
@@ -1170,7 +1170,7 @@ void WaylandVideoSurface::onPresentationDiscarded(struct wp_presentation_feedbac
 {
     auto it = m_pendingFeedback.find(feedback);
     if (it != m_pendingFeedback.end()) {
-        AniPresentationEvent event{};
+        MocchiPresentationEvent event{};
         event.token = it->second;
         event.presented = 0;
         pushPresentationEvent(event);
@@ -1195,7 +1195,7 @@ void WaylandVideoSurface::applyColorDescription()
     if (!m_colorSurface || !m_colorManager)
         return;
 
-    AniColorTarget target{};
+    MocchiColorTarget target{};
     bool valid = false;
     {
         std::lock_guard<std::mutex> lock(gTargetMutex);
@@ -1230,7 +1230,7 @@ void WaylandVideoSurface::applyColorDescription()
     wp_image_description_v1_add_listener(description, &descListener, state);
 }
 
-bool WaylandVideoSurface::applyParametric(const AniColorTarget &target)
+bool WaylandVideoSurface::applyParametric(const MocchiColorTarget &target)
 {
     if (!m_colorSurface || !m_colorManager || !m_cmParametric || !m_cmSetPrimaries
         || !m_cmSetLuminances)
@@ -1264,7 +1264,7 @@ bool WaylandVideoSurface::applyParametric(const AniColorTarget &target)
             creator, 0, target.max_luminance);
         wp_image_description_creator_params_v1_set_max_cll(creator, target.max_luminance);
         wp_image_description_creator_params_v1_set_max_fall(creator, 0);
-        qInfo() << "[ani-qt] 内嵌 Wayland 色彩：surface PQ 0..10000/203，peak="
+        qInfo() << "[mocchi] 内嵌 Wayland 色彩：surface PQ 0..10000/203，peak="
                 << target.max_luminance;
     } else if (hlg) {
         // HLG 保留曲线，亮度范围用协议默认值；峰值由 metadata 表达。
@@ -1272,12 +1272,12 @@ bool WaylandVideoSurface::applyParametric(const AniColorTarget &target)
             creator, 0, target.max_luminance);
         wp_image_description_creator_params_v1_set_max_cll(creator, target.max_luminance);
         wp_image_description_creator_params_v1_set_max_fall(creator, 0);
-        qInfo() << "[ani-qt] 内嵌 Wayland 色彩：surface HLG，peak=" << target.max_luminance;
+        qInfo() << "[mocchi] 内嵌 Wayland 色彩：surface HLG，peak=" << target.max_luminance;
     } else {
         wp_image_description_creator_params_v1_set_luminances(
             creator, target.min_luminance_10000, target.max_luminance,
             target.reference_luminance);
-        qInfo() << "[ani-qt] 内嵌 Wayland 色彩：surface SDR lum="
+        qInfo() << "[mocchi] 内嵌 Wayland 色彩：surface SDR lum="
                 << target.min_luminance_10000 << "/" << target.max_luminance << "/"
                 << target.reference_luminance;
     }
@@ -1289,7 +1289,7 @@ bool WaylandVideoSurface::applyParametric(const AniColorTarget &target)
     // 自建的 parametric 描述不允许 get_information（协议 no_information）。
     auto *state = new DescState{this, false};
     wp_image_description_v1_add_listener(description, &descListener, state);
-    qInfo() << "[ani-qt] 内嵌 Wayland 色彩：target primaries=" << primaries
+    qInfo() << "[mocchi] 内嵌 Wayland 色彩：target primaries=" << primaries
             << "transfer=" << transfer << "peak=" << target.max_luminance;
     return true;
 }
@@ -1326,13 +1326,13 @@ void WaylandVideoSurface::applyImageDescription(wp_image_description_v1 *descrip
     }
 }
 
-bool WaylandVideoSurface::rememberPreferred(const AniColorInfo &info)
+bool WaylandVideoSurface::rememberPreferred(const MocchiColorInfo &info)
 {
     // 归一化规则在 Rust 的 color.rs 里，C++ 只负责查询和落盘；这样
     // 760/400 → 386 的换算有单测覆盖。
-    AniColorTarget next{};
-    if (!ani_normalize_color_info(&info, &next)) {
-        qWarning() << "[ani-qt] 内嵌 Wayland 色彩：无法归一化 preferred"
+    MocchiColorTarget next{};
+    if (!mocchi_normalize_color_info(&info, &next)) {
+        qWarning() << "[mocchi] 内嵌 Wayland 色彩：无法归一化 preferred"
                    << "primaries=" << info.primaries << "transfer=" << info.transfer
                    << "lum=" << info.min_luminance_10000 << "/" << info.max_luminance << "/"
                    << info.reference_luminance << "target=" << info.target_max_luminance;
@@ -1362,14 +1362,14 @@ bool WaylandVideoSurface::rememberPreferred(const AniColorInfo &info)
 // C++ → Rust：只投递，不跨线程直接调 mpv。
 void WaylandVideoSurface::publishTarget()
 {
-    AniColorTarget target{};
+    MocchiColorTarget target{};
     {
         std::lock_guard<std::mutex> lock(gTargetMutex);
         if (!gPreferredTargetValid)
             return;
         target = gPreferredTarget;
     }
-    ani_embed_set_color_target(&target);
+    mocchi_embed_set_color_target(&target);
 }
 
 static QString primariesLabel(int primaries)
@@ -1402,8 +1402,8 @@ static QString transferLabel(int transfer)
     }
 }
 
-void WaylandVideoSurface::applyColorInfo(const AniColorInfo &preferred,
-                                         const AniColorTarget &target)
+void WaylandVideoSurface::applyColorInfo(const MocchiColorInfo &preferred,
+                                         const MocchiColorTarget &target)
 {
     const QString raw = QStringLiteral("%1/%2/%3 ref%4")
                             .arg(primariesLabel(preferred.primaries),
@@ -1430,5 +1430,5 @@ void WaylandVideoSurface::setError(const QString &error)
     if (m_error == error)
         return;
     m_error = error;
-    qWarning().noquote() << "[ani-qt] 内嵌 Wayland 视频：" << error;
+    qWarning().noquote() << "[mocchi] 内嵌 Wayland 视频：" << error;
 }

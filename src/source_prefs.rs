@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use ani_source::SourceProviders;
+use mocchi_source::SourceProviders;
 use serde::{Deserialize, Serialize};
 
 use crate::store;
@@ -131,7 +131,7 @@ pub struct SourcePrefsStore {
 impl SourcePrefsStore {
     pub fn new() -> Self {
         Self::at(store::config_path(
-            "ANI_SOURCE_PREFS_FILE",
+            "MOCHI_SOURCE_PREFS_FILE",
             "source-prefs.json",
         ))
     }
@@ -173,7 +173,7 @@ mod tests {
 
     #[test]
     fn defaults_to_off_and_roundtrips() {
-        let dir = std::env::temp_dir().join(format!("ani-source-prefs-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mocchi-source-prefs-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("source-prefs.json");
@@ -222,7 +222,8 @@ mod tests {
 
     #[test]
     fn ignores_corrupt_file() {
-        let dir = std::env::temp_dir().join(format!("ani-source-prefs-bad-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("mocchi-source-prefs-bad-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("source-prefs.json");
@@ -233,7 +234,8 @@ mod tests {
 
     #[test]
     fn old_file_enables_id_providers_by_default() {
-        let dir = std::env::temp_dir().join(format!("ani-source-prefs-old-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("mocchi-source-prefs-old-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("source-prefs.json");

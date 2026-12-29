@@ -11,19 +11,19 @@ use super::{
 };
 
 #[no_mangle]
-pub extern "C" fn ani_embed_frame_pending() -> bool {
+pub extern "C" fn mocchi_embed_frame_pending() -> bool {
     super::frame_pending()
 }
 
 #[no_mangle]
-pub extern "C" fn ani_embed_frame_take() -> *mut Frame {
+pub extern "C" fn mocchi_embed_frame_take() -> *mut Frame {
     take_frame()
         .map(|frame| Box::into_raw(Box::new(frame)))
         .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ani_embed_frame_free(frame: *mut Frame) {
+pub unsafe extern "C" fn mocchi_embed_frame_free(frame: *mut Frame) {
     if frame.is_null() {
         return;
     }
@@ -31,7 +31,7 @@ pub unsafe extern "C" fn ani_embed_frame_free(frame: *mut Frame) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ani_embed_frame_displayed(frame: *mut Frame) {
+pub unsafe extern "C" fn mocchi_embed_frame_displayed(frame: *mut Frame) {
     if let Some(frame) = unsafe { frame.as_mut() } {
         frame.mark_displayed();
     }
@@ -40,37 +40,37 @@ pub unsafe extern "C" fn ani_embed_frame_displayed(frame: *mut Frame) {
 /// 这一帧要从真实 child surface 上兑现的 presentation feedback token；
 /// 0 表示没有 mpv feedback 在等。C++ 必须在调用 `displayed` 前读走它。
 #[no_mangle]
-pub unsafe extern "C" fn ani_embed_frame_presentation_token(frame: *const Frame) -> u64 {
+pub unsafe extern "C" fn mocchi_embed_frame_presentation_token(frame: *const Frame) -> u64 {
     unsafe { frame.as_ref() }.map_or(0, |frame| frame.presentation_token())
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ani_embed_frame_width(frame: *const Frame) -> u32 {
+pub unsafe extern "C" fn mocchi_embed_frame_width(frame: *const Frame) -> u32 {
     unsafe { frame.as_ref() }.map_or(0, |frame| frame.width)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ani_embed_frame_height(frame: *const Frame) -> u32 {
+pub unsafe extern "C" fn mocchi_embed_frame_height(frame: *const Frame) -> u32 {
     unsafe { frame.as_ref() }.map_or(0, |frame| frame.height)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ani_embed_frame_fourcc(frame: *const Frame) -> u32 {
+pub unsafe extern "C" fn mocchi_embed_frame_fourcc(frame: *const Frame) -> u32 {
     unsafe { frame.as_ref() }.map_or(0, |frame| frame.fourcc)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ani_embed_frame_modifier(frame: *const Frame) -> u64 {
+pub unsafe extern "C" fn mocchi_embed_frame_modifier(frame: *const Frame) -> u64 {
     unsafe { frame.as_ref() }.map_or(0, |frame| frame.modifier)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ani_embed_frame_is_shm(frame: *const Frame) -> bool {
+pub unsafe extern "C" fn mocchi_embed_frame_is_shm(frame: *const Frame) -> bool {
     unsafe { frame.as_ref() }.is_some_and(|frame| frame.pixels.is_some())
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ani_embed_frame_pixels(frame: *const Frame) -> *const u8 {
+pub unsafe extern "C" fn mocchi_embed_frame_pixels(frame: *const Frame) -> *const u8 {
     let Some(frame) = (unsafe { frame.as_ref() }) else {
         return std::ptr::null();
     };
@@ -81,26 +81,26 @@ pub unsafe extern "C" fn ani_embed_frame_pixels(frame: *const Frame) -> *const u
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ani_embed_frame_plane_count(frame: *const Frame) -> i32 {
+pub unsafe extern "C" fn mocchi_embed_frame_plane_count(frame: *const Frame) -> i32 {
     unsafe { frame.as_ref() }.map_or(0, |frame| frame.planes.len() as i32)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ani_embed_frame_plane_fd(frame: *const Frame, index: i32) -> i32 {
+pub unsafe extern "C" fn mocchi_embed_frame_plane_fd(frame: *const Frame, index: i32) -> i32 {
     unsafe { frame.as_ref() }
         .and_then(|frame| frame.planes.get(index as usize))
         .map_or(-1, |plane| plane.fd.as_raw_fd())
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ani_embed_frame_plane_offset(frame: *const Frame, index: i32) -> u32 {
+pub unsafe extern "C" fn mocchi_embed_frame_plane_offset(frame: *const Frame, index: i32) -> u32 {
     unsafe { frame.as_ref() }
         .and_then(|frame| frame.planes.get(index as usize))
         .map_or(0, |plane| plane.offset)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ani_embed_frame_plane_stride(frame: *const Frame, index: i32) -> u32 {
+pub unsafe extern "C" fn mocchi_embed_frame_plane_stride(frame: *const Frame, index: i32) -> u32 {
     unsafe { frame.as_ref() }
         .and_then(|frame| frame.planes.get(index as usize))
         .map_or(0, |plane| plane.stride)
@@ -108,13 +108,13 @@ pub unsafe extern "C" fn ani_embed_frame_plane_stride(frame: *const Frame, index
 
 /// QQuickItem 的尺寸或 DPR 变了：告诉代理下一帧按这个逻辑尺寸出。
 #[no_mangle]
-pub extern "C" fn ani_embed_set_viewport(width: i32, height: i32, scale: f64) {
+pub extern "C" fn mocchi_embed_set_viewport(width: i32, height: i32, scale: f64) {
     set_viewport(width, height, scale);
 }
 
 /// 让代理把当前视口重新 configure 给 mpv（起播尺寸不同步时由 presenter 触发）。
 #[no_mangle]
-pub extern "C" fn ani_embed_refresh_viewport() {
+pub extern "C" fn mocchi_embed_refresh_viewport() {
     refresh_viewport();
 }
 
@@ -123,7 +123,7 @@ pub extern "C" fn ani_embed_refresh_viewport() {
 /// 规则与 mpv `wayland_common.c: info_done()` 一致；放在 Rust 侧是为了让
 /// `color.rs` 的单测能覆盖 PQ 切换和 203 nit 缩放。
 #[no_mangle]
-pub unsafe extern "C" fn ani_normalize_color_info(
+pub unsafe extern "C" fn mocchi_normalize_color_info(
     info: *const ColorInfo,
     out: *mut ColorTarget,
 ) -> bool {
@@ -142,7 +142,7 @@ pub unsafe extern "C" fn ani_normalize_color_info(
 
 /// C++ presenter 发现播放窗口的首选色彩变化：只投递到 mpv 事件线程。
 #[no_mangle]
-pub unsafe extern "C" fn ani_embed_set_color_target(target: *const ColorTarget) {
+pub unsafe extern "C" fn mocchi_embed_set_color_target(target: *const ColorTarget) {
     if let Some(target) = unsafe { target.as_ref() } {
         super::set_color_target(*target);
     }
@@ -176,7 +176,7 @@ fn fit_rect(
 
 /// 计算信箱式显示矩形；`out` 指向 4 个 f64（x、y、宽、高），单位与 item 相同。
 #[no_mangle]
-pub unsafe extern "C" fn ani_embed_fit_rect(
+pub unsafe extern "C" fn mocchi_embed_fit_rect(
     item_width: f64,
     item_height: f64,
     frame_width: f64,

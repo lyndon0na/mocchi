@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ani_source::{
+use cxx_qt::CxxQtType;
+use cxx_qt_lib::QString;
+use mocchi_source::{
     build_provider, fetch_subscription,
     kazumi::{build_provider as build_kazumi_provider, KazumiRule},
     kazumi_import::{
@@ -17,8 +19,6 @@ use ani_source::{
     parse_subscription, AniBt, AnimeGarden, AnimekoSource, AnimekoSubscription, MikanById,
     Provider, Release, RssSite, SearchOutcome, SourceError, SourceProviders, SourceQuery, Sources,
 };
-use cxx_qt::CxxQtType;
-use cxx_qt_lib::QString;
 use serde::Serialize;
 
 use crate::bangumi::airtime;
@@ -431,7 +431,7 @@ impl SourceRust {
 
     fn persist_prefs(&mut self) {
         if let Err(error) = self.prefs.save(self.prefs_snapshot()) {
-            eprintln!("[ani-qt] 写入搜源设置失败：{error}");
+            eprintln!("[mocchi] 写入搜源设置失败：{error}");
         }
     }
 
@@ -638,7 +638,7 @@ impl qobject::Source {
                 Command::SetAnimekoEnabled { enabled }
             };
             if rust.sender.send(command).is_err() {
-                eprintln!("[ani-qt] 资源搜索服务已停止");
+                eprintln!("[mocchi] 资源搜索服务已停止");
             }
         }
         self.as_mut().notify();
@@ -2249,7 +2249,7 @@ fn builtin_providers(enabled: SourceProviders) -> Vec<(String, Box<dyn Provider>
 fn spawn(events: Arc<Mutex<Vec<Event>>>, mut worker: SourceWorker) -> Sender<Command> {
     let (sender, receiver) = mpsc::channel();
     thread::Builder::new()
-        .name("ani-qt-source".to_owned())
+        .name("mocchi-source".to_owned())
         .spawn(move || {
             let mut cache: SearchCache = HashMap::new();
 
@@ -2518,8 +2518,8 @@ mod tests {
     impl Drop for KazumiStoreEnv {
         fn drop(&mut self) {
             match self.previous.take() {
-                Some(value) => std::env::set_var("ANI_SOURCE_KAZUMI_PLUGINS_FILE", value),
-                None => std::env::remove_var("ANI_SOURCE_KAZUMI_PLUGINS_FILE"),
+                Some(value) => std::env::set_var("MOCHI_SOURCE_KAZUMI_PLUGINS_FILE", value),
+                None => std::env::remove_var("MOCHI_SOURCE_KAZUMI_PLUGINS_FILE"),
             }
         }
     }
@@ -2528,9 +2528,9 @@ mod tests {
         static LOCK: Mutex<()> = Mutex::new(());
         let guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let dir = tempfile::tempdir().expect("tempdir");
-        let previous = std::env::var_os("ANI_SOURCE_KAZUMI_PLUGINS_FILE");
+        let previous = std::env::var_os("MOCHI_SOURCE_KAZUMI_PLUGINS_FILE");
         std::env::set_var(
-            "ANI_SOURCE_KAZUMI_PLUGINS_FILE",
+            "MOCHI_SOURCE_KAZUMI_PLUGINS_FILE",
             dir.path().join("source-kazumi-plugins.json"),
         );
         KazumiStoreEnv {
@@ -2549,8 +2549,8 @@ mod tests {
     impl Drop for SubscriptionStoreEnv {
         fn drop(&mut self) {
             match self.previous.take() {
-                Some(value) => std::env::set_var("ANI_SOURCE_SUBSCRIPTIONS_FILE", value),
-                None => std::env::remove_var("ANI_SOURCE_SUBSCRIPTIONS_FILE"),
+                Some(value) => std::env::set_var("MOCHI_SOURCE_SUBSCRIPTIONS_FILE", value),
+                None => std::env::remove_var("MOCHI_SOURCE_SUBSCRIPTIONS_FILE"),
             }
         }
     }
@@ -2559,9 +2559,9 @@ mod tests {
         static LOCK: Mutex<()> = Mutex::new(());
         let guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let dir = tempfile::tempdir().expect("tempdir");
-        let previous = std::env::var_os("ANI_SOURCE_SUBSCRIPTIONS_FILE");
+        let previous = std::env::var_os("MOCHI_SOURCE_SUBSCRIPTIONS_FILE");
         std::env::set_var(
-            "ANI_SOURCE_SUBSCRIPTIONS_FILE",
+            "MOCHI_SOURCE_SUBSCRIPTIONS_FILE",
             dir.path().join("source-subscriptions.json"),
         );
         SubscriptionStoreEnv {

@@ -53,7 +53,7 @@ impl SearchHistory {
         self.items.insert(0, keyword.to_owned());
         self.items.truncate(MAX_ITEMS);
         if let Err(error) = self.save() {
-            eprintln!("[ani-qt] 写入搜索历史失败：{error}");
+            eprintln!("[mocchi] 写入搜索历史失败：{error}");
         }
         true
     }
@@ -64,7 +64,7 @@ impl SearchHistory {
         }
         self.items.clear();
         if let Err(error) = self.save() {
-            eprintln!("[ani-qt] 清空搜索历史失败：{error}");
+            eprintln!("[mocchi] 清空搜索历史失败：{error}");
         }
         true
     }
@@ -85,7 +85,7 @@ impl Default for SearchHistory {
 }
 
 fn default_path() -> PathBuf {
-    store::state_path("ANI_SEARCH_HISTORY_FILE", "search-history.json")
+    store::state_path("MOCHI_SEARCH_HISTORY_FILE", "search-history.json")
 }
 
 fn load(path: &Path) -> Vec<String> {
@@ -116,7 +116,7 @@ mod tests {
 
     #[test]
     fn records_dedupes_and_limits() {
-        let dir = std::env::temp_dir().join(format!("ani-search-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mocchi-search-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let mut history = SearchHistory::at(dir.join("search.json"));
         assert!(history.record("  孤独摇滚 "));
@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn persists_and_clears() {
-        let dir = std::env::temp_dir().join(format!("ani-search-clear-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mocchi-search-clear-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let path = dir.join("search.json");
         let mut history = SearchHistory::at(path.clone());

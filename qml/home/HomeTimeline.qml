@@ -1,5 +1,5 @@
 import QtQuick
-import io.ani 1.0
+import io.mocchi 1.0
 
 // 追番日历：按日期分列的横向时间轴，日期标题在轴线上方，
 // 下方复用书架的海报瓦片；超出宽度横向滚动。

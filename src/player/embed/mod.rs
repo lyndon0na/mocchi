@@ -1,4 +1,4 @@
-//! 进程内 libmpv：mpv 的画面直接进 ani-qt 窗口。
+//! 进程内 libmpv：mpv 的画面直接进 Mocchi 窗口。
 //!
 //! 与 `player::session`（外部 mpv / VLC）并列，由 [`start`] 走同一套
 //! [`StartEvent`] 回投；外部路径仍然保留，设置里可以切回去。
@@ -99,7 +99,7 @@ impl Shared {
     }
 
     pub(crate) fn fail_proxy(&self, reason: String) {
-        eprintln!("[ani-qt] 内嵌代理失败：{reason}");
+        eprintln!("[mocchi] 内嵌代理失败：{reason}");
         let mut slot = self
             .proxy_error
             .lock()
@@ -275,9 +275,9 @@ pub struct SessionSettings {
     pub sub_lang: String,
     /// 外挂字幕文件名匹配用的首选语言标记；空 = 保持中文优先。
     pub sub_name_tags: Vec<String>,
-    /// ani-qt 自己的 `embed-mpv.conf`；`None` = 不读配置文件。
+    /// Mocchi 自己的 `embed-mpv.conf`；`None` = 不读配置文件。
     pub conf: Option<std::path::PathBuf>,
-    /// ani-qt 自己的 `embed-input.conf`；`None` = 不加键位文件。
+    /// Mocchi 自己的 `embed-input.conf`；`None` = 不加键位文件。
     pub input_conf: Option<std::path::PathBuf>,
     /// 是否使用 Vulkan 渲染后端（false = OpenGL）。
     pub vulkan: bool,
@@ -703,7 +703,7 @@ fn create_engine(profile: EngineProfile) -> Result<Engine, String> {
     let thread_profile = profile.clone();
     mpv::log_backend((profile.gpu_context, profile.gpu_api));
     let started = std::thread::Builder::new()
-        .name("ani-qt-embed-mpv".into())
+        .name("mocchi-embed-mpv".into())
         .spawn(move || {
             mpv::run_engine(thread_shared, guard, thread_profile, rx, proxy_handle);
         });
@@ -812,7 +812,7 @@ pub fn start(
         String::new(),
     );
     replace_current(Some(Arc::clone(&session)));
-    eprintln!("[ani-qt] 内嵌播放「{title}」→ {}", mask_url(url));
+    eprintln!("[mocchi] 内嵌播放「{title}」→ {}", mask_url(url));
     let url = url.to_owned();
     let title = title.to_owned();
     let mut request = EngineMessage::Load(Box::new(LoadRequest {
@@ -878,7 +878,7 @@ pub fn close() {
     shutdown_engine(engine, false);
 }
 
-/// ani-qt 真退出：等内嵌 mpv 收完再走，避免留下半死的线程。
+/// Mocchi 真退出：等内嵌 mpv 收完再走，避免留下半死的线程。
 pub fn shutdown_all() {
     if let Some(session) = current() {
         session.cancel().cancel();
@@ -1165,7 +1165,7 @@ pub fn frame_pending() -> bool {
     has_frame
 }
 
-/// 取走最新一帧；调用方负责 `ani_embed_frame_free`。
+/// 取走最新一帧；调用方负责 `mocchi_embed_frame_free`。
 pub fn take_frame() -> Option<Frame> {
     current()?;
     let shared = engine_shared()?;

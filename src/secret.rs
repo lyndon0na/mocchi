@@ -3,7 +3,7 @@
 //! Bangumi 与 PikPak 的会话都只写入系统钥匙串（Secret Service / KWallet），
 //! 钥匙串不可用时直接失败，不回退到明文文件。
 
-pub const KEYRING_SERVICE: &str = "io.ani.AniQt";
+pub const KEYRING_SERVICE: &str = "io.github.lyndon0na.Mocchi";
 
 pub trait SecretStore: Send {
     fn load(&self) -> Result<Option<String>, String>;

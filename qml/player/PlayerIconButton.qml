@@ -1,5 +1,5 @@
 import QtQuick
-import io.ani 1.0
+import io.mocchi 1.0
 import QtQuick.Controls
 
 // 播放器控制条按钮：无边框，悬停出现一层浅色圆角底。

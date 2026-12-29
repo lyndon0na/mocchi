@@ -263,7 +263,7 @@ pub(super) fn spawn(
     server: UnixStream,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
-        .name("ani-qt-wl-proxy".into())
+        .name("mocchi-wl-proxy".into())
         .spawn(move || run(core, upstream, server))
 }
 
@@ -283,7 +283,7 @@ fn run(core: Arc<Shared>, upstream: String, server: UnixStream) {
     let server: OwnedFd = server.into();
     // `add_client` 只是把 socketpair 的这端登记成端点，并不代表 mpv 已经连上来。
     // 真正建连要等客户端发出第一个请求（registry），那时才允许恢复
-    // WAYLAND_SOCKET，否则 mpv 会改连真实合成器，画面不进 ani-qt。
+    // WAYLAND_SOCKET，否则 mpv 会改连真实合成器，画面不进 mocchi。
     let client = match state.add_client(&Rc::new(server)) {
         Ok(client) => client,
         Err(err) => {
@@ -472,7 +472,7 @@ impl WlRegistryHandler for RegistryHandler {
                 | ObjectInterface::WpViewporter
                 | ObjectInterface::WpFractionalScaleManagerV1
                 | ObjectInterface::WlShm
-                // mpv 的 surface 是代理合成的；色彩描述由 ani-qt 的
+                // mpv 的 surface 是代理合成的；色彩描述由 Mocchi 的
                 // Wayland presenter 直接设到真 surface 上，不能让 mpv
                 // 把 image description 发到一个不存在的 server surface。
                 | ObjectInterface::WpColorManagerV1

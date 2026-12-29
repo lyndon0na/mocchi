@@ -31,9 +31,9 @@ QString fallbackRoot()
         root = QStringLiteral("/tmp");
 #ifdef Q_OS_UNIX
     return QDir(root).filePath(
-        QStringLiteral("ani-qt-%1").arg(static_cast<qulonglong>(::geteuid())));
+        QStringLiteral("mocchi-%1").arg(static_cast<qulonglong>(::geteuid())));
 #else
-    return QDir(root).filePath(QStringLiteral("ani-qt"));
+    return QDir(root).filePath(QStringLiteral("mocchi"));
 #endif
 }
 
@@ -50,17 +50,17 @@ QString resolveHome(const char *envName, const QString &defaultSuffix)
 
 } // namespace
 
-QString AniXdg::configHome()
+QString MocchiXdg::configHome()
 {
     return resolveHome("XDG_CONFIG_HOME", QStringLiteral(".config"));
 }
 
-QString AniXdg::cacheHome()
+QString MocchiXdg::cacheHome()
 {
     return resolveHome("XDG_CACHE_HOME", QStringLiteral(".cache"));
 }
 
-QString AniXdg::runtimeDir()
+QString MocchiXdg::runtimeDir()
 {
     const QString path = absoluteEnv("XDG_RUNTIME_DIR");
     if (path.isEmpty())

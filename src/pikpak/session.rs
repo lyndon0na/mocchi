@@ -1,6 +1,6 @@
 //! PikPak 账号会话。
 //!
-//! - 设备 id 生成一次后写入 `$XDG_STATE_HOME/ani-qt/pikpak/device-id`，权限 0600；
+//! - 设备 id 生成一次后写入 `$XDG_STATE_HOME/mocchi/pikpak/device-id`，权限 0600；
 //! - 令牌与用户名只写入系统钥匙串，不落明文文件；
 //! - access token 临近过期时用 refresh token 刷新；刷新被拒才清除本地会话。
 
@@ -15,15 +15,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::secret::{KeyringStore, SecretStore};
 
-use ani_pikpak::{Config, Error, PikPakClient, TokenPair};
+use mocchi_pikpak::{Config, Error, PikPakClient, TokenPair};
 
 const SESSION_VERSION: u32 = 1;
 const CREDENTIALS_VERSION: u32 = 1;
 const KEYRING_USER: &str = "pikpak.session";
 const CREDENTIALS_KEYRING_USER: &str = "pikpak.credentials";
 const REFRESH_MARGIN_SECS: i64 = 300;
-const DEVICE_ID_ENV: &str = "ANI_PIKPAK_DEVICE_ID";
-const DEVICE_FILE_ENV: &str = "ANI_PIKPAK_DEVICE_FILE";
+const DEVICE_ID_ENV: &str = "MOCHI_PIKPAK_DEVICE_ID";
+const DEVICE_FILE_ENV: &str = "MOCHI_PIKPAK_DEVICE_FILE";
 
 #[derive(Debug, Clone)]
 pub struct SessionError {
@@ -185,7 +185,7 @@ impl DeviceIdStore {
             return Ok(id);
         }
 
-        let id = ani_pikpak::generate_device_id();
+        let id = mocchi_pikpak::generate_device_id();
         write_device_id(&self.path, &id)?;
         self.cached = Some(id.clone());
         Ok(id)
@@ -659,10 +659,10 @@ impl PikPakSessionManager {
 }
 
 fn default_device_path() -> PathBuf {
-    if let Some(path) = ani_xdg::env_path(DEVICE_FILE_ENV) {
+    if let Some(path) = mocchi_xdg::env_path(DEVICE_FILE_ENV) {
         return path;
     }
-    ani_xdg::state_dir().join("pikpak").join("device-id")
+    mocchi_xdg::state_dir().join("pikpak").join("device-id")
 }
 
 fn env_nonempty(name: &str) -> Option<String> {

@@ -1,7 +1,7 @@
-//! 按需启动的独立 `ani-sniff` helper 客户端。
+//! 按需启动的独立 `mocchi-sniff` helper 客户端。
 //!
 //! 主程序不链接 QtWebEngine；首次需要嗅探时才启动同目录 / PATH 中的
-//! `ani-sniff`，通过 stdin/stdout 的 JSON 行协议关联请求与结果。helper 的
+//! `mocchi-sniff`，通过 stdin/stdout 的 JSON 行协议关联请求与结果。helper 的
 //! Qt / WebEngine 日志只写 stderr，协议输出独占独立描述符。
 
 use std::collections::HashMap;
@@ -22,8 +22,8 @@ const CANCEL_GRACE: Duration = Duration::from_millis(500);
 #[cfg(test)]
 const CANCEL_GRACE_TEST: Duration = Duration::from_millis(120);
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(500);
-const HELPER_NAME: &str = "ani-sniff";
-const HELPER_ENV: &str = "ANI_SNIFF_BIN";
+const HELPER_NAME: &str = "mocchi-sniff";
+const HELPER_ENV: &str = "MOCHI_SNIFF_BIN";
 
 #[derive(Debug)]
 pub enum SniffError {
@@ -203,7 +203,7 @@ impl SniffClient {
                 let _ = handle.child.kill();
                 let _ = handle.child.wait();
             }
-            eprintln!("[ani-sniff] 写入请求失败：{error}");
+            eprintln!("[mocchi-sniff] 写入请求失败：{error}");
             return Err(SniffError::Unavailable);
         }
 
@@ -402,7 +402,7 @@ fn ensure_child(
                 let _ = child.kill();
                 let _ = child.wait();
             }
-            eprintln!("[ani-sniff] {message}");
+            eprintln!("[mocchi-sniff] {message}");
             for sender in senders {
                 let _ = sender.send(Err(HelperGone));
             }
@@ -427,7 +427,7 @@ fn ensure_child(
             });
         }
         let mut child = command.spawn().map_err(|error| {
-            eprintln!("[ani-sniff] 无法启动 {}：{error}", path.display());
+            eprintln!("[mocchi-sniff] 无法启动 {}：{error}", path.display());
             SniffError::Unavailable
         })?;
         let Some(stdin) = child.stdin.take() else {
@@ -464,14 +464,14 @@ fn spawn_reader(
 ) {
     let thread_state = Arc::clone(&state);
     let spawned = thread::Builder::new()
-        .name("ani-sniff-reader".to_owned())
+        .name("mocchi-sniff-reader".to_owned())
         .spawn(move || {
             let mut reader = BufReader::new(stdout);
             let mut line = String::new();
             let failure = loop {
                 line.clear();
                 match reader.read_line(&mut line) {
-                    Ok(0) => break "ani-sniff 进程已退出".to_owned(),
+                    Ok(0) => break "mocchi-sniff 进程已退出".to_owned(),
                     Ok(_) => match parse_helper_line(&line) {
                         Ok(Some(response)) => {
                             let sender = {
@@ -493,7 +493,7 @@ fn spawn_reader(
                         Ok(None) => {}
                         Err(error) => break error,
                     },
-                    Err(error) => break format!("读取 ani-sniff 输出失败：{error}"),
+                    Err(error) => break format!("读取 mocchi-sniff 输出失败：{error}"),
                 }
             };
 
@@ -525,16 +525,16 @@ fn spawn_reader(
                 };
                 match status {
                     Ok(status) => {
-                        eprintln!("[ani-sniff] {failure}（{status}）");
+                        eprintln!("[mocchi-sniff] {failure}（{status}）");
                     }
                     Err(error) => {
-                        eprintln!("[ani-sniff] {failure}，且无法回收进程：{error}");
+                        eprintln!("[mocchi-sniff] {failure}，且无法回收进程：{error}");
                     }
                 }
             }
         });
     if let Err(error) = spawned {
-        eprintln!("[ani-sniff] 无法启动协议读取线程：{error}");
+        eprintln!("[mocchi-sniff] 无法启动协议读取线程：{error}");
         let mut guard = lock_state(&state);
         if let Some(mut handle) = guard.child.take() {
             drop(handle.stdin);
@@ -583,7 +583,7 @@ fn parse_helper_line(line: &str) -> Result<Option<HelperResponse>, String> {
             if protocol == 1 {
                 Ok(None)
             } else {
-                Err(format!("不支持的 ani-sniff 协议版本：{protocol}"))
+                Err(format!("不支持的 mocchi-sniff 协议版本：{protocol}"))
             }
         }
         "protocolError" => {
@@ -591,7 +591,7 @@ fn parse_helper_line(line: &str) -> Result<Option<HelperResponse>, String> {
                 .get("error")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("未知协议错误");
-            eprintln!("[ani-sniff] helper 报告协议错误：{error}");
+            eprintln!("[mocchi-sniff] helper 报告协议错误：{error}");
             Ok(None)
         }
         "result" => {
@@ -602,7 +602,7 @@ fn parse_helper_line(line: &str) -> Result<Option<HelperResponse>, String> {
             }
             Ok(Some(response))
         }
-        other => Err(format!("未知的 ani-sniff 响应类型：{other}")),
+        other => Err(format!("未知的 mocchi-sniff 响应类型：{other}")),
     }
 }
 
@@ -657,7 +657,7 @@ mod tests {
     use tempfile::tempdir;
 
     fn write_helper(directory: &std::path::Path, body: &str) -> PathBuf {
-        let path = directory.join("mock-ani-sniff");
+        let path = directory.join("mock-mocchi-sniff");
         fs::write(&path, format!("#!/bin/sh\n{body}")).expect("write helper");
         let mut permissions = fs::metadata(&path).expect("helper metadata").permissions();
         permissions.set_mode(0o755);
@@ -1184,16 +1184,16 @@ done"#,
     }
 
     #[test]
-    #[ignore = "启动真实 ani-sniff 与 QtWebEngine，本地 HTTP 回归成功/超时/失败路径"]
+    #[ignore = "启动真实 mocchi-sniff 与 QtWebEngine，本地 HTTP 回归成功/超时/失败路径"]
     fn live_helper_covers_success_timeout_and_failure_paths() {
         let helper = std::env::var_os(HELPER_ENV)
             .map(PathBuf::from)
             .unwrap_or_else(|| {
-                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/ani-sniff")
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/mocchi-sniff")
             });
         assert!(
             helper.is_file(),
-            "请先在 Toolbox 中构建 ani-sniff：{}",
+            "请先在 Toolbox 中构建 mocchi-sniff：{}",
             helper.display()
         );
         let server = LocalPageServer::start();

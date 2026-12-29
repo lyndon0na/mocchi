@@ -118,7 +118,7 @@ impl WpPresentationHandler for ManagerHandler {
     }
 }
 
-/// C++ `AniPresentationEvent` 的镜像；字段顺序必须与 embed_ffi.h 一致。
+/// C++ `MocchiPresentationEvent` 的镜像；字段顺序必须与 embed_ffi.h 一致。
 #[repr(C)]
 struct FfiPresentationEvent {
     token: u64,
@@ -151,14 +151,14 @@ impl FfiPresentationEvent {
 extern "C" {
     /// 真实 `wp_presentation.clock_id`；C++ 还没绑定 / 不可用时返回 1
     /// （CLOCK_MONOTONIC，KWin 默认）。
-    fn ani_embed_presentation_clock() -> u32;
+    fn mocchi_embed_presentation_clock() -> u32;
     /// 取一条 C++ 侧的真实 presentation 事件；没有时返回 false。
-    fn ani_embed_presentation_take(event: *mut FfiPresentationEvent) -> bool;
+    fn mocchi_embed_presentation_take(event: *mut FfiPresentationEvent) -> bool;
 }
 
 pub(super) fn clock_id() -> u32 {
     // SAFETY: 只读一个 C++ 侧原子值，无指针参数。
-    let clock = unsafe { ani_embed_presentation_clock() };
+    let clock = unsafe { mocchi_embed_presentation_clock() };
     if clock == 0 {
         1
     } else {
@@ -171,7 +171,7 @@ pub(super) fn drain(state: &Rc<RefCell<SharedState>>) {
     loop {
         let mut event = FfiPresentationEvent::empty();
         // SAFETY: event 指向本栈上的有效、字段兼容的 C 结构。
-        if !unsafe { ani_embed_presentation_take(&mut event) } {
+        if !unsafe { mocchi_embed_presentation_take(&mut event) } {
             break;
         }
         let Some(pending) = state.borrow_mut().presentation.finish(event.token) else {

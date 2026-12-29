@@ -1,7 +1,7 @@
 # BT 播放与后台下载
 
 本文说明 BT 播放、选集与后台下载行为。底层实现、配置和验证见
-[`ani-bt/README.md`](../ani-bt/README.md)。
+[`mocchi-bt/README.md`](../mocchi-bt/README.md)。
 
 ## 开始播放
 
@@ -10,7 +10,7 @@
 走 BT。也可以直接从命令行启动：
 
 ```sh
-./target/debug/ani-qt 'magnet:?xt=urn:btih:...'
+./target/debug/mocchi 'magnet:?xt=urn:btih:...'
 ```
 
 ## 行为边界
@@ -60,11 +60,11 @@
   连接做种，只是外部 peer 更难主动连进来。
 - 播放器的缓存条表示本地缓存范围：本地文件或完整 BT 缓存直接画满；BT 边下边播
   按磁盘上实际落盘的数据区间显示；PikPak 流式播放显示代理 / mpv 的真实缓冲区间。
-- 字幕按同名文件、集数、目录和 `ANI_SUB_LANG` 排序；`signs` / `song` / `forced`
+- 字幕按同名文件、集数、目录和 `MOCHI_SUB_LANG` 排序；`signs` / `song` / `forced`
   会排在完整对话字幕之后。
-- 首次解析成功后会把 `.torrent` 元数据写到 `$XDG_CACHE_HOME/ani-qt/meta`，续播直接
+- 首次解析成功后会把 `.torrent` 元数据写到 `$XDG_CACHE_HOME/mocchi/meta`，续播直接
   加载，不再重新等 peer / DHT；元数据最多保留 256 条。
 - 首次播放且磁力没有 peer / tracker 时仍会停在「获取种子信息」，可以点「停止」
   退出。
-- 视频与字幕缓存不会自动清理；需要时删除 `$XDG_CACHE_HOME/ani-qt/bt` 与
-  `$XDG_CACHE_HOME/ani-qt/subs`。
+- 视频与字幕缓存不会自动清理；需要时删除 `$XDG_CACHE_HOME/mocchi/bt` 与
+  `$XDG_CACHE_HOME/mocchi/subs`。

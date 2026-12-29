@@ -2,7 +2,7 @@
 //!
 //! 内嵌 mpv 的 Wayland surface 只活在内嵌代理里，合成器不知道它，
 //! mpv 自带的 `stop-screensaver`（Wayland idle-inhibit）建立不起来。
-//! 这里由 ani-qt 直接向 `org.freedesktop.ScreenSaver`（KWin）申请抑制：
+//! 这里由 Mocchi 直接向 `org.freedesktop.ScreenSaver`（KWin）申请抑制：
 //! 播放中持有 cookie，暂停 / 停止时归还，与外部 mpv 的 `stop-screensaver=yes` 一致。
 
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -13,7 +13,7 @@ use ashpd::zbus::{block_on, Connection};
 const SERVICE: &str = "org.freedesktop.ScreenSaver";
 const PATH: &str = "/ScreenSaver";
 const INTERFACE: &str = "org.freedesktop.ScreenSaver";
-const APP_NAME: &str = "ani-qt";
+const APP_NAME: &str = "mocchi";
 const REASON: &str = "正在播放视频";
 /// 收尾时等待 `UnInhibit` 完成的时限；普通的状态切换都不阻塞 mpv 线程。
 const RELEASE_TIMEOUT: Duration = Duration::from_millis(500);
@@ -32,12 +32,12 @@ impl ScreenInhibitor {
     pub(crate) fn new() -> Self {
         let (tx, rx) = mpsc::channel();
         match std::thread::Builder::new()
-            .name("ani-qt-screensaver".into())
+            .name("mocchi-screensaver".into())
             .spawn(move || run(rx))
         {
             Ok(_) => Self { commands: Some(tx) },
             Err(err) => {
-                eprintln!("[ani-qt] 屏幕抑制线程启动失败：{err}");
+                eprintln!("[mocchi] 屏幕抑制线程启动失败：{err}");
                 Self { commands: None }
             }
         }
@@ -67,7 +67,7 @@ fn run(commands: Receiver<Command>) {
     let connection = match block_on(Connection::session()) {
         Ok(connection) => connection,
         Err(err) => {
-            eprintln!("[ani-qt] 屏幕抑制不可用（连接不到会话总线）：{err}");
+            eprintln!("[mocchi] 屏幕抑制不可用（连接不到会话总线）：{err}");
             return;
         }
     };
@@ -106,7 +106,7 @@ fn inhibit(connection: &Connection, cookie: &mut Option<u32>, warned: &mut bool)
         Ok(value) => *cookie = Some(value),
         Err(err) => {
             if !*warned {
-                eprintln!("[ani-qt] 屏幕抑制失败：{err}");
+                eprintln!("[mocchi] 屏幕抑制失败：{err}");
                 *warned = true;
             }
         }
@@ -125,6 +125,6 @@ fn release(connection: &Connection, cookie: &mut Option<u32>) {
         &(value,),
     ));
     if let Err(err) = result {
-        eprintln!("[ani-qt] 屏幕抑制解除失败：{err}");
+        eprintln!("[mocchi] 屏幕抑制解除失败：{err}");
     }
 }

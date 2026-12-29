@@ -5,7 +5,7 @@ import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtQuick.Shapes
 
-import io.ani 1.0
+import io.mocchi 1.0
 
 Item {
     id: page

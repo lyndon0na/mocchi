@@ -10,7 +10,7 @@
 class QNetworkAccessManager;
 class QNetworkReply;
 
-extern "C" void ani_install_cover_palette(void *engine);
+extern "C" void mocchi_install_cover_palette(void *engine);
 
 // 异步下载封面并采样主色 / 辅色，结果通过信号交回 QML。
 // 与 QML 图片共用引擎的 QNetworkAccessManager 与磁盘缓存。

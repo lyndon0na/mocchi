@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use ani_pikpak::Config;
+use mocchi_pikpak::Config;
 
 use super::playback::{self, MagnetCache, ResolveFailure, ResolveRequest};
 use super::session::{PikPakSessionManager, SessionError, SessionView};
@@ -191,7 +191,7 @@ fn spawn(
 ) -> Sender<Command> {
     let (sender, receiver) = mpsc::channel();
     thread::Builder::new()
-        .name("ani-qt-pikpak".to_owned())
+        .name("mocchi-pikpak".to_owned())
         .spawn(move || run(receiver, account_events, playback_events, generation))
         .expect("启动 PikPak 后台线程");
     sender
@@ -212,9 +212,9 @@ fn run(
         magnet_cache: MagnetCache::new(),
         restore_attempted: false,
     };
-    eprintln!("[ani-qt] PikPak 后台线程已启动");
+    eprintln!("[mocchi] PikPak 后台线程已启动");
     for command in receiver {
-        eprintln!("[ani-qt] PikPak 后台：收到「{}」", command.name());
+        eprintln!("[mocchi] PikPak 后台：收到「{}」", command.name());
         match command {
             Command::RestoreSession => worker.restore_session(),
             Command::LoadCredentials => worker.load_credentials(),
@@ -310,10 +310,10 @@ impl Worker {
 
     fn restore_session(&mut self) {
         self.restore_attempted = true;
-        eprintln!("[ani-qt] PikPak 后台：开始恢复会话");
+        eprintln!("[mocchi] PikPak 后台：开始恢复会话");
         match self.sessions.restore(&self.config) {
             Ok(outcome) => {
-                eprintln!("[ani-qt] PikPak 后台：会话恢复完成");
+                eprintln!("[mocchi] PikPak 后台：会话恢复完成");
                 match outcome.view.as_ref() {
                     Some(view) => self.magnet_cache.bind_account(&view.user_id),
                     None => self.magnet_cache.clear(),
@@ -325,7 +325,7 @@ impl Worker {
                     // 网络 / 钥匙串暂时失败：下次需要 PikPak 时再自动重试一次。
                     self.restore_attempted = false;
                 }
-                eprintln!("[ani-qt] PikPak 后台：会话恢复失败：{}", error.message);
+                eprintln!("[mocchi] PikPak 后台：会话恢复失败：{}", error.message);
                 self.emit_error(error);
             }
         }
@@ -335,7 +335,7 @@ impl Worker {
     fn load_credentials(&mut self) {
         if let Err(error) = self.sessions.load_remembered_credentials() {
             eprintln!(
-                "[ani-qt] PikPak 后台：读取已保存账号失败：{}",
+                "[mocchi] PikPak 后台：读取已保存账号失败：{}",
                 error.message
             );
         }
@@ -344,7 +344,7 @@ impl Worker {
 
     /// 自动保存只写钥匙串；登录和连接校验留给「测试」按钮。
     fn save_credentials(&mut self, username: &str, password: &str) {
-        eprintln!("[ani-qt] PikPak 后台：保存账号密码");
+        eprintln!("[mocchi] PikPak 后台：保存账号密码");
         match self.sessions.save_credentials(username, password) {
             Ok(()) => {
                 self.restore_attempted = false;
@@ -363,13 +363,13 @@ impl Worker {
 
     fn login(&mut self, username: &str, password: &str, captcha: &str, remember: bool) {
         let captcha = (!captcha.trim().is_empty()).then_some(captcha);
-        eprintln!("[ani-qt] PikPak 后台：开始登录");
+        eprintln!("[mocchi] PikPak 后台：开始登录");
         match self
             .sessions
             .login(&self.config, username, password, captcha, remember)
         {
             Ok(view) => {
-                eprintln!("[ani-qt] PikPak 后台：登录完成");
+                eprintln!("[mocchi] PikPak 后台：登录完成");
                 self.magnet_cache.bind_account(&view.user_id);
                 self.emit_view(Some(view), None);
             }
@@ -392,7 +392,7 @@ impl Worker {
     }
 
     fn login_saved(&mut self) {
-        eprintln!("[ani-qt] PikPak 后台：使用保存的密码登录");
+        eprintln!("[mocchi] PikPak 后台：使用保存的密码登录");
         match self.sessions.login_with_saved(&self.config) {
             Ok(view) => {
                 self.magnet_cache.bind_account(&view.user_id);
@@ -413,7 +413,7 @@ impl Worker {
     }
 
     fn retry_captcha(&mut self, captcha: &str) {
-        eprintln!("[ani-qt] PikPak 后台：使用保存的密码重试验证");
+        eprintln!("[mocchi] PikPak 后台：使用保存的密码重试验证");
         match self
             .sessions
             .login_with_saved_captcha(&self.config, captcha)
@@ -483,7 +483,7 @@ impl Worker {
                     Err(_) => {
                         results.push((
                             usize::MAX,
-                            Err(ani_pikpak::Error::ApiChanged(
+                            Err(mocchi_pikpak::Error::ApiChanged(
                                 "PikPak 缓存探测线程异常结束".to_owned(),
                             )),
                         ));
@@ -519,12 +519,12 @@ impl Worker {
 
     fn resolve_playback(&mut self, generation: u64, magnet: String, episode: Option<u32>) {
         if request_cancelled(self.generation.load(Ordering::Acquire), generation) {
-            eprintln!("[ani-qt] PikPak 后台：丢弃过期的播放请求 {generation}");
+            eprintln!("[mocchi] PikPak 后台：丢弃过期的播放请求 {generation}");
             return;
         }
         self.ensure_session_for_playback();
         if self.sessions.client().is_none() {
-            eprintln!("[ani-qt] PikPak 后台：未登录，播放直接回退 BT");
+            eprintln!("[mocchi] PikPak 后台：未登录，播放直接回退 BT");
             self.emit_playback(PlaybackEvent::Fallback {
                 generation,
                 reason: None,
@@ -546,7 +546,7 @@ impl Worker {
                     &mut self.magnet_cache,
                     &request,
                     |text| {
-                        eprintln!("[ani-qt] PikPak 取链：{text}");
+                        eprintln!("[mocchi] PikPak 取链：{text}");
                         if let Ok(mut queue) = events.lock() {
                             queue.push(PlaybackEvent::Stage {
                                 generation,
@@ -559,7 +559,7 @@ impl Worker {
                         let cancelled = request_cancelled(latest, generation);
                         if cancelled {
                             eprintln!(
-                                "[ani-qt] PikPak 后台：取链已被取消（请求 {generation}，当前 {latest}）"
+                                "[mocchi] PikPak 后台：取链已被取消（请求 {generation}，当前 {latest}）"
                             );
                         }
                         cancelled
@@ -573,7 +573,7 @@ impl Worker {
             }
             match result {
                 Ok(resolved) => {
-                    eprintln!("[ani-qt] PikPak 取链完成：{}", resolved.label);
+                    eprintln!("[mocchi] PikPak 取链完成：{}", resolved.label);
                     self.emit_playback(PlaybackEvent::Ready {
                         generation,
                         urls: resolved.candidates,
@@ -585,7 +585,7 @@ impl Worker {
                 }
                 Err(ResolveFailure::Cancelled) => return,
                 Err(ResolveFailure::Unavailable(reason)) => {
-                    eprintln!("[ani-qt] PikPak 回退 BT：{reason}");
+                    eprintln!("[mocchi] PikPak 回退 BT：{reason}");
                     self.emit_playback(PlaybackEvent::Fallback {
                         generation,
                         reason: Some(reason),
@@ -593,10 +593,10 @@ impl Worker {
                     return;
                 }
                 Err(ResolveFailure::Failed { message, auth }) => {
-                    eprintln!("[ani-qt] PikPak 回退 BT：{message}");
+                    eprintln!("[mocchi] PikPak 回退 BT：{message}");
                     if auth && allow_recover {
                         allow_recover = false;
-                        eprintln!("[ani-qt] PikPak 后台：尝试用保存的密码自动重登");
+                        eprintln!("[mocchi] PikPak 后台：尝试用保存的密码自动重登");
                         match self.sessions.recover(&self.config) {
                             Ok(view) => {
                                 self.emit_view(
@@ -655,7 +655,7 @@ impl Worker {
                 Ok(urls) => break Ok(urls),
                 Err(ResolveFailure::Failed { message, auth }) if auth && allow_recover => {
                     allow_recover = false;
-                    eprintln!("[ani-qt] PikPak 刷新直链：登录已过期，尝试自动重登");
+                    eprintln!("[mocchi] PikPak 刷新直链：登录已过期，尝试自动重登");
                     match self.sessions.recover(&self.config) {
                         Ok(view) => {
                             self.emit_view(
@@ -684,8 +684,8 @@ impl Worker {
         };
         self.sync_tokens();
         match &result {
-            Ok(urls) => eprintln!("[ani-qt] PikPak 刷新直链成功：{} 个候选节点", urls.len()),
-            Err(error) => eprintln!("[ani-qt] PikPak 刷新直链失败：{error}"),
+            Ok(urls) => eprintln!("[mocchi] PikPak 刷新直链成功：{} 个候选节点", urls.len()),
+            Err(error) => eprintln!("[mocchi] PikPak 刷新直链失败：{error}"),
         }
         let _ = reply.send(result);
     }
@@ -694,7 +694,7 @@ impl Worker {
         match self.sessions.sync_tokens() {
             Ok(true) => {}
             Ok(false) => {}
-            Err(error) => eprintln!("[ani-qt] 同步 PikPak 令牌失败：{error}"),
+            Err(error) => eprintln!("[mocchi] 同步 PikPak 令牌失败：{error}"),
         }
     }
 }

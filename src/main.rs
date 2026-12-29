@@ -30,16 +30,16 @@ mod stream_webview;
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 
 extern "C" {
-    fn ani_install_message_handler();
-    fn ani_install_app_icon();
-    fn ani_install_image_cache(engine: *mut std::ffi::c_void);
-    fn ani_install_source_icon_provider(engine: *mut std::ffi::c_void);
-    fn ani_install_cover_palette(engine: *mut std::ffi::c_void);
-    fn ani_install_window_palette(engine: *mut std::ffi::c_void);
+    fn mocchi_install_message_handler();
+    fn mocchi_install_app_icon();
+    fn mocchi_install_image_cache(engine: *mut std::ffi::c_void);
+    fn mocchi_install_source_icon_provider(engine: *mut std::ffi::c_void);
+    fn mocchi_install_cover_palette(engine: *mut std::ffi::c_void);
+    fn mocchi_install_window_palette(engine: *mut std::ffi::c_void);
 }
 
 fn main() {
-    unsafe { ani_install_message_handler() };
+    unsafe { mocchi_install_message_handler() };
 
     if std::env::var_os("QT_QUICK_CONTROLS_STYLE").is_none() {
         std::env::set_var("QT_QUICK_CONTROLS_STYLE", "org.kde.desktop");
@@ -47,19 +47,19 @@ fn main() {
 
     let mut app = QGuiApplication::new();
 
-    QGuiApplication::set_desktop_file_name(&QString::from("io.ani.AniQt"));
-    unsafe { ani_install_app_icon() };
+    QGuiApplication::set_desktop_file_name(&QString::from("io.github.lyndon0na.Mocchi"));
+    unsafe { mocchi_install_app_icon() };
     if let Some(app) = app.as_mut() {
         app.set_application_version(&QString::from(env!("CARGO_PKG_VERSION")));
     }
 
     let mut engine = QQmlApplicationEngine::new();
-    unsafe { ani_install_image_cache(engine.as_ptr() as *mut std::ffi::c_void) };
-    unsafe { ani_install_source_icon_provider(engine.as_ptr() as *mut std::ffi::c_void) };
-    unsafe { ani_install_cover_palette(engine.as_ptr() as *mut std::ffi::c_void) };
-    unsafe { ani_install_window_palette(engine.as_ptr() as *mut std::ffi::c_void) };
+    unsafe { mocchi_install_image_cache(engine.as_ptr() as *mut std::ffi::c_void) };
+    unsafe { mocchi_install_source_icon_provider(engine.as_ptr() as *mut std::ffi::c_void) };
+    unsafe { mocchi_install_cover_palette(engine.as_ptr() as *mut std::ffi::c_void) };
+    unsafe { mocchi_install_window_palette(engine.as_ptr() as *mut std::ffi::c_void) };
     if let Some(engine) = engine.as_mut() {
-        engine.load(&QUrl::from("qrc:/qt/qml/io/ani/qml/main.qml"));
+        engine.load(&QUrl::from("qrc:/qt/qml/io/mocchi/qml/main.qml"));
     }
 
     if let Some(app) = app.as_mut() {

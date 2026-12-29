@@ -1,7 +1,7 @@
 # PikPak
 
 本文说明应用层的 PikPak 账号与秒传取链。底层封装、端点与真实账号测试见
-[`ani-pikpak/README.md`](../ani-pikpak/README.md)，BT 行为见
+[`mocchi-pikpak/README.md`](../mocchi-pikpak/README.md)，BT 行为见
 [`bt.md`](bt.md)。
 
 ## 账号
@@ -24,7 +24,7 @@
 - 只想暂停秒传时关闭「优先通过 PikPak 播放」开关，账号与会话都会保留；想彻底
   停止使用 PikPak 时点「清除凭据」或清空账号输入框：确认后会同时删除会话与保存的
   账号密码，取消则保留当前状态。
-- 设备 id 首次生成后写入 `$XDG_STATE_HOME/ani-qt/pikpak/device-id`，权限
+- 设备 id 首次生成后写入 `$XDG_STATE_HOME/mocchi/pikpak/device-id`，权限
   `0600`；删除后重新生成可能重新触发人机验证。
 - access token 临近过期才主动刷新；网络失败则保留本地会话等下次重试。
 - 播放取链也可能刷新令牌，刷新结果会同步回钥匙串，避免重启后继续使用旧 refresh

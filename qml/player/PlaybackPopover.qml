@@ -1,5 +1,5 @@
 import QtQuick
-import io.ani 1.0
+import io.mocchi 1.0
 import QtQuick.Controls
 
 // 播放器专用浮层：深色表面 + 细描边 + 10px 圆角，不用系统 Menu。

@@ -60,7 +60,7 @@ void MpvVideoItem::setupNative()
     pushViewport();
     if (m_active.load())
         m_native->setActive(true);
-    qInfo() << "[ani-qt] 内嵌播放使用 Wayland 原生 surface";
+    qInfo() << "[mocchi] 内嵌播放使用 Wayland 原生 surface";
 }
 
 void MpvVideoItem::setActive(bool active)
@@ -105,7 +105,7 @@ void MpvVideoItem::pushViewport()
     if (width <= 0 || height <= 0)
         return;
     const qreal dpr = win->effectiveDevicePixelRatio();
-    ani_embed_set_viewport(width, height, dpr);
+    mocchi_embed_set_viewport(width, height, dpr);
     if (m_native)
         m_native->setGeometry(QSize(width, height), dpr);
 }
@@ -138,6 +138,6 @@ void MpvVideoItem::setError(const QString &error)
         return;
     m_error = error;
     if (!error.isEmpty())
-        qWarning().noquote() << "[ani-qt] 内嵌播放：" << error;
+        qWarning().noquote() << "[mocchi] 内嵌播放：" << error;
     emit errorChanged();
 }

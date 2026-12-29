@@ -396,13 +396,13 @@ impl Default for BangumiRust {
         let sender = worker::spawn(Arc::clone(&events));
         let search_history = crate::search_history::SearchHistory::new();
         let search_history_json = QString::from(search_history.json().as_str());
-        let auth_available = std::env::var("ANI_BANGUMI_CLIENT_ID")
+        let auth_available = std::env::var("MOCHI_BANGUMI_CLIENT_ID")
             .ok()
             .is_some_and(|value| !value.trim().is_empty())
-            && std::env::var("ANI_BANGUMI_CLIENT_SECRET")
+            && std::env::var("MOCHI_BANGUMI_CLIENT_SECRET")
                 .ok()
                 .is_some_and(|value| !value.trim().is_empty());
-        let disable_auth = std::env::var_os("ANI_BANGUMI_DISABLE_AUTH").is_some();
+        let disable_auth = std::env::var_os("MOCHI_BANGUMI_DISABLE_AUTH").is_some();
         let snapshot_store = SnapshotStore::new();
         let pending_watches = snapshot_store.load_pending_watches();
         let local_watches = snapshot_store.load_local_watches();
@@ -1313,7 +1313,7 @@ impl BangumiRust {
                         }
                     }
                     if let Some(message) = result.error {
-                        eprintln!("[ani-qt] 放弃同步观看进度：{message}");
+                        eprintln!("[mocchi] 放弃同步观看进度：{message}");
                     }
                 }
             }
@@ -1330,7 +1330,7 @@ impl BangumiRust {
                     QString::from(format!("{pending} 条观看进度待网络恢复后同步").as_str());
             }
             if let Some(message) = error {
-                eprintln!("[ani-qt] 观看进度暂未同步：{message}");
+                eprintln!("[mocchi] 观看进度暂未同步：{message}");
             }
         } else {
             self.pending_backoff = PENDING_SYNC_BACKOFF_START;
@@ -2057,18 +2057,18 @@ impl qobject::Bangumi {
         }
         let mut rust = self.as_mut().rust_mut();
         if !rust.logged_in {
-            eprintln!("[ani-qt] 跳过标记已看：未登录 Bangumi");
+            eprintln!("[mocchi] 跳过标记已看：未登录 Bangumi");
             return;
         }
         let same_subject = rust.subject_id == subject_id;
         if same_subject {
             if !rust.episode_states_ready || rust.episode_state_pending_id != 0 {
-                eprintln!("[ani-qt] 跳过标记已看：本集状态还没加载完或正在提交");
+                eprintln!("[mocchi] 跳过标记已看：本集状态还没加载完或正在提交");
                 return;
             }
             let previous = rust.episode_states.get(&episode_id).copied().unwrap_or(0);
             if previous == 2 {
-                eprintln!("[ani-qt] 跳过标记已看：episode={episode_id} 本来就是已看");
+                eprintln!("[mocchi] 跳过标记已看：episode={episode_id} 本来就是已看");
                 return;
             }
             rust.episode_states.insert(episode_id, 2);
@@ -2106,7 +2106,7 @@ impl qobject::Bangumi {
         }
         let mut rust = self.as_mut().rust_mut();
         if !rust.logged_in {
-            eprintln!("[ani-qt] 跳过本机已看记录：未登录 Bangumi");
+            eprintln!("[mocchi] 跳过本机已看记录：未登录 Bangumi");
             return;
         }
         rust.enqueue(Command::ResolveEpisodeWatch {
@@ -3088,15 +3088,13 @@ impl qobject::Bangumi {
                                 previous,
                                 episode_type,
                                 true,
-                            )
-                            && same_subject
+                            ) && same_subject
                             {
                                 rust.error = QString::default();
-                                rust.status =
-                                    QString::from("网络不可用，已记录，联网后自动同步");
+                                rust.status = QString::from("网络不可用，已记录，联网后自动同步");
                             }
                         } else {
-                            eprintln!("[ani-qt] 自动标记失败，已留在本机：{message}");
+                            eprintln!("[mocchi] 自动标记失败，已留在本机：{message}");
                             if same_subject {
                                 rust.status = QString::from("已在本机标记，联网后可手动同步");
                             }
@@ -3143,7 +3141,7 @@ impl qobject::Bangumi {
                                 rust.reload_episode_states();
                             }
                         } else {
-                            eprintln!("[ani-qt] 上传本机已看失败：{message}");
+                            eprintln!("[mocchi] 上传本机已看失败：{message}");
                             rust.local_upload_blocked.insert(id);
                             if same_subject {
                                 rust.error = QString::from(message.as_str());

@@ -34,13 +34,13 @@ pub struct Cache {
 
 impl Cache {
     pub fn new() -> Self {
-        let root = ani_xdg::env_path("ANI_CACHE_DIR")
-            .unwrap_or_else(|| ani_xdg::cache_dir().join("bangumi").join("v1"));
+        let root = mocchi_xdg::env_path("MOCHI_CACHE_DIR")
+            .unwrap_or_else(|| mocchi_xdg::cache_dir().join("bangumi").join("v1"));
         Self { root }
     }
 
     pub(crate) fn state() -> Self {
-        Self::at(ani_xdg::state_dir().join("bangumi").join("v1"))
+        Self::at(mocchi_xdg::state_dir().join("bangumi").join("v1"))
     }
 
     pub(crate) fn at(root: impl Into<PathBuf>) -> Self {

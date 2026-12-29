@@ -34,7 +34,10 @@ struct StoreFile {
 }
 
 fn store_path() -> std::path::PathBuf {
-    store::config_path("ANI_SOURCE_SUBSCRIPTIONS_FILE", "source-subscriptions.json")
+    store::config_path(
+        "MOCHI_SOURCE_SUBSCRIPTIONS_FILE",
+        "source-subscriptions.json",
+    )
 }
 
 pub fn load_records() -> Vec<SubscriptionRecord> {
@@ -86,7 +89,7 @@ mod tests {
     #[test]
     fn store_roundtrips_records() {
         let dir =
-            std::env::temp_dir().join(format!("ani-subscriptions-store-{}", std::process::id()));
+            std::env::temp_dir().join(format!("mocchi-subscriptions-store-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("source-subscriptions.json");

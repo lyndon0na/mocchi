@@ -232,7 +232,7 @@ impl RangeProxy {
         }
 
         let token = random_token()?;
-        let name = format!("ani-qt-pikpak-{token}.part");
+        let name = format!("mocchi-pikpak-{token}.part");
         let primary = stream_cache_dir().join(&name);
         let fallback = std::env::temp_dir().join(&name);
         let (file, path) = match prepare_file(&primary, size) {
@@ -317,7 +317,7 @@ impl RangeProxy {
             let accept_server = Arc::clone(&server);
             let accept_queue = Arc::clone(&request_queue);
             match thread::Builder::new()
-                .name("ani-pikpak-range-server".to_owned())
+                .name("mocchi-pikpak-range-server".to_owned())
                 .spawn(move || serve(accept_shared, accept_server, accept_queue))
             {
                 Ok(handle) => handle,
@@ -334,7 +334,7 @@ impl RangeProxy {
         let hedge = {
             let hedge_shared = Arc::clone(&shared);
             thread::Builder::new()
-                .name("ani-pikpak-range-hedge".to_owned())
+                .name("mocchi-pikpak-range-hedge".to_owned())
                 .spawn(move || hedge_first_block(hedge_shared))
                 .ok()
         };
@@ -398,12 +398,12 @@ impl RangeProxy {
         }
         self.hedge.take();
         self.workers.clear();
-        eprintln!("[ani-qt] PikPak 本地串流已停止（{}）", self.content_type);
+        eprintln!("[mocchi] PikPak 本地串流已停止（{}）", self.content_type);
     }
 }
 
 fn stream_cache_dir() -> PathBuf {
-    ani_xdg::cache_dir().join("stream")
+    mocchi_xdg::cache_dir().join("stream")
 }
 
 fn prepare_file(path: &Path, size: u64) -> Result<(File, PathBuf), String> {
@@ -437,7 +437,7 @@ fn spawn_workers(shared: Arc<Shared>) -> Result<Vec<JoinHandle<()>>, String> {
     for index in 0..WORKERS {
         let worker_shared = Arc::clone(&shared);
         match thread::Builder::new()
-            .name(format!("ani-pikpak-range-{index}"))
+            .name(format!("mocchi-pikpak-range-{index}"))
             .spawn(move || worker(worker_shared, index))
         {
             Ok(handle) => handles.push(handle),
@@ -549,7 +549,7 @@ fn spawn_request_workers(
         let worker_shared = Arc::clone(&shared);
         let worker_queue = Arc::clone(&queue);
         match thread::Builder::new()
-            .name(format!("ani-pikpak-range-http-{index}"))
+            .name(format!("mocchi-pikpak-range-http-{index}"))
             .spawn(move || {
                 #[cfg(test)]
                 let counter_shared = Arc::clone(&worker_shared);
@@ -638,10 +638,10 @@ fn worker(shared: Arc<Shared>, index: usize) {
                 state.blocks[block as usize] = 2;
                 if !state.startup_done && startup_window_ready(&state) {
                     state.startup_done = true;
-                    eprintln!("[ani-qt] PikPak 起播 1 MiB 窗口已就绪，扩到 {WORKERS} 路");
+                    eprintln!("[mocchi] PikPak 起播 1 MiB 窗口已就绪，扩到 {WORKERS} 路");
                 }
                 if block == 0 && !already_ready {
-                    eprintln!("[ani-qt] PikPak 首块已就绪");
+                    eprintln!("[mocchi] PikPak 首块已就绪");
                 }
             }
             Err(_) if !current => {
@@ -651,7 +651,7 @@ fn worker(shared: Arc<Shared>, index: usize) {
             Err(error) => {
                 if state.blocks[block as usize] != 2 {
                     if state.error.is_none() {
-                        eprintln!("[ani-qt] PikPak 分块下载失败：{error}");
+                        eprintln!("[mocchi] PikPak 分块下载失败：{error}");
                     }
                     state.blocks[block as usize] = 3;
                     state.error = Some(error);
@@ -705,7 +705,7 @@ fn claim_one(state: &mut State, block: u64, now: Instant) -> Option<u64> {
     state.claims[index] = claim;
     state.claimed_at[index] = now;
     if stale {
-        eprintln!("[ani-qt] PikPak 分块 {block} 租约超时，重新领取");
+        eprintln!("[mocchi] PikPak 分块 {block} 租约超时，重新领取");
     }
     Some(claim)
 }
@@ -807,14 +807,14 @@ fn fetch_block(shared: &Shared, block: u64) -> Result<(), String> {
                     }
                     if state.preferred_host.is_none() {
                         state.preferred_host = Some(host);
-                        eprintln!("[ani-qt] PikPak 锁定节点 {}", host_label(&url));
+                        eprintln!("[mocchi] PikPak 锁定节点 {}", host_label(&url));
                     }
                 }
                 return Ok(());
             }
             Err(error) => {
                 eprintln!(
-                    "[ani-qt] PikPak 节点 {} 分块 {block} 失败：{error}；冷却 {}s",
+                    "[mocchi] PikPak 节点 {} 分块 {block} 失败：{error}；冷却 {}s",
                     host_label(&url),
                     HOST_COOLDOWN.as_secs()
                 );
@@ -881,7 +881,7 @@ fn try_relink(shared: &Shared) -> bool {
         state.last_relink = Some(now);
     }
     let Some(urls) = relink() else {
-        eprintln!("[ani-qt] PikPak 刷新直链没有拿到新地址，继续重试现有节点");
+        eprintln!("[mocchi] PikPak 刷新直链没有拿到新地址，继续重试现有节点");
         return false;
     };
     let mut unique = Vec::with_capacity(urls.len());
@@ -893,7 +893,7 @@ fn try_relink(shared: &Shared) -> bool {
         }
     }
     if unique.is_empty() {
-        eprintln!("[ani-qt] PikPak 刷新直链返回的地址都是空的");
+        eprintln!("[mocchi] PikPak 刷新直链返回的地址都是空的");
         return false;
     }
     let mut state = lock(shared);
@@ -904,7 +904,7 @@ fn try_relink(shared: &Shared) -> bool {
     state.preferred_host = None;
     state.next_host = 0;
     state.url_epoch = state.url_epoch.wrapping_add(1);
-    eprintln!("[ani-qt] PikPak 已换新直链：{count} 个候选节点，继续预取");
+    eprintln!("[mocchi] PikPak 已换新直链：{count} 个候选节点，继续预取");
     true
 }
 
@@ -984,14 +984,14 @@ fn hedge_first_block(shared: Arc<Shared>) {
             drop(state);
             if hit {
                 eprintln!(
-                    "[ani-qt] PikPak 首块对冲命中 {}（{} ms）",
+                    "[mocchi] PikPak 首块对冲命中 {}（{} ms）",
                     host_label(&url),
                     began.elapsed().as_millis()
                 );
             }
         }
         Err(error) => {
-            eprintln!("[ani-qt] PikPak 首块对冲失败 {}：{error}", host_label(&url));
+            eprintln!("[mocchi] PikPak 首块对冲失败 {}：{error}", host_label(&url));
             let mut state = lock(&shared);
             if state.url_epoch == url_epoch {
                 if let Some(until) = state.host_avoid_until.get_mut(host) {
@@ -1080,7 +1080,7 @@ fn respond(request: tiny_http::Request, shared: Arc<Shared>, content_type: &'sta
         .find(|header| header.field.equiv("Range"))
         .map(|header| header.value.as_str().to_owned());
     let (status, start, end, partial) = match range {
-        Some(range) => match ani_bt::range::parse_range(&range, shared.size) {
+        Some(range) => match mocchi_bt::range::parse_range(&range, shared.size) {
             Ok(Some((start, end))) => (206, start, end, true),
             Ok(None) => (200, 0, shared.size - 1, false),
             Err(_) => {
@@ -1125,13 +1125,13 @@ fn respond(request: tiny_http::Request, shared: Arc<Shared>, content_type: &'sta
         state.epoch
     };
     eprintln!(
-        "[ani-qt] PikPak 本地串流请求：bytes {start}-{end}/{}（{} 字节）",
+        "[mocchi] PikPak 本地串流请求：bytes {start}-{end}/{}（{} 字节）",
         shared.size, length
     );
     let reader = match RangeReader::new(Arc::clone(&shared), start, end + 1, primary, epoch) {
         Ok(reader) => reader,
         Err(error) => {
-            eprintln!("[ani-qt] PikPak 本地串流打开失败：{error}");
+            eprintln!("[mocchi] PikPak 本地串流打开失败：{error}");
             let _ = request.respond(Response::empty(StatusCode(500)));
             return;
         }
@@ -1152,7 +1152,7 @@ fn respond(request: tiny_http::Request, shared: Arc<Shared>, content_type: &'sta
     let response = Response::new(StatusCode(status), headers, reader, Some(length), None)
         .with_chunked_threshold(usize::MAX);
     if let Err(error) = request.respond(response) {
-        eprintln!("[ani-qt] PikPak 本地串流响应失败：{error}");
+        eprintln!("[mocchi] PikPak 本地串流响应失败：{error}");
     }
 }
 
@@ -1372,7 +1372,9 @@ mod tests {
                     let total = data.len() as u64;
                     let (start, end) = range
                         .as_deref()
-                        .and_then(|range| ani_bt::range::parse_range(range, total).ok().flatten())
+                        .and_then(|range| {
+                            mocchi_bt::range::parse_range(range, total).ok().flatten()
+                        })
                         .unwrap_or((0, total - 1));
                     let body = data[start as usize..=end as usize].to_vec();
                     let length = body.len();
@@ -1577,7 +1579,7 @@ mod tests {
     #[test]
     fn reader_serves_a_ready_block() {
         let path = std::env::temp_dir().join(format!(
-            "ani-qt-range-test-{}",
+            "mocchi-range-test-{}",
             random_token().expect("token")
         ));
         let file = OpenOptions::new()
@@ -1846,7 +1848,7 @@ mod tests {
 
         let size = state.blocks.len() as u64 * BLOCK_SIZE;
         let path = std::env::temp_dir().join(format!(
-            "ani-qt-stream-{}-{}.part",
+            "mocchi-stream-{}-{}.part",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)

@@ -38,30 +38,30 @@ toolbox run -c <项目容器名> -- ./packaging/flatpak/build.sh
 耗时较长。应用模块在无网络的构建阶段只使用
 `packaging/flatpak/cargo-sources.json` 解包出的离线 crate，不执行 `cargo fetch`。
 清单使用 `cargo build --release --locked --offline --workspace` 同时构建主程序与
-按需嗅探 helper，并把 `target/release/ani-qt`、`target/release/ani-sniff` 安装到
-`/app/bin/`。主程序优先在自身同目录查找 `ani-sniff`，因此 Flatpak 内无需额外
+按需嗅探 helper，并把 `target/release/mocchi`、`target/release/mocchi-sniff` 安装到
+`/app/bin/`。主程序优先在自身同目录查找 `mocchi-sniff`，因此 Flatpak 内无需额外
 配置路径。
 
 产物位于：
 
 ```text
-packaging/flatpak/output/ani-qt-0.1.0.flatpak
+packaging/flatpak/output/mocchi-0.1.0.flatpak
 ```
 
 安装并运行：
 
 ```sh
-flatpak install --user ./packaging/flatpak/output/ani-qt-0.1.0.flatpak
-flatpak run io.ani.AniQt
+flatpak install --user ./packaging/flatpak/output/mocchi-0.1.0.flatpak
+flatpak run io.github.lyndon0na.Mocchi
 ```
 
-`ani-sniff` 只在首次需要通用页面嗅探时由主程序启动，空闲启动不会创建 helper
-或 `QtWebEngineProcess`；调试时可用 `ANI_SNIFF_BIN` 覆盖 helper 路径。
+`mocchi-sniff` 只在首次需要通用页面嗅探时由主程序启动，空闲启动不会创建 helper
+或 `QtWebEngineProcess`；调试时可用 `MOCHI_SNIFF_BIN` 覆盖 helper 路径。
 
 卸载：
 
 ```sh
-flatpak uninstall --user io.ani.AniQt
+flatpak uninstall --user io.github.lyndon0na.Mocchi
 ```
 
 `FLATPAK_OUTPUT_DIR` 可以覆盖产物目录，`FLATPAK_REMOTE` 可以覆盖构建时使用的
@@ -89,14 +89,14 @@ Release，附加 `.flatpak` 产物和 `SHA256SUMS.txt`。该流程只发布 GitH
 - `--talk-name=org.freedesktop.secrets`：通过系统 Secret Service 保存登录令牌。
 - `--talk-name=org.freedesktop.ScreenSaver`：播放期间抑制屏幕休眠。
 - `--filesystem=xdg-config/kdeglobals:ro`：读取宿主 KDE 的窗口配色信息。
-- `--filesystem=xdg-run/io.ani.AniQt/titlebar:create`：在会话级 runtime 目录中
+- `--filesystem=xdg-run/io.github.lyndon0na.Mocchi/titlebar:create`：在会话级 runtime 目录中
   共享临时标题栏配色文件。KWin 的 `org_kde_kwin_server_decoration_palette`
   协议只接受宿主可读的文件路径，而 Flatpak 默认的 `/run/user/<uid>` 是应用私有
   tmpfs，因此需要这个窄范围共享目录；应用退出时会删除自己的文件。
 
 清单没有 `home`、`host` 或下载目录的文件系统权限。打开本地视频与字幕应使用
 应用内文件选择器或桌面文件关联；Flatpak 会通过文档门户转发所选文件。应用状态
-保存在 `~/.var/app/io.ani.AniQt`，下载与缓存也限制在该应用数据目录内。
+保存在 `~/.var/app/io.github.lyndon0na.Mocchi`，下载与缓存也限制在该应用数据目录内。
 
 完整播放功能仍要求 Wayland；清单不提供 X11 回退。
 
@@ -124,6 +124,6 @@ toolbox run -c <项目容器名> -- python3 /path/to/flatpak-cargo-generator.py 
 - PulseAudio 音频、Vulkan/OpenGL 切换、硬解与 Anime4K；
 - Bangumi/PikPak 登录令牌写入系统钥匙串；
 - 网络访问、BT 播放/下载、后台下载和播放时屏幕抑制；
-- 首次流媒体嗅探时 `/app/bin/ani-qt` 能启动同目录 `/app/bin/ani-sniff`，
+- 首次流媒体嗅探时 `/app/bin/mocchi` 能启动同目录 `/app/bin/mocchi-sniff`，
   helper 日志只出现在 stderr，且 `readelf -d` 检查主程序不含 WebEngine 依赖；
-- 用户数据确实位于 `~/.var/app/io.ani.AniQt`，且应用无法读取未授权宿主文件。
+- 用户数据确实位于 `~/.var/app/io.github.lyndon0na.Mocchi`，且应用无法读取未授权宿主文件。

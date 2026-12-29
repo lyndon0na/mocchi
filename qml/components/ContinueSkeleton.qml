@@ -1,5 +1,5 @@
 import QtQuick
-import io.ani 1.0
+import io.mocchi 1.0
 import QtQuick.Layouts
 
 // 继续页加载骨架：对齐开放预览、横向海报架、待看分区和折叠入口的布局，

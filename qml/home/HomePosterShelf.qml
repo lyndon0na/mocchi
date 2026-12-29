@@ -1,5 +1,5 @@
 import QtQuick
-import io.ani 1.0
+import io.mocchi 1.0
 
 // 无卡片横向海报架：每个分区一行，超出宽度时横向滚动。
 Flickable {

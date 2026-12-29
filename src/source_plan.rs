@@ -7,7 +7,7 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
-use ani_source::Release;
+use mocchi_source::Release;
 
 use crate::media::EpisodeRef;
 use crate::source_prefs::{PlaybackPriority, SourcePrefsStore};
@@ -118,10 +118,13 @@ pub fn from_releases_with_preferences(
         let magnet = release.magnet_url.trim();
         let stream_url = release.torrent_url.trim();
         let Some(source) = (if is_stream {
-            if ani_source::is_stream_uri(stream_url) {
+            if mocchi_source::is_stream_uri(stream_url) {
                 Some(stream_url.to_owned())
             } else {
-                release.stream.as_ref().map(ani_source::encode_stream_uri)
+                release
+                    .stream
+                    .as_ref()
+                    .map(mocchi_source::encode_stream_uri)
             }
         } else if magnet.starts_with("magnet:") {
             Some(magnet.to_owned())
@@ -402,19 +405,19 @@ mod tests {
     }
 
     fn stream_release(source_ref: &str, channel: &str) -> Release {
-        ani_source::stream_release(
+        mocchi_source::stream_release(
             "测试源",
             "Show",
             Some(1),
             channel,
-            ani_source::StreamRelease {
+            mocchi_source::StreamRelease {
                 source_ref: source_ref.to_owned(),
                 factory_id: "web-selector".to_owned(),
                 channel: channel.to_owned(),
                 resolution: "1080P".to_owned(),
                 languages: vec!["CHS".to_owned()],
                 token: json!({ "line": channel }),
-                ..ani_source::StreamRelease::default()
+                ..mocchi_source::StreamRelease::default()
             },
         )
     }
@@ -535,18 +538,18 @@ mod tests {
 
     #[test]
     fn stream_releases_become_non_pikpak_candidates_with_stable_keys() {
-        let mut release = ani_source::stream_release(
+        let mut release = mocchi_source::stream_release(
             "测试插件",
             "Show",
             Some(2),
             "线路 A",
-            ani_source::StreamRelease {
+            mocchi_source::StreamRelease {
                 source_ref: "kz:abc".to_owned(),
                 factory_id: "kazumi".to_owned(),
                 channel: "线路 A".to_owned(),
                 resolution: "1080P".to_owned(),
                 languages: vec!["CHS".to_owned()],
-                ..ani_source::StreamRelease::default()
+                ..mocchi_source::StreamRelease::default()
             },
         );
         release.source_episode = Some(2);
@@ -554,7 +557,7 @@ mod tests {
         let sources = from_releases(&[release.clone()], 10);
 
         assert_eq!(sources.len(), 1);
-        assert!(ani_source::is_stream_uri(&sources[0].source));
+        assert!(mocchi_source::is_stream_uri(&sources[0].source));
         assert!(!sources[0].prefer_pikpak);
         assert!(sources[0].label.contains("流媒体"), "{}", sources[0].label);
         assert!(sources[0].key.starts_with("stream:"));

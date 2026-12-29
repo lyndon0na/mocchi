@@ -850,21 +850,21 @@ impl BangumiClient {
             .http_status_as_error(false)
             .build();
 
-        let private_base = std::env::var("ANI_BANGUMI_PRIVATE_API")
+        let private_base = std::env::var("MOCHI_BANGUMI_PRIVATE_API")
             .unwrap_or_else(|_| DEFAULT_PRIVATE_API_BASE.to_owned())
             .trim_end_matches('/')
             .to_owned();
-        let public_base = std::env::var("ANI_BANGUMI_PUBLIC_API")
+        let public_base = std::env::var("MOCHI_BANGUMI_PUBLIC_API")
             .unwrap_or_else(|_| DEFAULT_PUBLIC_API_BASE.to_owned())
             .trim_end_matches('/')
             .to_owned();
-        let oauth_base = std::env::var("ANI_BANGUMI_OAUTH")
+        let oauth_base = std::env::var("MOCHI_BANGUMI_OAUTH")
             .unwrap_or_else(|_| DEFAULT_OAUTH_BASE.to_owned())
             .trim_end_matches('/')
             .to_owned();
-        let client_id = non_empty_env("ANI_BANGUMI_CLIENT_ID");
-        let client_secret = non_empty_env("ANI_BANGUMI_CLIENT_SECRET");
-        let user_agent = std::env::var("ANI_BANGUMI_UA")
+        let client_id = non_empty_env("MOCHI_BANGUMI_CLIENT_ID");
+        let client_secret = non_empty_env("MOCHI_BANGUMI_CLIENT_SECRET");
+        let user_agent = std::env::var("MOCHI_BANGUMI_UA")
             .ok()
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| {
@@ -1380,7 +1380,7 @@ impl BangumiClient {
             oauth_base: base,
             client_id: Some("client".to_owned()),
             client_secret: Some("secret".to_owned()),
-            user_agent: "ani-qt-test".to_owned(),
+            user_agent: "mocchi-test".to_owned(),
         }
     }
 }
@@ -1484,7 +1484,7 @@ fn retry_after(response: &ureq::http::Response<ureq::Body>) -> Option<Duration> 
 
 fn debug_enabled() -> bool {
     matches!(
-        std::env::var("ANI_BANGUMI_DEBUG").as_deref(),
+        std::env::var("MOCHI_BANGUMI_DEBUG").as_deref(),
         Ok("1") | Ok("true") | Ok("yes")
     )
 }
@@ -1561,7 +1561,7 @@ mod tests {
             oauth_base: server.base_url(),
             client_id: Some("client".to_owned()),
             client_secret: Some("secret".to_owned()),
-            user_agent: "ani-qt-test".to_owned(),
+            user_agent: "mocchi-test".to_owned(),
         }
     }
 
@@ -1571,7 +1571,7 @@ mod tests {
         let mock = server.mock(|when, then| {
             when.method(GET)
                 .path("/p1/episodes/1128641/comments")
-                .header("user-agent", "ani-qt-test");
+                .header("user-agent", "mocchi-test");
             then.status(200).json_body(serde_json::json!([{
                 "id": 1171862,
                 "mainID": 1128641,
@@ -1618,7 +1618,7 @@ mod tests {
                 .path("/p1/search/subjects")
                 .query_param("limit", "24")
                 .query_param("offset", "0")
-                .header("user-agent", "ani-qt-test")
+                .header("user-agent", "mocchi-test")
                 .json_body(serde_json::json!({
                     "keyword": "孤独摇滚",
                     "sort": "match",
@@ -1693,7 +1693,7 @@ mod tests {
                 .path("/v0/search/subjects")
                 .query_param("limit", "24")
                 .query_param("offset", "0")
-                .header("user-agent", "ani-qt-test")
+                .header("user-agent", "mocchi-test")
                 .json_body(serde_json::json!({
                     "keyword": "",
                     "sort": "score",
@@ -1863,7 +1863,7 @@ mod tests {
         let mock = server.mock(|when, then| {
             when.method(GET)
                 .path("/p1/calendar")
-                .header("user-agent", "ani-qt-test");
+                .header("user-agent", "mocchi-test");
             then.status(200).json_body(serde_json::json!({
                 "5": [{
                     "watchers": 42,
@@ -1899,7 +1899,7 @@ mod tests {
                 .query_param("type", "2")
                 .query_param("limit", "40")
                 .query_param("offset", "0")
-                .header("user-agent", "ani-qt-test");
+                .header("user-agent", "mocchi-test");
             then.status(200).json_body(serde_json::json!({
                 "total": 1000,
                 "data": [

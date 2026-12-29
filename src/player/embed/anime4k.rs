@@ -291,10 +291,12 @@ pub(crate) fn option_value(mode: Anime4kMode) -> Result<Option<String>, String> 
 }
 
 fn cache_dir() -> PathBuf {
-    if let Some(dir) = ani_xdg::env_path("ANI_SHADER_CACHE_DIR") {
+    if let Some(dir) = mocchi_xdg::env_path("MOCHI_SHADER_CACHE_DIR") {
         return dir;
     }
-    ani_xdg::cache_dir().join("shaders").join("anime4k-v4.0.1")
+    mocchi_xdg::cache_dir()
+        .join("shaders")
+        .join("anime4k-v4.0.1")
 }
 
 fn ensure_shader_files_cached(dir: &Path, names: &[&str]) -> Result<(), String> {
@@ -538,7 +540,7 @@ mod tests {
 
     #[test]
     fn writes_shaders_once_and_returns_absolute_paths() {
-        let dir = std::env::temp_dir().join(format!("ani-anime4k-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mocchi-anime4k-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         ensure_shader_files(&dir).expect("写入着色器");
         for (name, content) in SHADER_FILES {
@@ -559,7 +561,8 @@ mod tests {
 
     #[test]
     fn cached_check_repairs_missing_shader_file() {
-        let dir = std::env::temp_dir().join(format!("ani-anime4k-repair-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("mocchi-anime4k-repair-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let name = SHADER_FILES[0].0;
         ensure_shader_files_cached(&dir, &[name]).expect("首次写入");

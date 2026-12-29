@@ -1,0 +1,12 @@
+[Desktop Entry]
+Version=1.5
+Type=Application
+Name=Mocchi
+GenericName=番剧播放器
+Comment=Bangumi 番剧库与 BT/PikPak 秒传播放器
+Exec=mocchi %f
+Icon=io.github.lyndon0na.Mocchi
+Terminal=false
+Categories=AudioVideo;Video;Player;
+MimeType=video/x-matroska;video/mp4;video/webm;video/x-msvideo;video/mp2t;
+StartupWMClass=io.github.lyndon0na.Mocchi

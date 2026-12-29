@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import io.ani 1.0
+import io.mocchi 1.0
 
 ApplicationWindow {
     id: root
@@ -11,7 +11,7 @@ ApplicationWindow {
     minimumWidth: 900
     minimumHeight: 620
     visible: true
-    title: "ani-qt"
+    title: "Mocchi"
     // 视频是 Qt 窗口下面的原生 wl_subsurface；窗口始终保持透明，
     // 非播放页由下面这层 QML 背景负责不透明，避免退出播放时切换
     // 窗口 alpha 造成一帧闪烁。

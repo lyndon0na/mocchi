@@ -88,15 +88,15 @@ QColor colorFrom(const QVariantMap &colors, const QString &key, const QColor &fa
 
 QString paletteRuntimeRoot()
 {
-    const QString runtimeDir = AniXdg::runtimeDir();
+    const QString runtimeDir = MocchiXdg::runtimeDir();
     if (runtimeDir.isEmpty())
         return QString();
-    return QDir(runtimeDir).filePath(QStringLiteral("io.ani.AniQt/titlebar"));
+    return QDir(runtimeDir).filePath(QStringLiteral("io.github.lyndon0na.Mocchi/titlebar"));
 }
 
 double systemFrameContrast()
 {
-    const QString path = QDir(AniXdg::configHome()).filePath(QStringLiteral("kdeglobals"));
+    const QString path = QDir(MocchiXdg::configHome()).filePath(QStringLiteral("kdeglobals"));
     QSettings settings(path, QSettings::IniFormat);
     bool ok = false;
     const double value = settings.value(QStringLiteral("KDE/frameContrast")).toDouble(&ok);
@@ -222,8 +222,8 @@ QString buildColorScheme(const QVariantMap &colors)
                foregroundMuted);
 
     line(QStringLiteral("[General]"));
-    line(QStringLiteral("ColorScheme=ani-qt-titlebar"));
-    line(QStringLiteral("Name=ani-qt Titlebar"));
+    line(QStringLiteral("ColorScheme=mocchi-titlebar"));
+    line(QStringLiteral("Name=Mocchi Titlebar"));
     line(QString());
     line(QStringLiteral("[KDE]"));
     line(QStringLiteral("contrast=4"));
@@ -243,7 +243,7 @@ QString buildColorScheme(const QVariantMap &colors)
 
 } // namespace
 
-extern "C" void ani_install_window_palette(void *engine)
+extern "C" void mocchi_install_window_palette(void *engine)
 {
     auto *qmlEngine = static_cast<QQmlApplicationEngine *>(engine);
     if (!qmlEngine)
@@ -390,7 +390,7 @@ QString WindowPalette::writePaletteFile(const QString &content)
             if (!QDir::isAbsolutePath(tempRoot))
                 tempRoot = QStringLiteral("/tmp");
             const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-            const QString name = QStringLiteral("ani-qt-titlebar-%1").arg(id);
+            const QString name = QStringLiteral("mocchi-titlebar-%1").arg(id);
             if (!QDir(tempRoot).mkdir(name))
                 return QString();
             const QString instanceDir = QDir(tempRoot).filePath(name);

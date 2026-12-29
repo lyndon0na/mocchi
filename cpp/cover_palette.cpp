@@ -18,7 +18,7 @@
 #include <QThreadPool>
 #include <QUrl>
 
-extern "C" void ani_install_cover_palette(void *engine)
+extern "C" void mocchi_install_cover_palette(void *engine)
 {
     auto *qmlEngine = static_cast<QQmlApplicationEngine *>(engine);
     if (!qmlEngine)

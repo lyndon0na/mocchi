@@ -193,11 +193,11 @@ impl BufferParamsHandler {
             .into_iter()
             .collect::<Option<Vec<_>>>()
         else {
-            eprintln!("[ani-qt] 内嵌播放：dmabuf 缺平面");
+            eprintln!("[mocchi] 内嵌播放：dmabuf 缺平面");
             return false;
         };
         if planes.is_empty() || width <= 0 || height <= 0 {
-            eprintln!("[ani-qt] 内嵌播放：dmabuf 尺寸或平面数无效：{width}x{height}");
+            eprintln!("[mocchi] 内嵌播放：dmabuf 尺寸或平面数无效：{width}x{height}");
             return false;
         }
         buffer.set_forward_to_server(false);
@@ -236,23 +236,23 @@ impl ZwpLinuxBufferParamsV1Handler for BufferParamsHandler {
     ) {
         let plane_idx = plane_idx as usize;
         if plane_idx >= 4 {
-            eprintln!("[ani-qt] 内嵌播放：dmabuf 平面序号越界：{plane_idx}");
+            eprintln!("[mocchi] 内嵌播放：dmabuf 平面序号越界：{plane_idx}");
             return;
         }
         if self.planes.len() <= plane_idx {
             self.planes.resize_with(plane_idx + 1, || None);
         }
         if self.planes[plane_idx].is_some() {
-            eprintln!("[ani-qt] 内嵌播放：dmabuf 平面 {plane_idx} 重复设置");
+            eprintln!("[mocchi] 内嵌播放：dmabuf 平面 {plane_idx} 重复设置");
             return;
         }
         let modifier = ((modifier_hi as u64) << 32) | modifier_lo as u64;
         if self.modifier.is_some_and(|current| current != modifier) {
-            eprintln!("[ani-qt] 内嵌播放：dmabuf 各平面 modifier 不一致");
+            eprintln!("[mocchi] 内嵌播放：dmabuf 各平面 modifier 不一致");
             return;
         }
         let Ok(dup_fd) = fd.try_clone() else {
-            eprintln!("[ani-qt] 内嵌播放：复制 dmabuf fd 失败");
+            eprintln!("[mocchi] 内嵌播放：复制 dmabuf fd 失败");
             return;
         };
         self.modifier = Some(modifier);
@@ -276,7 +276,7 @@ impl ZwpLinuxBufferParamsV1Handler for BufferParamsHandler {
             && !self.planes.is_empty()
             && self.planes.iter().all(Option::is_some);
         if !valid {
-            eprintln!("[ani-qt] 内嵌播放：异步 dmabuf 参数无效：{width}x{height}");
+            eprintln!("[mocchi] 内嵌播放：异步 dmabuf 参数无效：{width}x{height}");
             slf.send_failed();
             return;
         }
@@ -327,7 +327,7 @@ impl WlDrmHandler for DrmHandler {
         _stride: u32,
         _format: u32,
     ) {
-        eprintln!("[ani-qt] 内嵌播放：不支持 wl_drm GEM buffer（需要 PRIME）");
+        eprintln!("[mocchi] 内嵌播放：不支持 wl_drm GEM buffer（需要 PRIME）");
     }
 
     fn handle_create_planar_buffer(
@@ -345,7 +345,7 @@ impl WlDrmHandler for DrmHandler {
         _offset2: i32,
         _stride2: i32,
     ) {
-        eprintln!("[ani-qt] 内嵌播放：不支持 wl_drm 平面 GEM buffer（需要 PRIME）");
+        eprintln!("[mocchi] 内嵌播放：不支持 wl_drm 平面 GEM buffer（需要 PRIME）");
     }
 
     fn handle_create_prime_buffer(
@@ -368,11 +368,11 @@ impl WlDrmHandler for DrmHandler {
             || !matches!(fourcc, FOURCC_ARGB8888 | FOURCC_XRGB8888)
             || stride0 <= 0
         {
-            eprintln!("[ani-qt] 内嵌播放：wl_drm PRIME 参数不支持：{width}x{height} fmt={fourcc}");
+            eprintln!("[mocchi] 内嵌播放：wl_drm PRIME 参数不支持：{width}x{height} fmt={fourcc}");
             return;
         }
         let Ok(dup_fd) = fd.try_clone() else {
-            eprintln!("[ani-qt] 内嵌播放：复制 wl_drm PRIME fd 失败");
+            eprintln!("[mocchi] 内嵌播放：复制 wl_drm PRIME fd 失败");
             return;
         };
         let mut planes = vec![StoredPlane {

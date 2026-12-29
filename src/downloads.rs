@@ -1,7 +1,7 @@
 //! 后台下载任务：BT 会话脱离播放器生命周期，界面只负责显示与操作。
 //!
 //! 任务元数据写到 state 目录；进程退出时下载会停，下次启动显示为「已中断」，
-//! 可以在下载页继续。已下载的文件仍由 `ani-bt` 的缓存目录管理。
+//! 可以在下载页继续。已下载的文件仍由 `mocchi-bt` 的缓存目录管理。
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -10,12 +10,12 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use ani_bt::{
+use cxx_qt::CxxQtType;
+use cxx_qt_lib::QString;
+use mocchi_bt::{
     cache_key, cached_file, cached_resources, local_cache, set_shared_limits, CacheIndex,
     CachedResource, Config as BtConfig, Event as BtEvent, Session as BtSession,
 };
-use cxx_qt::CxxQtType;
-use cxx_qt_lib::QString;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -278,7 +278,7 @@ impl Downloads {
 
     fn load_from(path: PathBuf, config: &BtConfig) -> Self {
         let prefs = PlayerPrefsStore::new().prefs().clone();
-        ani_bt::set_peer_blacklist(&prefs.bt_peer_blacklist);
+        mocchi_bt::set_peer_blacklist(&prefs.bt_peer_blacklist);
         let mut tasks = fs::read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<StoreFile>(&bytes).ok())
@@ -1623,10 +1623,7 @@ fn release_title_key(name: &str) -> String {
     static TRAILING_EPISODE: OnceLock<Regex> = OnceLock::new();
     static TRAILING_QUALITY: OnceLock<Regex> = OnceLock::new();
 
-    let base = name
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(name);
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
     let stem = match base.rsplit_once('.') {
         Some((stem, extension))
             if (2..=4).contains(&extension.len())
@@ -2732,7 +2729,7 @@ mod tests {
 }
 
 fn default_path() -> PathBuf {
-    store::state_path("ANI_DOWNLOADS_FILE", "downloads.json")
+    store::state_path("MOCHI_DOWNLOADS_FILE", "downloads.json")
 }
 
 #[cxx_qt::bridge]

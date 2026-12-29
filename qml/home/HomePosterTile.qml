@@ -1,5 +1,5 @@
 import QtQuick
-import io.ani 1.0
+import io.mocchi 1.0
 
 // 海报架单元：只有封面、标题和 meta，不画卡片底与卡片边框。
 Item {

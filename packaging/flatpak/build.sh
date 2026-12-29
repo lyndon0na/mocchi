@@ -3,7 +3,7 @@ set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repo_root=$(CDPATH= cd -- "$script_dir/../.." && pwd)
-manifest="$script_dir/io.ani.AniQt.yml"
+manifest="$script_dir/io.github.lyndon0na.Mocchi.yml"
 
 output_dir=${FLATPAK_OUTPUT_DIR:-"$script_dir/output"}
 build_dir="$output_dir/build"
@@ -41,8 +41,8 @@ flatpak-builder \
 flatpak build-bundle \
     --runtime-repo="$runtime_repo" \
     "$repo_dir" \
-    "$output_dir/ani-qt-$version.flatpak" \
-    io.ani.AniQt \
+    "$output_dir/mocchi-$version.flatpak" \
+    io.github.lyndon0na.Mocchi \
     stable
 
-echo "已生成 $output_dir/ani-qt-$version.flatpak"
+echo "已生成 $output_dir/mocchi-$version.flatpak"

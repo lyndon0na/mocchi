@@ -809,8 +809,7 @@ impl Worker {
         if offset == 0 && self.sessions.view().is_some() {
             let snapshot = CollectionSnapshot {
                 collection_type,
-                collections_json: serde_json::to_string(&data)
-                    .unwrap_or_else(|_| "[]".to_owned()),
+                collections_json: serde_json::to_string(&data).unwrap_or_else(|_| "[]".to_owned()),
                 collections_total: page.total,
             };
             let _ = self.snapshot.save_collections(&snapshot);

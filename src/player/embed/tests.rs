@@ -81,7 +81,7 @@ fn embedded_pipeline_delivers_hdr_frame() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!("ani-qt-embed-hdr-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("mocchi-embed-hdr-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("创建测试目录失败");
     let clip = dir.join("hdr.mkv");
     let status = std::process::Command::new("ffmpeg")
@@ -192,7 +192,7 @@ fn embedded_pipeline_delivers_a_frame() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!("ani-qt-embed-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("mocchi-embed-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("创建测试目录失败");
     let clip = dir.join("clip.mp4");
     let status = std::process::Command::new("ffmpeg")
@@ -300,7 +300,7 @@ fn embedded_pipeline_with_anime4k_delivers_frame() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!("ani-qt-anime4k-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("mocchi-anime4k-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("创建测试目录失败");
     let clip = dir.join("clip.mp4");
     let status = std::process::Command::new("ffmpeg")
@@ -577,8 +577,8 @@ fn thread_snapshot() -> (usize, usize, usize) {
             total += 1;
             if let Ok(name) = std::fs::read_to_string(entry.path().join("comm")) {
                 match name.trim() {
-                    "ani-qt-embed-mp" => mpv_threads += 1,
-                    "ani-qt-wl-proxy" => proxy_threads += 1,
+                    "mocchi-embed-mp" => mpv_threads += 1,
+                    "mocchi-wl-proxy" => proxy_threads += 1,
                     _ => {}
                 }
             }
@@ -637,7 +637,7 @@ impl LoopbackHttpServer {
         let thread_requests = Arc::clone(&requests);
         let dir = dir.to_path_buf();
         let handle = std::thread::Builder::new()
-            .name("ani-qt-test-http".into())
+            .name("mocchi-test-http".into())
             .spawn(move || {
                 while !thread_stop.load(Ordering::Acquire) {
                     let request = match server.recv_timeout(Duration::from_millis(20)) {
@@ -744,7 +744,7 @@ fn serve_http_request(
     };
     let len = bytes.len() as u64;
     let range =
-        range_header.and_then(|value| ani_bt::range::parse_range(&value, len).ok().flatten());
+        range_header.and_then(|value| mocchi_bt::range::parse_range(&value, len).ok().flatten());
     let (data, status, content_range) = match range {
         Some((start, end)) => (
             bytes[start as usize..=end as usize].to_vec(),
@@ -816,7 +816,7 @@ fn embedded_pipeline_reuses_mpv_across_sessions() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!("ani-qt-reuse-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("mocchi-reuse-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("创建测试目录失败");
     let clip_a = make_clip(&dir, "clip-a.mp4", "blue", "320x180", 8);
@@ -1038,7 +1038,7 @@ fn embedded_pipeline_reuses_engine_after_load_failure() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!("ani-qt-fail-reuse-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("mocchi-fail-reuse-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("创建测试目录失败");
     let clip = make_clip(&dir, "clip.mp4", "green", "320x180", 4);
@@ -1113,7 +1113,7 @@ fn embedded_pipeline_ignores_stale_start_events() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!("ani-qt-stale-events-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("mocchi-stale-events-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("创建测试目录失败");
     let clip_a = make_clip(&dir, "stale-a.mp4", "blue", "320x180", 6);
@@ -1171,7 +1171,7 @@ fn embedded_pipeline_reuses_engine_for_http_sessions() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!("ani-qt-http-reuse-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("mocchi-http-reuse-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("创建测试目录失败");
     let clip_a = make_clip(&dir, "http-a.mp4", "blue", "320x180", 6);
@@ -1183,7 +1183,7 @@ fn embedded_pipeline_reuses_engine_for_http_sessions() {
 
     let mut settings_a = test_settings(&conf, 35, false, 1.0, Anime4kMode::Off, "");
     settings_a.http_headers = vec![
-        ("User-Agent".to_owned(), "ani-qt-http-a".to_owned()),
+        ("User-Agent".to_owned(), "mocchi-http-a".to_owned()),
         (
             "Referer".to_owned(),
             "https://a.example/watch/episode".to_owned(),
@@ -1203,7 +1203,7 @@ fn embedded_pipeline_reuses_engine_for_http_sessions() {
     drop(frame);
     assert_eq!(selected_video_resolution().as_deref(), Some("320×180"));
     let request_a =
-        server.wait_for_user_agent("/http-a.mp4", "ani-qt-http-a", Duration::from_secs(5));
+        server.wait_for_user_agent("/http-a.mp4", "mocchi-http-a", Duration::from_secs(5));
     assert_eq!(
         request_a.header("referer"),
         Some("https://a.example/watch/episode")
@@ -1228,7 +1228,7 @@ fn embedded_pipeline_reuses_engine_for_http_sessions() {
     // 再切回 HTTP 的另一集，确认新请求头生效且旧自定义头没有串过去。
     stop();
     let mut settings_b = test_settings(&conf, 37, false, 1.2, Anime4kMode::Off, "");
-    settings_b.http_headers = vec![("User-Agent".to_owned(), "ani-qt-http-b".to_owned())];
+    settings_b.http_headers = vec![("User-Agent".to_owned(), "mocchi-http-b".to_owned())];
     let rx_b = start_session(
         &format!("{}/http-b.mp4", server.base),
         "http-b",
@@ -1246,7 +1246,7 @@ fn embedded_pipeline_reuses_engine_for_http_sessions() {
     assert!(!requests_b.is_empty(), "新一集没有向本地 HTTP 服务发请求");
     assert!(requests_b
         .iter()
-        .all(|request| request.header("user-agent") == Some("ani-qt-http-b")));
+        .all(|request| request.header("user-agent") == Some("mocchi-http-b")));
     assert!(requests_b
         .iter()
         .all(|request| request.header("x-session") != Some("session-a")));

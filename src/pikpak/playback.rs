@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ani_pikpak::{
+use mocchi_pikpak::{
     sanitize_drive_name, Error, FileInfo, InstantSave, MagnetFile, MagnetListing, PikPakClient,
 };
 use regex::Regex;
@@ -49,7 +49,7 @@ pub struct Resolved {
 
 /// 磁力解析结果缓存：自动选源先探测前两条，真正播放时复用同一份文件清单。
 ///
-/// `files` 和 `resolved` 会按账号写入 `$XDG_CACHE_HOME/ani-qt/pikpak/file-ids.json`；
+/// `files` 和 `resolved` 会按账号写入 `$XDG_CACHE_HOME/mocchi/pikpak/file-ids.json`；
 /// 磁力清单本身只保留在内存里。
 pub struct MagnetCache {
     entries: HashMap<String, (Instant, MagnetListing)>,
@@ -341,7 +341,7 @@ impl MagnetCache {
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
         if let Err(error) = fs::create_dir_all(parent) {
-            eprintln!("[ani-qt] 创建 PikPak 文件 id 缓存目录失败：{error}");
+            eprintln!("[mocchi] 创建 PikPak 文件 id 缓存目录失败：{error}");
             return;
         }
 
@@ -380,7 +380,7 @@ impl MagnetCache {
         let bytes = match serde_json::to_vec(&store) {
             Ok(bytes) => bytes,
             Err(error) => {
-                eprintln!("[ani-qt] 序列化 PikPak 文件 id 缓存失败：{error}");
+                eprintln!("[mocchi] 序列化 PikPak 文件 id 缓存失败：{error}");
                 return;
             }
         };
@@ -403,7 +403,7 @@ impl MagnetCache {
         })();
         if let Err(error) = result {
             let _ = fs::remove_file(&temp);
-            eprintln!("[ani-qt] 写入 PikPak 文件 id 缓存失败：{error}");
+            eprintln!("[mocchi] 写入 PikPak 文件 id 缓存失败：{error}");
         }
     }
 }
@@ -690,7 +690,7 @@ fn now_secs() -> u64 {
 }
 
 fn default_path() -> PathBuf {
-    crate::store::cache_path("ANI_PIKPAK_FILE_IDS_FILE", "pikpak/file-ids.json")
+    crate::store::cache_path("MOCHI_PIKPAK_FILE_IDS_FILE", "pikpak/file-ids.json")
 }
 
 /// 探测某个磁力是否已有「当前集」的缓存文件，供自动选源在开播前比较。
@@ -732,7 +732,7 @@ fn check_cancelled(cancelled: &mut impl FnMut() -> bool) -> Result<(), ResolveFa
 }
 
 fn no_link_reason(detail: &FileInfo) -> String {
-    use ani_pikpak::NoLinkReason;
+    use mocchi_pikpak::NoLinkReason;
     match detail.no_link_reason() {
         Some(NoLinkReason::ZeroByte) => "PikPak 里的文件是 0 字节".to_owned(),
         Some(NoLinkReason::Restricted) => "PikPak 标记这个文件不可播放".to_owned(),
@@ -877,8 +877,8 @@ fn truncate(text: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ani_pikpak::{Config, TokenPair};
     use httpmock::prelude::*;
+    use mocchi_pikpak::{Config, TokenPair};
     use serde_json::json;
 
     fn file(name: &str, size: u64, gcid: Option<&str>) -> MagnetFile {
@@ -905,7 +905,7 @@ mod tests {
             .unwrap_or_default()
             .as_nanos();
         std::env::temp_dir().join(format!(
-            "ani-pikpak-{label}-{}-{stamp}.json",
+            "mocchi-pikpak-{label}-{}-{stamp}.json",
             std::process::id()
         ))
     }
@@ -1034,7 +1034,7 @@ mod tests {
                 client_id: "client".to_owned(),
                 client_version: "2.0.0".to_owned(),
                 package_name: "mypikpak.com".to_owned(),
-                user_agent: "ani-qt-test".to_owned(),
+                user_agent: "mocchi-test".to_owned(),
             },
             "device",
             "user-1",

@@ -9,7 +9,7 @@
   评分、短评、批量标记与离线待同步可回写）
 - M2：播放器体验完善（已完成；音轨 / 字幕、字幕样式、章节、Anime4K、悬停菜单
   等已纳入后续迭代）
-- M3：`ani-pikpak` 独立 crate（auth / http / resource / media 秒传取链，已完成；
+- M3：`mocchi-pikpak` 独立 crate（auth / http / resource / media 秒传取链，已完成；
   单测不碰真实账号）
 - M4：librqbit BT + 本地流 + 字幕匹配（已完成）
 - P0：AniBT 选集搜源与播放闭环（已完成）
@@ -37,7 +37,7 @@
 - 搜索体验：结果排序、搜索历史、探索页近期番剧流与原地搜索（已完成）
 - 数据源扩展：Kazumi 声明式规则插件与 Animeko 数据源订阅
   （`rss` / `json-api` / `web-selector`），共用源注册表、播放页请求与无头
-  QtWebEngine 嗅探；嗅探已隔离为按需启动的 `ani-sniff` helper（已完成）
+  QtWebEngine 嗅探；嗅探已隔离为按需启动的 `mocchi-sniff` helper（已完成）
 
 ## 下一步
 

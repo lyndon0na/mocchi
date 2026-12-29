@@ -1,23 +1,23 @@
-# ani-qt 工程设计
+# Mocchi 工程设计
 
 本文描述当前实现的分层、线程模型、关键数据流和持久化边界，供改代码前快速建立
 整体认识。功能清单见 [`README.md`](../README.md)，各独立 crate 的用法与限制见
 各自的 `README.md`。
 
-文档对应 `ani-qt 0.1.0`（2026-11）。架构变化时请同步更新本文；不要把它当成
+文档对应 `Mocchi 0.1.0`（2026-12）。架构变化时请同步更新本文；不要把它当成
 产品需求或路线图。
 
 ## 1. 设计目标与约束
 
 - **最小进程集、原生窗口**：Qt 主进程内嵌 libmpv，视频帧通过 Wayland subsurface
   直接交给合成器，不另开播放器窗口，也不把视频纹理塞进 Qt 场景图；仅首次
-  WebView 嗅探按需启动独立 `ani-sniff` helper。
+  WebView 嗅探按需启动独立 `mocchi-sniff` helper。
 - **界面只做展示与转发**：网络、钥匙串、BT、PikPak 取链都在后台线程；GUI
   线程只发命令、排空事件和刷新属性。
 - **资源按需获取**：BT 只下当前视频与匹配字幕；PikPak 只做秒传取链；搜源只
   返回候选，不提前下载。
 - **WebEngine 进程隔离**：主程序不链接 / 映射 QtWebEngine，只有首次需要通用
-  页面嗅探时才启动独立 `ani-sniff` helper，空闲启动不产生该进程。
+  页面嗅探时才启动独立 `mocchi-sniff` helper，空闲启动不产生该进程。
 - **无可信明文密钥**：Bangumi / PikPak 的令牌与密码只写系统钥匙串，失败就
   明确报错，不回退到本地明文。
 - **Linux + Wayland**：内嵌播放依赖 `linux-dmabuf` / `viewporter` 等协议，
@@ -40,26 +40,26 @@ src/bangumi/, src/pikpak/, src/player/, src/session/,
 src/history.rs, src/player_prefs.rs, ...
   │  业务编排、缓存、持久化、播放会话
   ▼
-ani-source   ani-pikpak   ani-bt
+mocchi-source   mocchi-pikpak   mocchi-bt
   搜索聚合     账号/秒传/取链   BT 选片/下载/Range 流
 ```
 
-依赖方向是单向的：根 crate 依赖三个业务 crate 与 `ani-xdg`，各库不反向依赖
-界面、QML 或根 crate。`ani-bt` / `ani-pikpak` / `ani-source` 内部不启动 mpv，
-也不读写用户界面状态；需要落盘的目录统一经 `ani-xdg` 解析。
+依赖方向是单向的：根 crate 依赖三个业务 crate 与 `mocchi-xdg`，各库不反向依赖
+界面、QML 或根 crate。`mocchi-bt` / `mocchi-pikpak` / `mocchi-source` 内部不启动 mpv，
+也不读写用户界面状态；需要落盘的目录统一经 `mocchi-xdg` 解析。
 
 ### 2.1 主要模块
 
 | 位置 | 职责 |
 | --- | --- |
-| `src/main.rs` | 创建 `QGuiApplication`，加载 `qrc:/qt/qml/io/ani/qml/main.qml`，安装日志与图片缓存 |
+| `src/main.rs` | 创建 `QGuiApplication`，加载 `qrc:/qt/qml/io/mocchi/qml/main.qml`，安装日志与图片缓存 |
 | `src/cxxqt_object.rs` | `Player` QObject：播放状态、选源计划、BT/PikPak 编排、历史与偏好 |
 | `src/bangumi_bridge.rs` | `Bangumi` QObject：登录、搜索、探索、收藏、详情、剧集、详情扩展模块、首页待看 |
 | `src/source_bridge.rs` | `Source` QObject：按番剧 ID / 集数 / 标题搜索资源，管理 Kazumi 插件与 Animeko 订阅 |
 | `src/kazumi_plugins.rs` | Kazumi 规则插件本地持久化 |
 | `src/source_subscriptions.rs` | Animeko 订阅本地持久化（地址、快照与源开关） |
 | `src/stream_registry.rs` | Kazumi 插件与 Animeko 订阅的流媒体源注册表及播放前解析 |
-| `src/stream_webview.rs` | 按需启动 `ani-sniff` 的客户端：JSON 行协议、请求关联、超时 / 取消、崩溃与非零退出处理 |
+| `src/stream_webview.rs` | 按需启动 `mocchi-sniff` 的客户端：JSON 行协议、请求关联、超时 / 取消、崩溃与非零退出处理 |
 | `src/pikpak_bridge.rs` | `PikPak` QObject：账号、验证码、保存的凭据 |
 | `src/downloads.rs` | `Downloads` QObject + 进程内任务管理器：后台 BT 下载与缓存库 |
 | `src/history.rs` | 观看历史：进度、续播来源与本地持久化 |
@@ -72,7 +72,7 @@ ani-source   ani-pikpak   ani-bt
 | `src/pikpak/worker.rs` | 单线程 PikPak 服务：账号会话、播放取链、刷新直链 |
 | `src/pikpak/stream.rs` | PikPak 本地多连接 Range 代理 |
 | `src/player/embed/` | 进程内 libmpv、Wayland 代理、视频帧、字幕与 Anime4K |
-| `ani-sniff/` | 独立 QtWebEngine 嗅探 helper：在 `QGuiApplication` 前初始化 WebEngine，串行处理嗅探请求并清理页面 / profile |
+| `mocchi-sniff/` | 独立 QtWebEngine 嗅探 helper：在 `QGuiApplication` 前初始化 WebEngine，串行处理嗅探请求并清理页面 / profile |
 | `cpp/` | Wayland presenter、视频 sub-surface、图片缓存、平台适配 |
 | `qml/` | 页面、通用控件与播放器控制层 |
 
@@ -91,8 +91,8 @@ ani-source   ani-pikpak   ani-bt
 | Qt GUI 线程 | 进程 | QML、桥接属性、C++ presenter、`tick` 排空事件、历史/偏好落盘 | 网络、BT、PikPak 取链 |
 | Bangumi worker | 进程 | Bangumi API、OAuth、钥匙串、缓存与快照、写回重试 | 播放与 UI |
 | Source worker | 进程 | 并行查询内置 / Kazumi 插件 / Animeko 订阅源，拉取规则与订阅，合并排序、内存缓存 | 下载与解析视频 |
-| 流媒体解析线程 | 每次解析 | 按 Kazumi / 订阅源配置换取直链与请求头，必要时通过 JSON 协议请求 `ani-sniff` | UI、BT、PikPak |
-| `ani-sniff` helper | 首次嗅探按需启动，跨请求复用 | 无头 QtWebEngine 通用脚本 hook、媒体请求拦截、页面 / profile 清理 | 主界面、网络搜源、BT / PikPak |
+| 流媒体解析线程 | 每次解析 | 按 Kazumi / 订阅源配置换取直链与请求头，必要时通过 JSON 协议请求 `mocchi-sniff` | UI、BT、PikPak |
+| `mocchi-sniff` helper | 首次嗅探按需启动，跨请求复用 | 无头 QtWebEngine 通用脚本 hook、媒体请求拦截、页面 / profile 清理 | 主界面、网络搜源、BT / PikPak |
 | PikPak worker | 进程（单例） | 账号会话、磁力解析、秒传、取链、刷新直链 | UI、BT |
 | BT 共享运行时 | 进程（单例） | 所有播放与下载任务共享的 2 线程 tokio runtime | 界面 |
 | BT 共享 Session | 进程（单例） | 单一 librqbit Session、DHT、listener 与 BT 总限速 | 各 torrent 的选片与生命周期 |
@@ -165,7 +165,7 @@ QML 搜索 / 探索 / 详情 / 追番
 ```text
 SubjectPage 选定集数
   → Source.search(subjectId, episode, titlesJson)
-  → ani-source 并行查询 AniBT / AnimeGarden / Mikan by-id / 动漫花园 / Mikan / Nyaa，
+  → mocchi-source 并行查询 AniBT / AnimeGarden / Mikan by-id / 动漫花园 / Mikan / Nyaa，
     以及已启用的 Kazumi 规则插件与 Animeko 订阅源（rss / json-api / web-selector）
   → 每站尝试全部标题别名并合并单集与合集；按信息哈希去重
   → 按集数、字幕、分辨率、大小、片源、发布时间排序
@@ -173,18 +173,18 @@ SubjectPage 选定集数
 ```
 
 `Source` worker 内还有 10 分钟、最多 64 条的内存缓存。标题会补充 Bangumi
-别名与 AniList 缓存标题，但最多尝试 6 个标题。`ani-source` 会给整轮搜索
+别名与 AniList 缓存标题，但最多尝试 6 个标题。`mocchi-source` 会给整轮搜索
 20 秒预算，超时返回其它站点已拿到的结果；候选标题会剔除字幕组 / 元数据后做
 完整别名匹配。
 
-Kazumi 规则由 `ani-source/src/kazumi.rs` 按规则 JSON 的 `searchMode` /
-`chapterMode` 走 XPath 或 API 路径；`ani-source/src/kazumi_import.rs` 只负责
+Kazumi 规则由 `mocchi-source/src/kazumi.rs` 按规则 JSON 的 `searchMode` /
+`chapterMode` 走 XPath 或 API 路径；`mocchi-source/src/kazumi_import.rs` 只负责
 规则 JSON / `kazumi://` 链接 / 规则仓库目录的解析与抓取，不内置站点或默认
 仓库。规则插件和仓库订阅记录写入 `source-kazumi-plugins.json`，启动时注册到
 全局 `source_ref` 表（`kz:<id>`，`factory_id = "kazumi"`）；订阅总开关与规则
 开关共同决定规则是否参与搜索。
 
-Animeko 订阅由 `ani-source/src/subscription.rs` 解析 `schemaVersion ≤ 2` 的
+Animeko 订阅由 `mocchi-source/src/subscription.rs` 解析 `schemaVersion ≤ 2` 的
 JSON（包括旧格式 `exportedMediaSourceDataList.mediaSources`），按 `factoryId`
 构建 `rss` / `json-api` / `web-selector` provider；未知工厂或过高版本只会让
 对应源不可用，不会阻断其它源。订阅记录写入 `source-subscriptions.json`，启动
@@ -208,7 +208,7 @@ JSON（包括旧格式 `exportedMediaSourceDataList.mediaSources`），按 `fact
 `Release::torrent_url` 中携带稳定的 `anistream:v1:` 引用；播放前由解析线程按
 `source_ref` 取回源配置，通过 `resolve_stream` 换成直链与请求头。Kazumi 与
 `web-selector` 先做静态 HTTP 与通用媒体地址提取；静态页面找不到媒体地址时，
-解析线程经 `src/stream_webview.rs` 按需启动独立可执行文件 `ani-sniff`，通过
+解析线程经 `src/stream_webview.rs` 按需启动独立可执行文件 `mocchi-sniff`，通过
 stdin/stdout 的 JSON 行协议发送带 `id` 的嗅探请求。helper 在创建
 `QGuiApplication` 之前初始化 QtWebEngine，随后在串行任务里加载临时无头页面：
 脚本只做通用 hook（fetch / XHR 的 `#EXTM3U` 响应、`video` / `source` /
@@ -216,7 +216,7 @@ stdin/stdout 的 JSON 行协议发送带 `id` 的嗅探请求。helper 在创建
 解除 interceptor 并删除临时 profile。客户端按 `id` 关联结果，处理重复请求、
 超时取消、helper 崩溃 / 非零退出与按需重启；helper 的 Qt / WebEngine 日志固定
 写入 stderr，协议 stdout 由独立描述符独占。`json-api` 直接走声明式 HTTP 请求，
-不使用 WebView。播放页入口地址与请求头由 `ani-source/src/stream.rs` 的
+不使用 WebView。播放页入口地址与请求头由 `mocchi-source/src/stream.rs` 的
 `PlaybackPageRequest` 统一准备，静态解析与 WebView 嗅探使用同一份信息。
 
 自动选源的状态机在 `PlayerRust::AutoPlan`：
@@ -250,12 +250,12 @@ BT 源）和 `all`（手动换源面板使用）；搜索缓存键也包含这�
 
 ```text
 磁力
-  → ani-pikpak：resource/list 拿文件清单与 GCID
+  → mocchi-pikpak：resource/list 拿文件清单与 GCID
   → 查找 / 创建根目录 tmp
   → 秒传到 tmp（同名文件复用）
   → file_detail 拿播放档位与直链
   → 同族 CDN 候选地址
-  → RangeProxy（或 ANI_PIKPAK_STREAM=0 时直接给 mpv）
+  → RangeProxy（或 MOCHI_PIKPAK_STREAM=0 时直接给 mpv）
 ```
 
 `src/pikpak/playback.rs` 额外维护两类缓存：
@@ -299,7 +299,7 @@ tokio runtime、DHT 和 listener，BT 总限速只设在共享会话上；任务
 PlayerRust
   → embed::start
       ├─ 首次播放创建 UnixStream 对，替换 mpv 的 WAYLAND_SOCKET
-      ├─ ani-qt-embed-mpv 线程运行 libmpv
+      ├─ mocchi-embed-mpv 线程运行 libmpv
       └─ 代理线程接收 mpv 的 Wayland 请求
             └─ 截获 dmabuf / shm 帧
                   → C++ WaylandVideoSurface
@@ -353,7 +353,7 @@ demuxer 缓存限制、Anime4K、续播位置和标题，切集期间代理还�
 
 ### 6.1 钥匙串
 
-系统钥匙串 service 固定为 `io.ani.AniQt`：
+系统钥匙串 service 固定为 `io.github.lyndon0na.Mocchi`：
 
 | 用户名 | 内容 |
 | --- | --- |
@@ -365,7 +365,7 @@ demuxer 缓存限制、Anime4K、续播位置和标题，切集期间代理还�
 
 ### 6.2 config 目录
 
-默认根目录为 `$XDG_CONFIG_HOME/ani-qt`，未设置时为 `~/.config/ani-qt`：
+默认根目录为 `$XDG_CONFIG_HOME/mocchi`，未设置时为 `~/.config/mocchi`：
 
 | 文件 | 内容 |
 | --- | --- |
@@ -383,7 +383,7 @@ demuxer 缓存限制、Anime4K、续播位置和标题，切集期间代理还�
 
 ### 6.3 state 目录
 
-默认根目录为 `$XDG_STATE_HOME/ani-qt`，未设置时为 `~/.local/state/ani-qt`：
+默认根目录为 `$XDG_STATE_HOME/mocchi`，未设置时为 `~/.local/state/mocchi`：
 
 | 文件 | 内容 |
 | --- | --- |
@@ -397,7 +397,7 @@ demuxer 缓存限制、Anime4K、续播位置和标题，切集期间代理还�
 
 ### 6.4 cache 目录
 
-默认根目录为 `$XDG_CACHE_HOME/ani-qt`：
+默认根目录为 `$XDG_CACHE_HOME/mocchi`：
 
 | 路径 | 内容 |
 | --- | --- |
@@ -412,7 +412,7 @@ demuxer 缓存限制、Anime4K、续播位置和标题，切集期间代理还�
 PikPak 本地串流使用预分配临时文件，打开后立即 unlink，退出时由内核回收；
 优先放 cache 目录，失败时回退系统临时目录。
 
-标题栏调色板的临时文件优先写入 `$XDG_RUNTIME_DIR/io.ani.AniQt/titlebar`；
+标题栏调色板的临时文件优先写入 `$XDG_RUNTIME_DIR/io.github.lyndon0na.Mocchi/titlebar`；
 `XDG_RUNTIME_DIR` 缺失或不安全时回退到临时目录下按 UUID 创建的私有目录，
 退出时清理。
 
@@ -432,7 +432,7 @@ PikPak 本地串流使用预分配临时文件，打开后立即 unlink，退出
 | PikPak 未登录 / 未启用 | 直接走 BT，不报错 |
 | PikPak 取链失败 / 超时 | 回退同一条候选的 BT |
 | PikPak 播放中所有节点失败 | 按 10 秒节流刷新直链；仍失败则结束本次播放 |
-| Kazumi / `web-selector` 静态播放页解析失败 | 按需启动 / 复用 `ani-sniff` 继续嗅探；helper 不可用、崩溃或非零退出时回退静态解析错误 |
+| Kazumi / `web-selector` 静态播放页解析失败 | 按需启动 / 复用 `mocchi-sniff` 继续嗅探；helper 不可用、崩溃或非零退出时回退静态解析错误 |
 | 流媒体解析失败 / 超时 | 当前候选失败，自动选源继续尝试下一条候选 |
 | 自动选源候选启动失败 / 超时 | 按顺序尝试下一条候选 |
 | 全部候选启动失败 / 超时 | 停止并保留候选，等用户手动换源 |
@@ -456,7 +456,7 @@ PikPak 本地串流使用预分配临时文件，打开后立即 unlink，退出
 
 `build.rs` 是构建清单的唯一入口：
 
-- `QML_FILES`：所有 QML 文件，注册到 `io.ani` 模块；
+- `QML_FILES`：所有 QML 文件，注册到 `io.mocchi` 模块；
 - `CPP_FILES` / `CPP_HEADERS`：C++ 源文件与头文件；
 - `CxxQtBuilder::files`：cxx-qt 桥接文件（`cxxqt_object.rs`、
   `bangumi_bridge.rs`、`source_bridge.rs`、`pikpak_bridge.rs`、
@@ -480,7 +480,7 @@ PikPak 本地串流使用预分配临时文件，打开后立即 unlink，退出
 - **不持久化 PikPak 离线任务**：PikPak 只做秒传取链，应用退出后不保留远端
   任务或下载队列。
 - **WebView 嗅探只做通用 hook**：Kazumi 与 `web-selector` 静态解析失败时才启动
-  `ani-sniff` 并在独立进程中加载无头 QtWebEngine，不执行规则中的任意脚本，
+  `mocchi-sniff` 并在独立进程中加载无头 QtWebEngine，不执行规则中的任意脚本，
   也不支持人工验证码；`json-api` 不使用 WebView。
 - **UI 设计稿只有静态页**：`design/home-redesign.html` 是视觉参考，不是可执行
   组件库；实际样式以实现为准。

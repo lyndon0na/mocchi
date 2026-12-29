@@ -25,7 +25,7 @@ fn default_true() -> bool {
 }
 
 fn default_bt_peer_blacklist() -> String {
-    ani_bt::DEFAULT_PEER_BLACKLIST.to_owned()
+    mocchi_bt::DEFAULT_PEER_BLACKLIST.to_owned()
 }
 
 fn default_sub_font_size() -> i32 {
@@ -203,7 +203,7 @@ impl Default for PlayerPrefsStore {
 }
 
 fn default_path() -> PathBuf {
-    store::config_path("ANI_PLAYER_PREFS_FILE", "player.json")
+    store::config_path("MOCHI_PLAYER_PREFS_FILE", "player.json")
 }
 
 fn load(path: &Path) -> PlayerPrefs {
@@ -223,7 +223,7 @@ mod tests {
 
     #[test]
     fn loads_defaults_and_saves_rounded_values() {
-        let dir = std::env::temp_dir().join(format!("ani-prefs-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mocchi-prefs-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let path = dir.join("player.json");
         let mut store = PlayerPrefsStore::at(path.clone());
@@ -297,7 +297,7 @@ mod tests {
     #[test]
     fn old_file_without_anime4k_loads_off() {
         let dir =
-            std::env::temp_dir().join(format!("ani-prefs-old-anime4k-{}", std::process::id()));
+            std::env::temp_dir().join(format!("mocchi-prefs-old-anime4k-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("player.json");
@@ -321,7 +321,7 @@ mod tests {
 
     #[test]
     fn anime4k_auto_round_trips_while_legacy_values_stay_put() {
-        let dir = std::env::temp_dir().join(format!("ani-prefs-auto-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mocchi-prefs-auto-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("player.json");
@@ -369,7 +369,7 @@ mod tests {
 
     #[test]
     fn ignores_corrupt_file() {
-        let dir = std::env::temp_dir().join(format!("ani-prefs-bad-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mocchi-prefs-bad-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("player.json");
@@ -380,7 +380,7 @@ mod tests {
 
     #[test]
     fn old_prefs_enable_new_switches_by_default() {
-        let dir = std::env::temp_dir().join(format!("ani-prefs-old-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mocchi-prefs-old-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("player.json");
@@ -400,13 +400,14 @@ mod tests {
         assert!(prefs.nsfw_blur);
         assert_eq!(prefs.download_limit_kbps, 0);
         assert_eq!(prefs.upload_limit_kbps, 0);
-        assert_eq!(prefs.bt_peer_blacklist, ani_bt::DEFAULT_PEER_BLACKLIST);
+        assert_eq!(prefs.bt_peer_blacklist, mocchi_bt::DEFAULT_PEER_BLACKLIST);
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn explicitly_empty_blacklist_is_not_replaced_by_defaults() {
-        let dir = std::env::temp_dir().join(format!("ani-prefs-empty-bt-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("mocchi-prefs-empty-bt-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("player.json");

@@ -597,12 +597,12 @@ QtObject {
                         {
                             kind: "note",
                             title: "缓存清理",
-                            description: "缓存不会自动清理。可在下载页删除，或手动清理缓存目录（默认 ~/.cache/ani-qt）。"
+                            description: "缓存不会自动清理。可在下载页删除，或手动清理缓存目录（默认 ~/.cache/mocchi）。"
                         }
                     ]
                 },
                 {
-                    title: "关于 ani-qt",
+                    title: "关于 Mocchi",
                     hint: "Linux 原生番剧客户端",
                     rows: [
                         {

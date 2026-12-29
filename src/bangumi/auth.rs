@@ -128,7 +128,7 @@ pub struct SessionManager {
 
 impl SessionManager {
     pub fn with_keyring() -> Self {
-        let username = std::env::var("ANI_BANGUMI_KEYRING_USER")
+        let username = std::env::var("MOCHI_BANGUMI_KEYRING_USER")
             .ok()
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
@@ -205,7 +205,7 @@ impl SessionManager {
     pub fn login_oauth(&mut self, api: &BangumiClient) -> Result<SessionView, AuthError> {
         if !api.oauth_available() {
             return Err(AuthError::new(
-                "未配置 OAuth 凭据；请设置 ANI_BANGUMI_CLIENT_ID 和 ANI_BANGUMI_CLIENT_SECRET，或使用 Access Token 登录",
+                "未配置 OAuth 凭据；请设置 MOCHI_BANGUMI_CLIENT_ID 和 MOCHI_BANGUMI_CLIENT_SECRET，或使用 Access Token 登录",
             ));
         }
 
@@ -361,7 +361,7 @@ fn wait_for_callback(
                 respond(
                     request,
                     "授权完成",
-                    "ani-qt 已收到 Bangumi 授权，可以关闭此页面回到应用。",
+                    "Mocchi 已收到 Bangumi 授权，可以关闭此页面回到应用。",
                 );
                 return Ok(code);
             }

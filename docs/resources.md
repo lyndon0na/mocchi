@@ -1,7 +1,7 @@
 # 选集与资源搜索
 
-本文说明番剧选集后如何搜源和自动选源。资源搜索由 `ani-source` 负责，底层用法与
-边界见 [`ani-source/README.md`](../ani-source/README.md)。
+本文说明番剧选集后如何搜源和自动选源。资源搜索由 `mocchi-source` 负责，底层用法与
+边界见 [`mocchi-source/README.md`](../mocchi-source/README.md)。
 
 ## 从集数进入
 
@@ -88,7 +88,7 @@ mpv 采样 `video-bitrate`（不可用时回退到视频轨 `demux-bitrate`）�
 对该线路的排序分；其他番剧没有这条失败记录，保持中性，不会被连带降分。用户主动
 停止、切集或不足 30 秒的试看不计失败。连续失败在成功播放后清零，并会在 24 小时
 内逐步衰减，避免一次网络抖动永久拉黑线路。自动排序只读取当前番剧的样本。
-样本保存在 `$XDG_CONFIG_HOME/ani-qt/stream-scores.json`。
+样本保存在 `$XDG_CONFIG_HOME/mocchi/stream-scores.json`。
 
 换源不弹层：有剧集面板时，当前剧集卡片右侧的切换按钮和顶栏换源按钮都会把右侧
 面板的选集列表临时换成候选资源列表（带当前源勾选，再点一次切换按钮回到选集），
@@ -111,10 +111,10 @@ mpv 采样 `video-bitrate`（不可用时回退到视频轨 `demux-bitrate`）�
 规则、加入新增规则并清理目录中已移除的规则；单条规则刷新失败时保留已加载内容
 并显示原因，部分失败不会阻止其余规则更新。应用不会自动轮询订阅。
 
-规则和订阅保存在 `$XDG_CONFIG_HOME/ani-qt/source-kazumi-plugins.json`。独立规则
+规则和订阅保存在 `$XDG_CONFIG_HOME/mocchi/source-kazumi-plugins.json`。独立规则
 仍可单独启用、停用、刷新和删除。入口卡片上的总开关关闭时，Kazumi 规则不参与
 搜源和播放解析，已导入的规则、订阅及子项开关状态都会保留；总开关保存在
-`$XDG_CONFIG_HOME/ani-qt/source-prefs.json`。
+`$XDG_CONFIG_HOME/mocchi/source-prefs.json`。
 
 旧版本按仓库导入时只保存了每条规则的地址；升级后这些规则会继续作为独立规则
 保留。重新导入仓库地址即可生成对应订阅。
@@ -137,7 +137,7 @@ mpv 采样 `video-bitrate`（不可用时回退到视频轨 `demux-bitrate`）�
 - 播放页优先走静态 HTTP 解析：从 `video` / `source` / `iframe` / `embed` /
   `object`、脚本中的转义 URL 和通用播放器配置里提取 m3u8 / mp4 等直链，最多
   跟进 3 层 iframe。
-- 静态页面找不到媒体地址时，按需启动独立 `ani-sniff` helper，在临时无头
+- 静态页面找不到媒体地址时，按需启动独立 `mocchi-sniff` helper，在临时无头
   QtWebEngine 页面加载播放页：脚本只做通用 hook（fetch / XHR 的 `#EXTM3U`
   响应、`<video>` / `<source>` / `<iframe>`），同时拦截媒体请求；规则与站点
   不写死在代码里。不执行规则 JSON 里的任意脚本。Animeko 订阅里的
@@ -154,16 +154,16 @@ mpv 采样 `video-bitrate`（不可用时回退到视频轨 `demux-bitrate`）�
 设置页「搜源 → 扩展源 → Animeko 订阅」可以添加订阅 JSON 地址（`http://` / `https://`）。
 订阅文件按 `schemaVersion ≤ 2` 解析，兼容旧格式
 `exportedMediaSourceDataList.mediaSources`；订阅地址、成功快照、源开关和最近错误
-保存在 `$XDG_CONFIG_HOME/ani-qt/source-subscriptions.json`。刷新失败保留上一次
+保存在 `$XDG_CONFIG_HOME/mocchi/source-subscriptions.json`。刷新失败保留上一次
 成功快照，不支持的工厂或版本会在设置页标为不可用，但不会阻断同一订阅里的其它
 源。入口卡片上的总开关关闭时，Animeko 订阅不参与搜源和播放解析，订阅与子源
-开关状态保留；总开关同样保存在 `$XDG_CONFIG_HOME/ani-qt/source-prefs.json`。
+开关状态保留；总开关同样保存在 `$XDG_CONFIG_HOME/mocchi/source-prefs.json`。
 
 - 订阅里的 `rss` 源复用普通 RSS 搜源，候选走现有 BT / PikPak 流程。
 - 订阅里的 `json-api` 与 `web-selector` 返回流媒体候选；播放前在后台线程解析
   出直链与请求头，再交给内嵌 mpv。`json-api` 走声明式 HTTP 请求；`web-selector`
   先做静态 HTTP + CSS / JSONPath 解析，找不到媒体地址时与 Kazumi 共用同一个
-  按需启动的 `ani-sniff` 无头 QtWebEngine 嗅探 helper。解析失败按普通候选失败
+  按需启动的 `mocchi-sniff` 无头 QtWebEngine 嗅探 helper。解析失败按普通候选失败
   处理，自动选源时继续尝试同阶段后续候选，阶段内全部失败后才切换来源类型；
   手动选源则保留候选列表供重试。
 - 流媒体候选历史保存稳定的 `anistream:v1:` 引用，续播时会重新解析，不依赖已经

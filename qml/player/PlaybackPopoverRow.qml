@@ -1,5 +1,5 @@
 import QtQuick
-import io.ani 1.0
+import io.mocchi 1.0
 import QtQuick.Controls
 
 // 播放浮层里的一行：主文字 + 悬停淡底 + 选中勾。

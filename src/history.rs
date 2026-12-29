@@ -220,7 +220,7 @@ impl HistoryStore {
             .sort_by_key(|left| std::cmp::Reverse(left.updated_at));
         self.items.truncate(MAX_ITEMS);
         if let Err(error) = self.save() {
-            eprintln!("[ani-qt] 写入观看历史失败：{error}");
+            eprintln!("[mocchi] 写入观看历史失败：{error}");
         }
         true
     }
@@ -231,7 +231,7 @@ impl HistoryStore {
         let removed = self.items.len() != before;
         if removed {
             if let Err(error) = self.save() {
-                eprintln!("[ani-qt] 写入观看历史失败：{error}");
+                eprintln!("[mocchi] 写入观看历史失败：{error}");
             }
         }
         removed
@@ -253,7 +253,7 @@ impl Default for HistoryStore {
 }
 
 fn default_path() -> PathBuf {
-    store::state_path("ANI_HISTORY_FILE", "playback.json")
+    store::state_path("MOCHI_HISTORY_FILE", "playback.json")
 }
 
 fn load_items(path: &std::path::Path) -> Vec<HistoryItem> {

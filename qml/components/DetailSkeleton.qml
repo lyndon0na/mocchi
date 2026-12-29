@@ -1,5 +1,5 @@
 import QtQuick
-import io.ani 1.0
+import io.mocchi 1.0
 import QtQuick.Layouts
 
 // 详情页加载骨架：与「双栏无卡片」布局一致，宽窗口左侧封面/操作/分区，

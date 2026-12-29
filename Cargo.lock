@@ -44,98 +44,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ani-bt"
-version = "0.1.0"
-dependencies = [
- "ani-xdg",
- "axum",
- "getrandom 0.4.4",
- "libc",
- "librqbit",
- "regex",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
-name = "ani-pikpak"
-version = "0.1.0"
-dependencies = [
- "ani-xdg",
- "base64 0.22.1",
- "getrandom 0.4.4",
- "httpmock",
- "md-5",
- "serde",
- "serde_json",
- "ureq",
-]
-
-[[package]]
-name = "ani-qt"
-version = "0.1.0"
-dependencies = [
- "ani-bt",
- "ani-pikpak",
- "ani-source",
- "ani-xdg",
- "ashpd",
- "cxx",
- "cxx-qt",
- "cxx-qt-build",
- "cxx-qt-lib",
- "getrandom 0.4.4",
- "httpmock",
- "keyring",
- "libc",
- "libmpv2",
- "libmpv2-sys",
- "regex",
- "serde",
- "serde_json",
- "tempfile",
- "tiny_http",
- "ureq",
- "url",
- "wl-proxy",
-]
-
-[[package]]
-name = "ani-sniff"
-version = "0.2.0"
-dependencies = [
- "cxx-qt-build",
- "libc",
- "serde",
- "serde_json",
- "url",
-]
-
-[[package]]
-name = "ani-source"
-version = "0.1.0"
-dependencies = [
- "ani-xdg",
- "fancy-regex",
- "httpmock",
- "percent-encoding",
- "regex",
- "roxmltree",
- "scraper",
- "serde",
- "serde_json",
- "ureq",
- "url",
-]
-
-[[package]]
-name = "ani-xdg"
-version = "0.1.0"
-dependencies = [
- "libc",
-]
-
-[[package]]
 name = "anstyle"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2852,6 +2760,98 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "mocchi"
+version = "0.1.0"
+dependencies = [
+ "ashpd",
+ "cxx",
+ "cxx-qt",
+ "cxx-qt-build",
+ "cxx-qt-lib",
+ "getrandom 0.4.4",
+ "httpmock",
+ "keyring",
+ "libc",
+ "libmpv2",
+ "libmpv2-sys",
+ "mocchi-bt",
+ "mocchi-pikpak",
+ "mocchi-source",
+ "mocchi-xdg",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tiny_http",
+ "ureq",
+ "url",
+ "wl-proxy",
+]
+
+[[package]]
+name = "mocchi-bt"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "getrandom 0.4.4",
+ "libc",
+ "librqbit",
+ "mocchi-xdg",
+ "regex",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "mocchi-pikpak"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "getrandom 0.4.4",
+ "httpmock",
+ "md-5",
+ "mocchi-xdg",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
+name = "mocchi-sniff"
+version = "0.1.0"
+dependencies = [
+ "cxx-qt-build",
+ "libc",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
+name = "mocchi-source"
+version = "0.1.0"
+dependencies = [
+ "fancy-regex",
+ "httpmock",
+ "mocchi-xdg",
+ "percent-encoding",
+ "regex",
+ "roxmltree",
+ "scraper",
+ "serde",
+ "serde_json",
+ "ureq",
+ "url",
+]
+
+[[package]]
+name = "mocchi-xdg"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

@@ -16,7 +16,7 @@ struct wl_surface;
 struct KWinDecorationPaletteManager;
 struct KWinDecorationPalette;
 
-extern "C" void ani_install_window_palette(void *engine);
+extern "C" void mocchi_install_window_palette(void *engine);
 
 // 页面配色变化时，通过 KWin 的 server-side decoration palette 协议同步系统
 // 标题栏配色；无页面专属配色时使用基础主题。非 KDE Wayland 静默跳过。

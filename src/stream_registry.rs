@@ -2,12 +2,12 @@
 //!
 //! Kazumi 规则插件和 Animeko 订阅源都按稳定的 `source_ref` 注册在这里；
 //! 播放器解析候选项时统一从本表取回配置，先走静态 HTTP 解析，失败后再按
-//! 工厂回退到按需启动的 `ani-sniff` 无头 QtWebEngine 嗅探。
+//! 工厂回退到按需启动的 `mocchi-sniff` 无头 QtWebEngine 嗅探。
 
 use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
 
-use ani_source::{
+use mocchi_source::{
     merge_headers, parse_subscription, playback_page_request, resolve_stream, SourceError,
     StreamRelease, StreamTarget,
 };
@@ -136,7 +136,7 @@ pub fn resolve_registered_stream(stream: &StreamRelease) -> Result<StreamTarget,
     }
 }
 
-/// 先走静态解析；失败时经 `ani-sniff` helper 加载播放页做通用嗅探。
+/// 先走静态解析；失败时经 `mocchi-sniff` helper 加载播放页做通用嗅探。
 fn resolve_with_webview_fallback(
     factory_id: &str,
     arguments: &serde_json::Value,

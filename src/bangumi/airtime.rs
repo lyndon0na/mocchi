@@ -185,7 +185,7 @@ pub struct AniListClient {
 impl AniListClient {
     pub fn new() -> Self {
         Self::with_endpoint(
-            std::env::var("ANI_ANILIST_API").unwrap_or_else(|_| DEFAULT_ANILIST_API.to_owned()),
+            std::env::var("MOCHI_ANILIST_API").unwrap_or_else(|_| DEFAULT_ANILIST_API.to_owned()),
         )
     }
 
@@ -393,7 +393,7 @@ impl AirtimeSource for DisabledSource {
     }
 }
 
-/// 映射与整季时刻都落在 `ANI_CACHE_DIR` 下。映射只在换季时重新校验；
+/// 映射与整季时刻都落在 `MOCHI_CACHE_DIR` 下。映射只在换季时重新校验；
 /// 排期每 6 小时、新增集数或上次失败退避结束后重新访问 AniList。
 pub struct AirtimeResolver {
     cache: Cache,

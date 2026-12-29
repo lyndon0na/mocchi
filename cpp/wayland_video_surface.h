@@ -13,8 +13,8 @@ class QQuickWindow;
 class QScreen;
 
 struct wl_buffer;
-struct AniColorInfo;
-struct AniColorTarget;
+struct MocchiColorInfo;
+struct MocchiColorTarget;
 struct wl_compositor;
 struct wl_display;
 struct wl_event_queue;
@@ -34,7 +34,7 @@ struct wp_presentation_feedback;
 struct wp_viewport;
 struct wp_viewporter;
 struct zwp_linux_dmabuf_v1;
-struct AniFrame;
+struct MocchiFrame;
 
 // 把 Rust 代理截获的 dmabuf / shm 帧直接提交到 Qt 窗口下面的 wl_subsurface。
 //
@@ -64,7 +64,7 @@ public:
 
     // 供 C 语言 Wayland listener 调用（不是给业务层用的 API）。
     void applyImageDescription(wp_image_description_v1 *description, bool allowInfo);
-    bool rememberPreferred(const AniColorInfo &info);
+    bool rememberPreferred(const MocchiColorInfo &info);
     void onBufferReleased(wl_buffer *buffer);
     void onPresentationPresented(struct wp_presentation_feedback *feedback, uint32_t tvSecHi,
                                  uint32_t tvSecLo, uint32_t tvNsec, uint32_t refresh,
@@ -83,13 +83,13 @@ private:
     bool ensureChild();
     void teardownChild();
     void pollFrames();
-    void commitFrame(AniFrame *frame);
-    bool createDmabufBuffer(AniFrame *frame, int width, int height, wl_buffer **out);
-    bool createShmBuffer(AniFrame *frame, int width, int height, wl_buffer **out);
+    void commitFrame(MocchiFrame *frame);
+    bool createDmabufBuffer(MocchiFrame *frame, int width, int height, wl_buffer **out);
+    bool createShmBuffer(MocchiFrame *frame, int width, int height, wl_buffer **out);
     void dispatch();
     void applyColorDescription();
-    void applyColorInfo(const AniColorInfo &preferred, const AniColorTarget &target);
-    bool applyParametric(const AniColorTarget &target);
+    void applyColorInfo(const MocchiColorInfo &preferred, const MocchiColorTarget &target);
+    bool applyParametric(const MocchiColorTarget &target);
     void notifyFrame();
     void setError(const QString &error);
 
@@ -138,5 +138,5 @@ private:
     bool m_cmHasSrgb = false;
     bool m_cmHasHlg = false;
 
-    std::unordered_map<wl_buffer *, AniFrame *> m_frames;
+    std::unordered_map<wl_buffer *, MocchiFrame *> m_frames;
 };

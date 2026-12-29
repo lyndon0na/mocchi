@@ -73,7 +73,7 @@ fn default_enabled() -> bool {
 
 fn kazumi_store_path() -> std::path::PathBuf {
     store::config_path(
-        "ANI_SOURCE_KAZUMI_PLUGINS_FILE",
+        "MOCHI_SOURCE_KAZUMI_PLUGINS_FILE",
         "source-kazumi-plugins.json",
     )
 }
@@ -149,7 +149,7 @@ mod tests {
     #[test]
     fn kazumi_store_roundtrips_records() {
         let path = std::env::temp_dir().join(format!(
-            "ani-kazumi-plugins-store-{}.json",
+            "mocchi-kazumi-plugins-store-{}.json",
             std::process::id()
         ));
         let store_file = KazumiStoreFile {

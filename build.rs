@@ -139,7 +139,9 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=assets/bangumi-mark.svg");
 
-    let mut module = QmlModule::new("io.ani").depend("QtQuick").depend("QtCore");
+    let mut module = QmlModule::new("io.mocchi")
+        .depend("QtQuick")
+        .depend("QtCore");
     for file in QML_FILES {
         module = module.qml_file(*file);
     }

@@ -12,9 +12,9 @@ sudo dnf install rust cargo gcc gcc-c++ cmake mold mpv-devel wayland-devel \
 cargo build --workspace
 ```
 
-`ani-sniff` 是独立 workspace crate / 可执行文件，只在首次需要 WebView 嗅探时由
-主程序按需启动；根目标 `ani-qt` 不链接 QtWebEngine。开发构建请使用
-`cargo build --workspace`，让 `target/debug/ani-qt` 与 `target/debug/ani-sniff`
+`mocchi-sniff` 是独立 workspace crate / 可执行文件，只在首次需要 WebView 嗅探时由
+主程序按需启动；根目标 `mocchi` 不链接 QtWebEngine。开发构建请使用
+`cargo build --workspace`，让 `target/debug/mocchi` 与 `target/debug/mocchi-sniff`
 同时生成。
 
 `mold`（或 `lld`）是链接 Qt / cxx-qt 程序所必需的。缺少时 `qt-build-utils` 会退回
@@ -56,13 +56,13 @@ Toolbx 里同样可用 `podman exec -u root <容器名> dnf install ...` 完成�
 ## 运行
 
 ```sh
-./target/debug/ani-qt [视频路径] [外挂字幕路径]
+./target/debug/mocchi [视频路径] [外挂字幕路径]
 ```
 
 也可以直接传磁力：
 
 ```sh
-./target/debug/ani-qt 'magnet:?xt=urn:btih:...'
+./target/debug/mocchi 'magnet:?xt=urn:btih:...'
 ```
 
 ## 测试
@@ -70,12 +70,12 @@ Toolbx 里同样可用 `podman exec -u root <容器名> dnf install ...` 完成�
 ```sh
 # 全量测试
 cargo test --workspace
-cargo test -p ani-sniff
+cargo test -p mocchi-sniff
 
 # 只跑底层库的单测（不访问真实账号）
-cargo test -p ani-pikpak
-cargo test -p ani-source
-cargo test -p ani-bt
+cargo test -p mocchi-pikpak
+cargo test -p mocchi-source
+cargo test -p mocchi-bt
 ```
 
 测试覆盖与真机验证边界见 [`verification.md`](verification.md)。
@@ -90,80 +90,80 @@ cargo test -p ani-bt
 
 调试用环境变量：
 
-- `ANI_HWDEC`：覆盖 mpv 的 `hwdec`（默认 `auto-safe`；本机硬解不可用时用
-  `ANI_HWDEC=no`）
-- `ANI_EMBED_GPU`：`vulkan` 或 `opengl`，覆盖内嵌 mpv 的 `gpu-context` /
+- `MOCHI_HWDEC`：覆盖 mpv 的 `hwdec`（默认 `auto-safe`；本机硬解不可用时用
+  `MOCHI_HWDEC=no`）
+- `MOCHI_EMBED_GPU`：`vulkan` 或 `opengl`，覆盖内嵌 mpv 的 `gpu-context` /
   `gpu-api`
-- `ANI_SHADER_CACHE_DIR`：覆盖内置 Anime4K 着色器的落盘目录（默认
-  `$XDG_CACHE_HOME/ani-qt/shaders/anime4k-v4.0.1`）
-- `ANI_BANGUMI_PRIVATE_API`：覆盖 Bangumi Private API 基地址（默认
+- `MOCHI_SHADER_CACHE_DIR`：覆盖内置 Anime4K 着色器的落盘目录（默认
+  `$XDG_CACHE_HOME/mocchi/shaders/anime4k-v4.0.1`）
+- `MOCHI_BANGUMI_PRIVATE_API`：覆盖 Bangumi Private API 基地址（默认
   `https://next.bgm.tv`，搜索、日历、条目、剧集、收藏与章节吐槽均走 `/p1/*`；
   测试时可指向本地 mock）
-- `ANI_BANGUMI_PUBLIC_API`：覆盖 Bangumi 公开 API 基地址（默认
+- `MOCHI_BANGUMI_PUBLIC_API`：覆盖 Bangumi 公开 API 基地址（默认
   `https://api.bgm.tv`；仅当 `/p1/me` 服务端故障时，会话校验退回 `/v0/me`）
-- `ANI_BANGUMI_OAUTH`：覆盖 OAuth 地址（测试时指向本地 mock）
-- `ANI_BANGUMI_UA`：覆盖请求 User-Agent
-- `ANI_BANGUMI_DEBUG=1`：把每次 Bangumi 请求的地址、状态码与耗时打印到 stderr，
+- `MOCHI_BANGUMI_OAUTH`：覆盖 OAuth 地址（测试时指向本地 mock）
+- `MOCHI_BANGUMI_UA`：覆盖请求 User-Agent
+- `MOCHI_BANGUMI_DEBUG=1`：把每次 Bangumi 请求的地址、状态码与耗时打印到 stderr，
   非 2xx 时附带截断的响应体，用于区分限流、超时和服务端错误
-- `ANI_ANILIST_API`：覆盖 AniList GraphQL 地址（默认
+- `MOCHI_ANILIST_API`：覆盖 AniList GraphQL 地址（默认
   `https://graphql.anilist.co`，测试时指向本地 mock）
-- `ANI_BANGUMI_EXTLINKER_URL`：覆盖 BangumiExtLinker 映射表地址（默认
+- `MOCHI_BANGUMI_EXTLINKER_URL`：覆盖 BangumiExtLinker 映射表地址（默认
   `https://rhilip.github.io/BangumiExtLinker/data/anime_map.json`）
-- `ANI_BANGUMI_DISABLE_AUTH=1`：跳过 keyring 会话恢复，用于 offscreen / 截图检查
-- `ANI_BANGUMI_KEYRING_USER`：覆盖 Bangumi 会话在钥匙串里的用户名（默认
+- `MOCHI_BANGUMI_DISABLE_AUTH=1`：跳过 keyring 会话恢复，用于 offscreen / 截图检查
+- `MOCHI_BANGUMI_KEYRING_USER`：覆盖 Bangumi 会话在钥匙串里的用户名（默认
   `bangumi.oauth`），用于本地 mock 接口联调，避免覆盖真实账号会话
-- `ANI_PIKPAK_DISABLE_AUTH=1`：跳过 PikPak 会话恢复，用于 offscreen / 截图检查
-- `ANI_PIKPAK_DEVICE_ID`：覆盖 PikPak 设备 id（调试用，不写文件）
-- `ANI_PIKPAK_DEVICE_FILE`：覆盖设备 id 文件路径（默认
-  `$XDG_STATE_HOME/ani-qt/pikpak/device-id`）
-- `ANI_PIKPAK_FILE_IDS_FILE`：覆盖临时文件 id 缓存路径（默认
-  `$XDG_CACHE_HOME/ani-qt/pikpak/file-ids.json`）
-- `ANI_PIKPAK_STREAM=0`：关闭本地多连接代理，直接把 PikPak 直链交给 mpv
-- `ANI_PIKPAK_*`：覆盖 PikPak 端点与客户端身份，见
-  [`ani-pikpak/README.md`](../ani-pikpak/README.md)
-- `ANI_CACHE_DIR`：覆盖 Bangumi API / 会话快照 / AniList 缓存根目录（默认
-  `$XDG_CACHE_HOME/ani-qt/bangumi/v1`）
-- `ANI_BT_CACHE_DIR`：BT 与字幕缓存根目录（默认 `$XDG_CACHE_HOME/ani-qt`）
-- `ANI_BT_DOWNLOAD_DIR`：BT 下载内容落盘目录（默认 `<cache>/bt`）
-- `ANI_SUB_LANG`：外挂字幕语言偏好，逗号分隔（默认中文优先；设置页的语言偏好
+- `MOCHI_PIKPAK_DISABLE_AUTH=1`：跳过 PikPak 会话恢复，用于 offscreen / 截图检查
+- `MOCHI_PIKPAK_DEVICE_ID`：覆盖 PikPak 设备 id（调试用，不写文件）
+- `MOCHI_PIKPAK_DEVICE_FILE`：覆盖设备 id 文件路径（默认
+  `$XDG_STATE_HOME/mocchi/pikpak/device-id`）
+- `MOCHI_PIKPAK_FILE_IDS_FILE`：覆盖临时文件 id 缓存路径（默认
+  `$XDG_CACHE_HOME/mocchi/pikpak/file-ids.json`）
+- `MOCHI_PIKPAK_STREAM=0`：关闭本地多连接代理，直接把 PikPak 直链交给 mpv
+- `MOCHI_PIKPAK_*`：覆盖 PikPak 端点与客户端身份，见
+  [`mocchi-pikpak/README.md`](../mocchi-pikpak/README.md)
+- `MOCHI_CACHE_DIR`：覆盖 Bangumi API / 会话快照 / AniList 缓存根目录（默认
+  `$XDG_CACHE_HOME/mocchi/bangumi/v1`）
+- `MOCHI_BT_CACHE_DIR`：BT 与字幕缓存根目录（默认 `$XDG_CACHE_HOME/mocchi`）
+- `MOCHI_BT_DOWNLOAD_DIR`：BT 下载内容落盘目录（默认 `<cache>/bt`）
+- `MOCHI_SUB_LANG`：外挂字幕语言偏好，逗号分隔（默认中文优先；设置页的语言偏好
   优先，自动档认不出系统语言时回退到这里）
-- `ANI_SOURCE_ANIBT_BASE`：覆盖 AniBT 地址（测试时指向本地 mock）
-- `ANI_SOURCE_ANIMEGARDEN_BASE`：覆盖 AnimeGarden 聚合站地址
-- `ANI_SOURCE_BANGUMI_DATA_URL`：覆盖 bangumi-data 映射表地址（mikan ID 映射）
-- `ANI_SOURCE_DMHY_BASE`：覆盖动漫花园地址
-- `ANI_SOURCE_MIKAN_BASE`：覆盖 Mikan 地址
-- `ANI_SOURCE_NYAA_BASE`：覆盖 Nyaa 地址
-- `ANI_SOURCE_PREFS_FILE`：覆盖搜源开关文件（默认
-  `$XDG_CONFIG_HOME/ani-qt/source-prefs.json`）
-- `ANI_STREAM_SCORES_FILE`：覆盖按番剧和流媒体线路记录的码率与失败样本文件（默认
-  `$XDG_CONFIG_HOME/ani-qt/stream-scores.json`）
-- `ANI_SOURCE_KAZUMI_PLUGINS_FILE`：覆盖 Kazumi 规则与订阅文件（默认
-  `$XDG_CONFIG_HOME/ani-qt/source-kazumi-plugins.json`）
-- `ANI_SOURCE_SUBSCRIPTIONS_FILE`：覆盖 Animeko 订阅缓存与源开关文件（默认
-  `$XDG_CONFIG_HOME/ani-qt/source-subscriptions.json`）
-- `ANI_HISTORY_FILE`：覆盖观看历史文件（默认
-  `$XDG_STATE_HOME/ani-qt/playback.json`）
-- `ANI_DOWNLOADS_FILE`：覆盖后台下载任务文件（默认
-  `$XDG_STATE_HOME/ani-qt/downloads.json`）
-- `ANI_PLAYER_PREFS_FILE`：覆盖播放器偏好文件（默认
-  `$XDG_CONFIG_HOME/ani-qt/player.json`）
-- `ANI_SEARCH_HISTORY_FILE`：覆盖搜索历史文件（默认
-  `$XDG_STATE_HOME/ani-qt/search-history.json`）
-- `ANI_SNIFF_BIN`：覆盖 `ani-sniff` helper 路径（默认先找 `ani-qt` 同目录，
-  再回退到 `PATH`；Flatpak 中为 `/app/bin/ani-sniff`）
+- `MOCHI_SOURCE_ANIBT_BASE`：覆盖 AniBT 地址（测试时指向本地 mock）
+- `MOCHI_SOURCE_ANIMEGARDEN_BASE`：覆盖 AnimeGarden 聚合站地址
+- `MOCHI_SOURCE_BANGUMI_DATA_URL`：覆盖 bangumi-data 映射表地址（mikan ID 映射）
+- `MOCHI_SOURCE_DMHY_BASE`：覆盖动漫花园地址
+- `MOCHI_SOURCE_MIKAN_BASE`：覆盖 Mikan 地址
+- `MOCHI_SOURCE_NYAA_BASE`：覆盖 Nyaa 地址
+- `MOCHI_SOURCE_PREFS_FILE`：覆盖搜源开关文件（默认
+  `$XDG_CONFIG_HOME/mocchi/source-prefs.json`）
+- `MOCHI_STREAM_SCORES_FILE`：覆盖按番剧和流媒体线路记录的码率与失败样本文件（默认
+  `$XDG_CONFIG_HOME/mocchi/stream-scores.json`）
+- `MOCHI_SOURCE_KAZUMI_PLUGINS_FILE`：覆盖 Kazumi 规则与订阅文件（默认
+  `$XDG_CONFIG_HOME/mocchi/source-kazumi-plugins.json`）
+- `MOCHI_SOURCE_SUBSCRIPTIONS_FILE`：覆盖 Animeko 订阅缓存与源开关文件（默认
+  `$XDG_CONFIG_HOME/mocchi/source-subscriptions.json`）
+- `MOCHI_HISTORY_FILE`：覆盖观看历史文件（默认
+  `$XDG_STATE_HOME/mocchi/playback.json`）
+- `MOCHI_DOWNLOADS_FILE`：覆盖后台下载任务文件（默认
+  `$XDG_STATE_HOME/mocchi/downloads.json`）
+- `MOCHI_PLAYER_PREFS_FILE`：覆盖播放器偏好文件（默认
+  `$XDG_CONFIG_HOME/mocchi/player.json`）
+- `MOCHI_SEARCH_HISTORY_FILE`：覆盖搜索历史文件（默认
+  `$XDG_STATE_HOME/mocchi/search-history.json`）
+- `MOCHI_SNIFF_BIN`：覆盖 `mocchi-sniff` helper 路径（默认先找 `mocchi` 同目录，
+  再回退到 `PATH`；Flatpak 中为 `/app/bin/mocchi-sniff`）
 
 ## 安装桌面文件
 
-程序优先按图标主题名 `io.ani.AniQt` 取图标，未安装时回退到可执行文件内置的
+程序优先按图标主题名 `io.github.lyndon0na.Mocchi` 取图标，未安装时回退到可执行文件内置的
 SVG。KWin 6.8.4 在 `xdg_toplevel_icon_v1` 上会错误处理半透明像素
 （[KDE Bug 530518](https://bugs.kde.org/show_bug.cgi?id=530518)），导致标题栏
 图标边缘出现黑/彩色杂点；安装下面的桌面文件和图标后 KWin 会走主题图标，
-既避开该问题，也消除启动时 `App info not found for 'io.ani.AniQt'` 的 portal 警告：
+既避开该问题，也消除启动时 `App info not found for 'io.github.lyndon0na.Mocchi'` 的 portal 警告：
 
 ```sh
 data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
-install -Dm644 packaging/io.ani.AniQt.desktop "$data_home/applications/io.ani.AniQt.desktop"
-install -Dm644 assets/icon.svg "$data_home/icons/hicolor/scalable/apps/io.ani.AniQt.svg"
+install -Dm644 packaging/io.github.lyndon0na.Mocchi.desktop "$data_home/applications/io.github.lyndon0na.Mocchi.desktop"
+install -Dm644 assets/icon.svg "$data_home/icons/hicolor/scalable/apps/io.github.lyndon0na.Mocchi.svg"
 kbuildsycoca6 --noincremental
 gtk-update-icon-cache -f -t "$data_home/icons/hicolor"
 ```

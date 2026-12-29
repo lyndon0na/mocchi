@@ -8,10 +8,10 @@ use std::time::{Duration, Instant};
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::QString;
 
-use ani_bt::{
+use mocchi_bt::{
     cached_ranges, local_cache, Config as BtConfig, Event as BtEvent, Session as BtSession,
 };
-use ani_source::{StreamRelease, StreamTarget};
+use mocchi_source::{StreamRelease, StreamTarget};
 
 use crate::cache_scan::{CacheRangeScanner, CacheScanJob};
 use crate::downloads::{self, DownloadDraft, ForegroundTransfers};
@@ -593,7 +593,7 @@ impl Default for PlayerRust {
             manager.set_download_limit_bps(kbps_to_bps(saved.download_limit_kbps));
             manager.set_upload_limit_bps(kbps_to_bps(saved.upload_limit_kbps));
         }
-        ani_bt::set_peer_blacklist(&saved.bt_peer_blacklist);
+        mocchi_bt::set_peer_blacklist(&saved.bt_peer_blacklist);
         crate::settings::set_show_nsfw(saved.show_nsfw);
         let continue_json = history_json(&history);
         let home_hidden = crate::home_hidden::HomeHiddenStore::new();
@@ -644,7 +644,7 @@ impl Default for PlayerRust {
             bt_picker_visible: false,
             bt: None,
             bt_events: Arc::new(Mutex::new(Vec::new())),
-            bt_tags: ani_bt::default_subtitle_tags(),
+            bt_tags: mocchi_bt::default_subtitle_tags(),
             bt_subtitle_slot: None,
             bt_speed: 0,
             bt_upload_speed: 0,
@@ -852,7 +852,7 @@ fn spawn_stream_resolve(
 ) {
     let queue = Arc::clone(events);
     let spawned = std::thread::Builder::new()
-        .name("ani-qt-stream-resolve".to_owned())
+        .name("mocchi-stream-resolve".to_owned())
         .spawn(move || {
             let result = crate::stream_registry::resolve_registered_stream(&stream)
                 .map_err(|error| error.message());
@@ -883,7 +883,7 @@ fn spawn_cache_range_scan(
     episode: Option<u32>,
 ) -> std::io::Result<()> {
     std::thread::Builder::new()
-        .name("ani-qt-cache-ranges".to_owned())
+        .name("mocchi-cache-ranges".to_owned())
         .spawn(move || {
             let ranges = cached_ranges(&BtConfig::from_env(), &source, episode);
             let mut slot = job
@@ -995,23 +995,24 @@ impl PlayerRust {
         self.stream_resolving = false;
         self.stream_deadline = None;
         self.preparing = false;
-        self.stream_observation = ani_source::decode_stream_uri(&meta.source).and_then(|stream| {
-            let source_ref = stream.source_ref.trim().to_owned();
-            if source_ref.is_empty() {
-                return None;
-            }
-            Some(StreamObservation {
-                subject_id: meta.subject_id,
-                source_ref,
-                channel: stream.channel.trim().to_owned(),
-                resolution: stream.resolution.trim().to_owned(),
-                played_seconds: 0.0,
-                sample_seconds: 0.0,
-                bitrate_integral: 0.0,
-                last_tick: Instant::now(),
-                next_track_probe_at: Instant::now(),
-            })
-        });
+        self.stream_observation =
+            mocchi_source::decode_stream_uri(&meta.source).and_then(|stream| {
+                let source_ref = stream.source_ref.trim().to_owned();
+                if source_ref.is_empty() {
+                    return None;
+                }
+                Some(StreamObservation {
+                    subject_id: meta.subject_id,
+                    source_ref,
+                    channel: stream.channel.trim().to_owned(),
+                    resolution: stream.resolution.trim().to_owned(),
+                    played_seconds: 0.0,
+                    sample_seconds: 0.0,
+                    bitrate_integral: 0.0,
+                    last_tick: Instant::now(),
+                    next_track_probe_at: Instant::now(),
+                })
+            });
         self.embed_generation
     }
 
@@ -1063,7 +1064,7 @@ impl PlayerRust {
             bitrate_kbps,
             &observation.resolution,
         ) {
-            eprintln!("[ani-qt] 写入流媒体码率样本失败：{error}");
+            eprintln!("[mocchi] 写入流媒体码率样本失败：{error}");
         }
     }
 
@@ -1080,7 +1081,7 @@ impl PlayerRust {
             })
             .or_else(|| {
                 self.current.as_ref().and_then(|context| {
-                    ani_source::decode_stream_uri(&context.meta.source).and_then(|stream| {
+                    mocchi_source::decode_stream_uri(&context.meta.source).and_then(|stream| {
                         let source_ref = stream.source_ref.trim().to_owned();
                         (!source_ref.is_empty()).then(|| {
                             (
@@ -1097,7 +1098,7 @@ impl PlayerRust {
         };
         let mut store = StreamScoreStore::new();
         if let Err(error) = store.record_failure(subject_id, &source_ref, &channel) {
-            eprintln!("[ani-qt] 写入流媒体失败样本失败：{error}");
+            eprintln!("[mocchi] 写入流媒体失败样本失败：{error}");
         }
     }
 
@@ -1126,7 +1127,7 @@ impl PlayerRust {
             sub_lang: PreferredLanguage::parse(&self.sub_lang.to_string()),
         };
         if let Err(error) = self.prefs.save(prefs) {
-            eprintln!("[ani-qt] 写入播放器设置失败：{error}");
+            eprintln!("[mocchi] 写入播放器设置失败：{error}");
         }
         self.prefs_dirty = false;
         self.prefs_saved_at = Instant::now();
@@ -1168,7 +1169,7 @@ impl PlayerRust {
         }
         let seconds = duration.round().max(0.0) as u64;
         let reason = format!("流媒体片源异常（视频仅 {seconds} 秒）");
-        eprintln!("[ani-qt] {reason}，跳过该候选");
+        eprintln!("[mocchi] {reason}，跳过该候选");
         self.record_current_stream_failure();
         embed::stop();
         // 让当前批次中旧会话剩下的 Progress / Stopped 事件全部失效。
@@ -1273,7 +1274,7 @@ impl PlayerRust {
                 return false;
             };
             let is_stream = plan.candidates.iter().any(|candidate| {
-                candidate.key == key && ani_source::is_stream_uri(&candidate.source)
+                candidate.key == key && mocchi_source::is_stream_uri(&candidate.source)
             });
             if !is_stream {
                 return false;
@@ -1469,7 +1470,7 @@ impl PlayerRust {
                         move |event| push_event(&events, generation, event)
                     };
                     eprintln!(
-                        "[ani-qt] BT 已就绪：{}（{} 字节，{} 条字幕）",
+                        "[mocchi] BT 已就绪：{}（{} 字节，{} 条字幕）",
                         display_title, video_bytes, subtitle_count
                     );
                     match embed::start(
@@ -1766,14 +1767,14 @@ impl PlayerRust {
                                     worker::service()
                                         .relink(&magnet, episode, Duration::from_secs(20))
                                         .map_err(|error| {
-                                            eprintln!("[ani-qt] PikPak 刷新直链失败：{error}");
+                                            eprintln!("[mocchi] PikPak 刷新直链失败：{error}");
                                             error
                                         })
                                         .ok()
                                 });
                             relink
                         });
-                    let stream_disabled = std::env::var("ANI_PIKPAK_STREAM")
+                    let stream_disabled = std::env::var("MOCHI_PIKPAK_STREAM")
                         .map(|value| {
                             matches!(
                                 value.trim().to_ascii_lowercase().as_str(),
@@ -1782,7 +1783,7 @@ impl PlayerRust {
                         })
                         .unwrap_or(false);
                     let play_url = if stream_disabled {
-                        eprintln!("[ani-qt] ANI_PIKPAK_STREAM 已关闭本地多连接串流，使用直链");
+                        eprintln!("[mocchi] MOCHI_PIKPAK_STREAM 已关闭本地多连接串流，使用直链");
                         settings.cache_pause_wait = Some(0.5);
                         direct_url
                     } else {
@@ -1792,7 +1793,7 @@ impl PlayerRust {
                             Ok(proxy) => {
                                 let local = proxy.url().to_owned();
                                 eprintln!(
-                                    "[ani-qt] PikPak 本地多连接串流已就绪：{} 字节，{} 个候选节点",
+                                    "[mocchi] PikPak 本地多连接串流已就绪：{} 字节，{} 个候选节点",
                                     size,
                                     urls.len()
                                 );
@@ -1805,14 +1806,14 @@ impl PlayerRust {
                             }
                             Err(error) => {
                                 eprintln!(
-                                    "[ani-qt] PikPak 本地多连接代理启动失败，改用直链：{error}"
+                                    "[mocchi] PikPak 本地多连接代理启动失败，改用直链：{error}"
                                 );
                                 settings.cache_pause_wait = Some(0.5);
                                 direct_url
                             }
                         }
                     };
-                    eprintln!("[ani-qt] PikPak 已就绪：{}（{}）", display_title, label);
+                    eprintln!("[mocchi] PikPak 已就绪：{}（{}）", display_title, label);
                     match embed::start(
                         &play_url,
                         &display_title,
@@ -1856,7 +1857,7 @@ impl PlayerRust {
                 PlaybackEvent::Fallback { generation, reason }
                     if generation == self.pikpak_generation =>
                 {
-                    eprintln!("[ani-qt] PikPak 事件：请求回退（{reason:?}）");
+                    eprintln!("[mocchi] PikPak 事件：请求回退（{reason:?}）");
                     self.resolving = false;
                     self.resolve_status = QString::default();
                     self.resolve_deadline = None;
@@ -1964,13 +1965,13 @@ impl PlayerRust {
                         natural_end = end == EndReason::Eof && finished;
                         if end == EndReason::Eof && !finished {
                             eprintln!(
-                                "[ani-qt] 忽略提前 EOF：{} / {} 秒，不标记已看或连播",
+                                "[mocchi] 忽略提前 EOF：{} / {} 秒，不标记已看或连播",
                                 progress.seconds, progress.duration
                             );
                         }
                         self.record_progress(progress.seconds, progress.duration, finished);
                     } else if end == EndReason::Eof {
-                        eprintln!("[ani-qt] 忽略没有播放进度的 EOF");
+                        eprintln!("[mocchi] 忽略没有播放进度的 EOF");
                     }
                     if finished {
                         if let Some(meta) = meta.clone() {
@@ -2091,7 +2092,7 @@ impl PlayerRust {
                         let generation = self.embed_generation;
                         move |event| push_event(&events, generation, event)
                     };
-                    eprintln!("[ani-qt] 流媒体直链已解析，准备播放：{title}");
+                    eprintln!("[mocchi] 流媒体直链已解析，准备播放：{title}");
                     match embed::start(
                         &target.url,
                         &title,
@@ -2171,7 +2172,7 @@ impl PlayerRust {
                 .resolve_deadline
                 .is_some_and(|deadline| Instant::now() >= deadline)
         {
-            eprintln!("[ani-qt] PikPak 看门狗：取链超时，回退 BT");
+            eprintln!("[mocchi] PikPak 看门狗：取链超时，回退 BT");
             self.resolving = false;
             self.resolve_status = QString::default();
             self.resolve_deadline = None;
@@ -2253,7 +2254,7 @@ impl PlayerRust {
             effects.auto_start = Some(0);
             changed = true;
         } else if stage_expired {
-            eprintln!("[ani-qt] 自动选源：当前资源启动超时，尝试下一个候选");
+            eprintln!("[mocchi] 自动选源：当前资源启动超时，尝试下一个候选");
             let was_preparing = self.preparing;
             worker::service().cancel_playback();
             if let Some(session) = self.bt.take() {
@@ -2314,7 +2315,7 @@ impl PlayerRust {
             if let Some((source, episode)) = request {
                 if let Some(job) = self.cache_scan.start_due(now) {
                     if let Err(error) = spawn_cache_range_scan(job, source, episode) {
-                        eprintln!("[ani-qt] 无法启动缓存区间扫描线程：{error}");
+                        eprintln!("[mocchi] 无法启动缓存区间扫描线程：{error}");
                         self.cache_scan.reset(now);
                     }
                 }
@@ -2481,7 +2482,7 @@ impl qobject::Player {
             rust.watched_key = key;
         }
         eprintln!(
-            "[ani-qt] 自动标记已看：subject={} episode={}",
+            "[mocchi] 自动标记已看：subject={} episode={}",
             meta.subject_id, meta.episode_id
         );
         self.as_mut().watched_threshold_reached(
@@ -2507,7 +2508,7 @@ impl qobject::Player {
             rust.ended_key = key;
         }
         eprintln!(
-            "[ani-qt] 播放结束，准备下一集：subject={} ep={}",
+            "[mocchi] 播放结束，准备下一集：subject={} ep={}",
             meta.subject_id, meta.episode
         );
         self.as_mut().playback_ended(
@@ -2879,10 +2880,12 @@ impl qobject::Player {
         // 本地缓存与 PikPak 探测只作用于当前优先来源类型，不能借缓存跳过优先级。
         let leading_is_stream = candidates
             .first()
-            .is_some_and(|candidate| ani_source::is_stream_uri(&candidate.source));
+            .is_some_and(|candidate| mocchi_source::is_stream_uri(&candidate.source));
         let top_group_end = candidates
             .iter()
-            .position(|candidate| ani_source::is_stream_uri(&candidate.source) != leading_is_stream)
+            .position(|candidate| {
+                mocchi_source::is_stream_uri(&candidate.source) != leading_is_stream
+            })
             .unwrap_or(candidates.len());
         let top_candidates = &candidates[..top_group_end];
         // 按候选顺序找第一条本地已完整缓存的资源；命中就不必再探测 PikPak，
@@ -3410,7 +3413,7 @@ impl qobject::Player {
     }
 
     fn open_stream_resolve(mut self: Pin<&mut Self>, source: String, context: PlaybackContext) {
-        let Some(stream) = ani_source::decode_stream_uri(&source) else {
+        let Some(stream) = mocchi_source::decode_stream_uri(&source) else {
             let auto_starting = {
                 let mut rust = self.as_mut().rust_mut();
                 rust.error = QString::from("流媒体候选地址无效");
@@ -4024,7 +4027,7 @@ impl qobject::Player {
                 rust.save_prefs();
             }
         }
-        ani_bt::set_peer_blacklist(&value);
+        mocchi_bt::set_peer_blacklist(&value);
         self.as_mut().notify();
     }
 
@@ -4100,7 +4103,7 @@ impl qobject::Player {
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 manager.transfer(session, events, draft)
             };
-            eprintln!("[ani-qt] 已转入后台下载：{id}");
+            eprintln!("[mocchi] 已转入后台下载：{id}");
             self.as_mut().stop();
         } else {
             self.as_mut().notify();
@@ -4116,7 +4119,7 @@ impl qobject::Player {
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 manager.transfer(transfer.session, transfer.events, transfer.draft)
             };
-            eprintln!("[ani-qt] 退出播放器，已转入后台下载：{id}");
+            eprintln!("[mocchi] 退出播放器，已转入后台下载：{id}");
         }
         self.as_mut().stop();
     }

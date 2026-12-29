@@ -1,4 +1,4 @@
-//! libmpv 生命周期与事件循环（运行在独立的 `ani-qt-embed-mpv` 线程）。
+//! libmpv 生命周期与事件循环（运行在独立的 `mocchi-embed-mpv` 线程）。
 //!
 //! 只把 URL 通过 `loadfile` 命令交给 mpv：不进 argv、不落盘，日志只打脱敏后的主机名。
 
@@ -265,7 +265,7 @@ impl EngineState {
         };
         let software_reason = anime4k::runtime_software_reason(backend);
         if let Some(reason) = &software_reason {
-            eprintln!("[ani-qt] 检测到软件渲染：{reason}");
+            eprintln!("[mocchi] 检测到软件渲染：{reason}");
         }
         let user_conf = profile.conf.as_deref().map(conf::Parsed::load);
         Self {
@@ -319,7 +319,7 @@ impl EngineState {
                 }
                 Err(err) => {
                     let reason = describe_error(&err);
-                    eprintln!("[ani-qt] 内嵌播放器初始化失败：{reason}");
+                    eprintln!("[mocchi] 内嵌播放器初始化失败：{reason}");
                     notify(StartEvent::Failed(format!(
                         "内嵌播放器初始化失败：{reason}"
                     )));
@@ -335,7 +335,7 @@ impl EngineState {
         let decision = anime4k::resolve(requested, &context);
         if requested == Anime4kMode::Auto {
             eprintln!(
-                "[ani-qt] 自动超分 → {}（{}）",
+                "[mocchi] 自动超分 → {}（{}）",
                 decision.tier.label(),
                 decision.reason
             );
@@ -407,7 +407,7 @@ impl EngineState {
             .expect("mpv initialized above")
             .command("loadfile", &load_args);
         if let Err(err) = result {
-            eprintln!("[ani-qt] 内嵌播放器加载失败：{}", describe_error(&err));
+            eprintln!("[mocchi] 内嵌播放器加载失败：{}", describe_error(&err));
             (active.notify)(StartEvent::Failed(failure_message(
                 &active.title,
                 &describe_error(&err),
@@ -448,34 +448,34 @@ impl EngineState {
             Control::TogglePause => {
                 let paused = active.session.is_paused();
                 if let Err(err) = mpv.set_property("pause", !paused) {
-                    eprintln!("[ani-qt] 内嵌播放器切换暂停失败：{err}");
+                    eprintln!("[mocchi] 内嵌播放器切换暂停失败：{err}");
                 }
             }
             Control::SetPaused(paused) => {
                 if let Err(err) = mpv.set_property("pause", paused) {
-                    eprintln!("[ani-qt] 内嵌播放器设置暂停失败：{err}");
+                    eprintln!("[mocchi] 内嵌播放器设置暂停失败：{err}");
                 }
                 active.session.set_paused(paused);
             }
             Control::SeekAbsolute(seconds) => {
                 let target = format!("{seconds:.3}");
                 if let Err(err) = mpv.command("seek", &[&target, "absolute"]) {
-                    eprintln!("[ani-qt] 内嵌播放器跳转失败：{err}");
+                    eprintln!("[mocchi] 内嵌播放器跳转失败：{err}");
                 }
             }
             Control::SetVolume(volume) => {
                 if let Err(err) = mpv.set_property("volume", volume) {
-                    eprintln!("[ani-qt] 内嵌播放器调音量失败：{err}");
+                    eprintln!("[mocchi] 内嵌播放器调音量失败：{err}");
                 }
             }
             Control::SetMuted(muted) => {
                 if let Err(err) = mpv.set_property("mute", muted) {
-                    eprintln!("[ani-qt] 内嵌播放器切换静音失败：{err}");
+                    eprintln!("[mocchi] 内嵌播放器切换静音失败：{err}");
                 }
             }
             Control::SetSpeed(speed) => {
                 if let Err(err) = mpv.set_property("speed", speed) {
-                    eprintln!("[ani-qt] 内嵌播放器改倍速失败：{err}");
+                    eprintln!("[mocchi] 内嵌播放器改倍速失败：{err}");
                 }
                 active.session.set_speed(speed);
             }
@@ -491,7 +491,7 @@ impl EngineState {
                     mpv.set_property(name, id)
                 };
                 if let Err(err) = result {
-                    eprintln!("[ani-qt] 内嵌播放器切换轨道失败（{name}={id}）：{err}");
+                    eprintln!("[mocchi] 内嵌播放器切换轨道失败（{name}={id}）：{err}");
                 }
                 active.session.set_tracks(track_snapshot(mpv));
             }
@@ -535,7 +535,7 @@ impl EngineState {
             self.finish_active(ActiveEnd::Cancelled, true);
         }
         if self.guard.is_some() && self.shared.wayland_connected() {
-            eprintln!("[ani-qt] 内嵌播放器已连上 Wayland 代理，恢复 WAYLAND_SOCKET");
+            eprintln!("[mocchi] 内嵌播放器已连上 Wayland 代理，恢复 WAYLAND_SOCKET");
             self.guard.take();
         }
         let Some(mpv) = self.mpv.as_ref() else {
@@ -553,7 +553,7 @@ impl EngineState {
             let decision = anime4k::resolve(Anime4kMode::Auto, &context);
             if decision.tier != active.anime4k_tier {
                 eprintln!(
-                    "[ani-qt] 自动超分 → {}（{}）",
+                    "[mocchi] 自动超分 → {}（{}）",
                     decision.tier.label(),
                     decision.reason
                 );
@@ -592,8 +592,8 @@ impl EngineState {
                     &mut active.selected,
                 );
                 match note {
-                    None => eprintln!("[ani-qt] 字幕：播放中补挂 {} 条", assets.tracks().len()),
-                    Some(note) => eprintln!("[ani-qt] 字幕：播放中补挂失败：{note}"),
+                    None => eprintln!("[mocchi] 字幕：播放中补挂 {} 条", assets.tracks().len()),
+                    Some(note) => eprintln!("[mocchi] 字幕：播放中补挂失败：{note}"),
                 }
                 active.session.set_tracks(track_snapshot(mpv));
             }
@@ -687,7 +687,7 @@ impl EngineState {
             if let Some(seconds) = active.resume_fallback.take() {
                 let target = format!("{seconds}.000");
                 if let Err(err) = mpv.command("seek", &[&target, "absolute"]) {
-                    eprintln!("[ani-qt] 恢复播放进度失败（只记日志）：{err}");
+                    eprintln!("[mocchi] 恢复播放进度失败（只记日志）：{err}");
                 }
             }
             active.session.set_tracks(track_snapshot(mpv));
@@ -763,7 +763,7 @@ impl EngineState {
                     vo_connected = true;
                 } else {
                     // VO 配置成功却没走过内嵌代理：mpv 连到了别的地方，
-                    // 画面不可能进 ani-qt 窗口。中止，绝不留黑浮层。
+                    // 画面不可能进 Mocchi 窗口。中止，绝不留黑浮层。
                     vo_failed = true;
                 }
             }
@@ -799,7 +799,7 @@ impl EngineState {
         // 音频设备等）与「为什么打不开」无关。着色器编译失败例外：
         // 它只出现在 VO 日志里，起播后也要留证据。
         if !active.ready || text.contains("shader") || text.contains("glsl") {
-            eprintln!("[ani-qt] mpv {prefix}: {}", sanitize_log_line(text));
+            eprintln!("[mocchi] mpv {prefix}: {}", sanitize_log_line(text));
             if !active.ready {
                 if let Some(hint) = hint_from_log(text) {
                     active.log_hint = Some(hint);
@@ -869,12 +869,12 @@ impl EngineState {
                 }
                 if let Some(err) = err {
                     eprintln!(
-                        "[ani-qt] 内嵌播放加载失败（{}，第 {attempt} 次），{delay:?} 后用同一链接重试",
+                        "[mocchi] 内嵌播放加载失败（{}，第 {attempt} 次），{delay:?} 后用同一链接重试",
                         err.description
                     );
                 } else {
                     eprintln!(
-                        "[ani-qt] 内嵌播放加载失败（第 {attempt} 次），{delay:?} 后用同一链接重试"
+                        "[mocchi] 内嵌播放加载失败（第 {attempt} 次），{delay:?} 后用同一链接重试"
                     );
                 }
                 let cancel = Arc::clone(
@@ -940,7 +940,7 @@ impl EngineState {
         };
         if let Some(err) = err {
             // 界面上给人话，stderr 保留原始错误码，方便对照 mpv 文档排查。
-            eprintln!("[ani-qt] 内嵌播放失败原因：{reason}（mpv: {}）", err.debug);
+            eprintln!("[mocchi] 内嵌播放失败原因：{reason}（mpv: {}）", err.debug);
         }
         self.finish_active(ActiveEnd::Failed(reason), false);
         if fatal {
@@ -994,7 +994,7 @@ impl EngineState {
         if unload {
             if let Some(mpv) = self.mpv.as_ref() {
                 if let Err(err) = mpv.command("stop", &[]) {
-                    eprintln!("[ani-qt] 内嵌播放器停止当前文件失败：{err}");
+                    eprintln!("[mocchi] 内嵌播放器停止当前文件失败：{err}");
                 }
             }
         }
@@ -1201,7 +1201,7 @@ fn create_engine_mpv(
     profile: &EngineProfile,
     user_conf: Option<&conf::Parsed>,
 ) -> Result<(Mpv, Option<color::ColorTarget>, MpvDefaults), libmpv2::Error> {
-    let hwdec = std::env::var("ANI_HWDEC").unwrap_or_else(|_| "auto-safe".to_owned());
+    let hwdec = std::env::var("MOCHI_HWDEC").unwrap_or_else(|_| "auto-safe".to_owned());
     // 合成器首选色彩；播放窗口出现在另一个 output 后由 C++ presenter 更新。
     let preferred = color::preferred_target();
     let mpv = Mpv::with_initializer(|init| {
@@ -1210,7 +1210,7 @@ fn create_engine_mpv(
             for (name, value) in &parsed.options {
                 // 单条写错（未知选项 / 非法值）只跳过，不阻断播放。
                 if let Err(err) = init.set_option(name.as_str(), value.as_str()) {
-                    eprintln!("[ani-qt] embed-mpv.conf 忽略选项「{name}」：{err}");
+                    eprintln!("[mocchi] embed-mpv.conf 忽略选项「{name}」：{err}");
                 }
             }
         }
@@ -1219,7 +1219,7 @@ fn create_engine_mpv(
             ("vo", "gpu-next"),
             ("gpu-context", gpu_context),
             ("gpu-api", gpu_api),
-            // mpv 的 surface 是代理造的，image description 由 ani-qt 设到真
+            // mpv 的 surface 是代理造的，image description 由 Mocchi 设到真
             // surface 上。让 mpv 自己发 colorspace hint 时，Vulkan/Wayland
             // 没有 color surface 会把 target 改回 sRGB，导致 target-* 被忽略、
             // 画面用 sRGB 编码却贴着 PQ 描述（非常暗）。禁用 hint，让
@@ -1232,7 +1232,7 @@ fn create_engine_mpv(
             ("msg-level", if cfg!(test) { "all=v" } else { "all=error" }),
             // 剪贴板只走 VO：默认的 wayland 后端会抢在 VO 之前用掉 WAYLAND_SOCKET。
             ("clipboard-backends", "vo"),
-            // 保留 mpv 默认键位；ani-qt 自己的 embed-input.conf 叠加在上面。
+            // 保留 mpv 默认键位；Mocchi 自己的 embed-input.conf 叠加在上面。
             // 不读用户 input.conf / 脚本。
             ("input-default-bindings", "yes"),
             // 键盘事件不由 mpv 自己的 VO 接收。
@@ -1241,12 +1241,12 @@ fn create_engine_mpv(
             ("config", "no"),
             ("idle", "yes"),
             ("force-window", "yes"),
-            // 屏幕抑制由 ani-qt 自己持有：内嵌 mpv 的 surface 不交给合成器，
+            // 屏幕抑制由 Mocchi 自己持有：内嵌 mpv 的 surface 不交给合成器，
             // 它的 idle-inhibit 建立不起来（见 player/screensaver.rs）。
             ("stop-screensaver", "no"),
             ("audio-display", "no"),
             ("sub-auto", "no"),
-            // 播放窗口由 ani-qt 决定尺寸：mpv 必须按 configure 的整窗出帧，
+            // 播放窗口由 Mocchi 决定尺寸：mpv 必须按 configure 的整窗出帧，
             // 由它在 buffer 内部留黑边；否则 mpv 会为保持视频比例自行改变
             // 窗口尺寸（如 640x360 被改成 640x1138），C++ 再按整窗拉伸 viewport
             // 就会把画面压扁 / 拉长。
@@ -1256,7 +1256,7 @@ fn create_engine_mpv(
             ("keep-open", "yes"),
         ] {
             if let Err(err) = init.set_option(name, value) {
-                eprintln!("[ani-qt] 内嵌播放器固定选项「{name}={value}」设置失败：{err}");
+                eprintln!("[mocchi] 内嵌播放器固定选项「{name}={value}」设置失败：{err}");
                 return Err(err);
             }
         }
@@ -1267,7 +1267,7 @@ fn create_engine_mpv(
             match init.set_option(name, value) {
                 Ok(()) | Err(Error::Raw(mpv_error::OptionNotFound)) => {}
                 Err(err) => {
-                    eprintln!("[ani-qt] 内嵌播放器固定选项「{name}={value}」设置失败：{err}");
+                    eprintln!("[mocchi] 内嵌播放器固定选项「{name}={value}」设置失败：{err}");
                     return Err(err);
                 }
             }
@@ -1290,7 +1290,7 @@ fn create_engine_mpv(
                 continue;
             }
             if let Err(err) = init.set_option(name, value) {
-                eprintln!("[ani-qt] 内嵌播放器弱网选项「{name}」设置失败：{err}");
+                eprintln!("[mocchi] 内嵌播放器弱网选项「{name}」设置失败：{err}");
             }
         }
         // 一次性设好归一化后的输出 target；HDR 源也会被 mpv tone-map 到
@@ -1317,12 +1317,12 @@ fn create_engine_mpv(
     })?;
     if let Some(parsed) = user_conf {
         eprintln!(
-            "[ani-qt] embed-mpv.conf 已读取 {} 项（忽略内嵌必需项 {} 项）",
+            "[mocchi] embed-mpv.conf 已读取 {} 项（忽略内嵌必需项 {} 项）",
             parsed.options.len(),
             parsed.ignored
         );
         for warning in &parsed.warnings {
-            eprintln!("[ani-qt] embed-mpv.conf：{warning}");
+            eprintln!("[mocchi] embed-mpv.conf：{warning}");
         }
     }
     // 自动重试与错误提示都要读 HTTP 状态码；请求错误级日志。
@@ -1444,7 +1444,7 @@ fn apply_session_settings(
 ) -> Option<u64> {
     let set = |name: &str, result: Result<(), Error>| {
         if let Err(err) = result {
-            eprintln!("[ani-qt] 内嵌播放器设置 {name} 失败：{err}");
+            eprintln!("[mocchi] 内嵌播放器设置 {name} 失败：{err}");
         }
     };
     set(
@@ -1532,15 +1532,15 @@ fn apply_session_settings(
         match mpv.set_property("start", seconds.to_string().as_str()) {
             Ok(()) => None,
             Err(err) => {
-                eprintln!("[ani-qt] 设置续播起点失败，改用加载后 seek：{err}");
+                eprintln!("[mocchi] 设置续播起点失败，改用加载后 seek：{err}");
                 Some(seconds)
             }
         }
     } else {
         if let Err(err) = mpv.set_property("start", "none") {
-            eprintln!("[ani-qt] 清除续播起点失败：{err}");
+            eprintln!("[mocchi] 清除续播起点失败：{err}");
             if let Err(err) = mpv.set_property("start", "0") {
-                eprintln!("[ani-qt] 重置续播起点失败：{err}");
+                eprintln!("[mocchi] 重置续播起点失败：{err}");
             }
         }
         None
@@ -1654,9 +1654,9 @@ fn apply_anime4k(
             }
             let result = mpv.command("change-list", &["glsl-shaders", "set", &value]);
             if let Err(err) = result {
-                eprintln!("[ani-qt] 内置 Anime4K 设置失败：{err}");
+                eprintln!("[mocchi] 内置 Anime4K 设置失败：{err}");
             } else {
-                eprintln!("[ani-qt] 内置 {} 已启用", mode.label());
+                eprintln!("[mocchi] 内置 {} 已启用", mode.label());
                 *shader_state = Some(mode);
             }
         }
@@ -1666,7 +1666,7 @@ fn apply_anime4k(
             }
             let result = mpv.command("change-list", &["glsl-shaders", "clr", ""]);
             if let Err(err) = result {
-                eprintln!("[ani-qt] 关闭 Anime4K 失败：{err}");
+                eprintln!("[mocchi] 关闭 Anime4K 失败：{err}");
                 return;
             }
             for (name, value) in base_shaders {
@@ -1676,13 +1676,13 @@ fn apply_anime4k(
                     "append"
                 };
                 if let Err(err) = mpv.command("change-list", &["glsl-shaders", operation, value]) {
-                    eprintln!("[ani-qt] 恢复用户 glsl-shaders 失败：{err}");
+                    eprintln!("[mocchi] 恢复用户 glsl-shaders 失败：{err}");
                     break;
                 }
             }
             *shader_state = None;
         }
-        Err(err) => eprintln!("[ani-qt] 内置 Anime4K 不可用：{err}"),
+        Err(err) => eprintln!("[mocchi] 内置 Anime4K 不可用：{err}"),
     }
 }
 
@@ -1690,7 +1690,7 @@ fn apply_anime4k(
 fn apply_color_target(mpv: &Mpv, target: color::ColorTarget) {
     let set = |name: &str, result: Result<(), libmpv2::Error>| {
         if let Err(err) = result {
-            eprintln!("[ani-qt] 内嵌播放器设置 {name} 失败：{err}");
+            eprintln!("[mocchi] 内嵌播放器设置 {name} 失败：{err}");
         }
     };
     if let Some(primaries) = color::primaries_name(target.primaries) {
@@ -1706,7 +1706,7 @@ fn apply_color_target(mpv: &Mpv, target: color::ColorTarget) {
         );
     }
     eprintln!(
-        "[ani-qt] 内嵌播放器色彩 target 更新：primaries={} transfer={} peak={}",
+        "[mocchi] 内嵌播放器色彩 target 更新：primaries={} transfer={} peak={}",
         color::primaries_name(target.primaries).unwrap_or("unknown"),
         color::transfer_name(target.transfer).unwrap_or("unknown"),
         target.max_luminance
@@ -1717,25 +1717,25 @@ fn apply_color_target(mpv: &Mpv, target: color::ColorTarget) {
 ///
 /// 默认跟随设置（Vulkan）；`KICHI_EMBED_GPU` 可强制覆盖，方便对比与排查。
 pub(super) fn backend_for(use_vulkan: bool) -> (&'static str, &'static str) {
-    let override_value = std::env::var("ANI_EMBED_GPU")
+    let override_value = std::env::var("MOCHI_EMBED_GPU")
         .ok()
         .or_else(|| std::env::var("KICHI_EMBED_GPU").ok());
     parse_gpu_backend(override_value.as_deref(), use_vulkan)
 }
 
 pub(super) fn log_backend(backend: (&'static str, &'static str)) {
-    let override_value = std::env::var("ANI_EMBED_GPU")
+    let override_value = std::env::var("MOCHI_EMBED_GPU")
         .ok()
         .or_else(|| std::env::var("KICHI_EMBED_GPU").ok());
     if let Some(value) = override_value {
         if !value.eq_ignore_ascii_case("vulkan") && !value.eq_ignore_ascii_case("opengl") {
             eprintln!(
-                "[ani-qt] 无法识别 KICHI_EMBED_GPU={value}，按设置使用 {}",
+                "[mocchi] 无法识别 KICHI_EMBED_GPU={value}，按设置使用 {}",
                 backend.1
             );
         }
     }
-    eprintln!("[ani-qt] 内嵌播放渲染后端：{}", backend.1);
+    eprintln!("[mocchi] 内嵌播放渲染后端：{}", backend.1);
 }
 
 /// 自动选档所需的当前输出尺寸：视口逻辑尺寸 × devicePixelRatio。
@@ -1900,7 +1900,7 @@ fn chapter_snapshot(mpv: &Mpv) -> Vec<ChapterInfo> {
 fn apply_subtitle_style(mpv: &Mpv, style: &SubtitleStyle) {
     let set = |name: &str, result: Result<(), libmpv2::Error>| {
         if let Err(err) = result {
-            eprintln!("[ani-qt] 内嵌播放器设置字幕 {name} 失败：{err}");
+            eprintln!("[mocchi] 内嵌播放器设置字幕 {name} 失败：{err}");
         }
     };
     set(
@@ -1939,7 +1939,7 @@ fn attach_subtitles(
         let path = track.path.to_string_lossy();
         let flag = if select_next { "select" } else { "auto" };
         if let Err(err) = mpv.command("sub-add", &[&path, flag, &track.title]) {
-            eprintln!("[ani-qt] 字幕：sub-add 失败：{err}");
+            eprintln!("[mocchi] 字幕：sub-add 失败：{err}");
             return Some(format!("字幕未能加载：{err}"));
         }
         if select_next {
@@ -1950,7 +1950,7 @@ fn attach_subtitles(
     if assets.is_empty() {
         None
     } else {
-        eprintln!("[ani-qt] 字幕：已挂载 {} 条", assets.tracks().len());
+        eprintln!("[mocchi] 字幕：已挂载 {} 条", assets.tracks().len());
         None
     }
 }

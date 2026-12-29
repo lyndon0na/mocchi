@@ -21,7 +21,7 @@ pub enum SourceKind {
 
 impl SourceKind {
     pub fn from_source(source: &str) -> Self {
-        if ani_source::is_stream_uri(source) {
+        if mocchi_source::is_stream_uri(source) {
             Self::Stream
         } else if source.starts_with("magnet:") {
             Self::Magnet
@@ -202,7 +202,7 @@ pub fn resource_display_name(source: &str) -> String {
     if source.is_empty() {
         return String::new();
     }
-    if ani_source::is_stream_uri(source) {
+    if mocchi_source::is_stream_uri(source) {
         return "流媒体".to_owned();
     }
     let lower = source.to_ascii_lowercase();
@@ -232,10 +232,7 @@ pub fn resource_display_name(source: &str) -> String {
         return source.to_owned();
     }
     if lower.starts_with("http://") || lower.starts_with("https://") {
-        let path = source
-            .split(['?', '#'])
-            .next()
-            .unwrap_or(source);
+        let path = source.split(['?', '#']).next().unwrap_or(source);
         if let Some(name) = path.rsplit('/').find(|segment| !segment.is_empty()) {
             return percent_decode(name);
         }
@@ -407,7 +404,7 @@ mod tests {
             PlaybackRoute::choose("  magnet:?xt=urn:btih:abc", false),
             PlaybackRoute::Bt
         );
-        let stream = ani_source::encode_stream_uri(&ani_source::StreamRelease::default());
+        let stream = mocchi_source::encode_stream_uri(&mocchi_source::StreamRelease::default());
         assert_eq!(PlaybackRoute::choose(&stream, true), PlaybackRoute::Stream);
         assert_eq!(SourceKind::from_source(&stream), SourceKind::Stream);
         assert_eq!(

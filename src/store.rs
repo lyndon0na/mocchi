@@ -1,7 +1,7 @@
 //! 配置 / 状态目录与 JSON 文件的原子读写。
 //!
-//! `ANI_*_FILE` 优先；偏好设置默认写入 `$XDG_CONFIG_HOME/ani-qt`，历史与任务
-//! 默认写入 `$XDG_STATE_HOME/ani-qt`。XDG 环境变量为空或相对路径时按未设置处理。
+//! `MOCHI_*_FILE` 优先；偏好设置默认写入 `$XDG_CONFIG_HOME/mocchi`，历史与任务
+//! 默认写入 `$XDG_STATE_HOME/mocchi`。XDG 环境变量为空或相对路径时按未设置处理。
 
 use std::fs;
 use std::io::Write;
@@ -12,26 +12,26 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 pub fn state_path(env: &str, file_name: &str) -> PathBuf {
-    if let Some(path) = ani_xdg::env_path(env) {
+    if let Some(path) = mocchi_xdg::env_path(env) {
         return path;
     }
     state_file(file_name)
 }
 
 pub fn config_path(env: &str, file_name: &str) -> PathBuf {
-    if let Some(path) = ani_xdg::env_path(env) {
+    if let Some(path) = mocchi_xdg::env_path(env) {
         return path;
     }
-    let target = ani_xdg::config_file(file_name);
+    let target = mocchi_xdg::config_file(file_name);
     migrate_legacy_state_file(file_name, &target);
     target
 }
 
 pub fn cache_path(env: &str, file_name: &str) -> PathBuf {
-    if let Some(path) = ani_xdg::env_path(env) {
+    if let Some(path) = mocchi_xdg::env_path(env) {
         return path;
     }
-    let target = ani_xdg::cache_file(file_name);
+    let target = mocchi_xdg::cache_file(file_name);
     migrate_legacy_state_file(file_name, &target);
     target
 }
@@ -41,7 +41,7 @@ pub fn state_file(file_name: &str) -> PathBuf {
 }
 
 pub fn state_root() -> PathBuf {
-    ani_xdg::state_dir()
+    mocchi_xdg::state_dir()
 }
 
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
@@ -99,7 +99,7 @@ pub fn now_secs() -> u64 {
 }
 
 fn migrate_legacy_state_file(file_name: &str, target: &Path) {
-    let legacy = ani_xdg::state_file(file_name);
+    let legacy = mocchi_xdg::state_file(file_name);
     let _ = migrate_file(&legacy, target);
 }
 
@@ -147,7 +147,7 @@ mod tests {
     #[test]
     fn empty_env_override_is_ignored() {
         let path = state_path("", "unused.json");
-        assert!(path.ends_with("ani-qt/unused.json"));
+        assert!(path.ends_with("mocchi/unused.json"));
     }
 
     #[test]

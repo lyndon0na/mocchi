@@ -1,6 +1,6 @@
 # 功能清单
 
-本文是 ani-qt 用户可见功能的完整清单。实现细节见
+本文是 Mocchi 用户可见功能的完整清单。实现细节见
 [`architecture.md`](architecture.md)，各专题说明见 [`README.md`](../README.md)
 的文档索引。
 
@@ -91,7 +91,7 @@
   与声明式 `web-selector` 源；订阅可刷新、删除并单独开关每个数据源，读取失败
   保留上次成功快照，不支持的工厂或版本标为不可用
 - Kazumi 规则按 `xpath` / `api` 搜索与选集，播放页优先静态解析 m3u8 / mp4 等
-  直链后交给内嵌 mpv；静态页面找不到时按需启动独立 `ani-sniff` helper 做无头
+  直链后交给内嵌 mpv；静态页面找不到时按需启动独立 `mocchi-sniff` helper 做无头
   QtWebEngine 通用脚本嗅探，主程序不链接 WebEngine；Animeko `web-selector`
   复用同一 helper，需要人工验证码的规则仍会明确报错
 - `json-api` / `web-selector` 订阅流媒体候选播放前解析直链与请求头，用内嵌

@@ -14,7 +14,7 @@ constexpr qint64 MAX_CACHE_BYTES = 256LL * 1024 * 1024;
 
 QString cache_directory()
 {
-    const QString path = QDir(AniXdg::cacheHome()).filePath(QStringLiteral("ani-qt/qml-network"));
+    const QString path = QDir(MocchiXdg::cacheHome()).filePath(QStringLiteral("mocchi/qml-network"));
     QDir().mkpath(path);
     return path;
 }
@@ -35,7 +35,7 @@ public:
 
 } // namespace
 
-extern "C" void ani_install_image_cache(void *engine)
+extern "C" void mocchi_install_image_cache(void *engine)
 {
     if (!engine)
         return;

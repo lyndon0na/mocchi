@@ -137,7 +137,7 @@ pub struct StreamScoreStore {
 impl StreamScoreStore {
     pub fn new() -> Self {
         Self::at(store::config_path(
-            "ANI_STREAM_SCORES_FILE",
+            "MOCHI_STREAM_SCORES_FILE",
             "stream-scores.json",
         ))
     }
@@ -283,8 +283,10 @@ mod tests {
     use std::fs;
 
     fn temp_path(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("ani-stream-scores-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "mocchi-stream-scores-{name}-{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("dir");
         dir.join("stream-scores.json")

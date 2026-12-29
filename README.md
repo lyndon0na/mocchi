@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/icon.svg" width="72" height="72" alt="ani-qt">
+  <img src="assets/icon.svg" width="72" height="72" alt="Mocchi">
 </p>
 
-<h1 align="center">ani-qt</h1>
+<h1 align="center">Mocchi</h1>
 
 <p align="center">
   Linux 原生番剧客户端 · Bangumi 追番 · 多源搜源 · PikPak / BT 播放
@@ -16,12 +16,12 @@
   <img alt="Version" src="https://img.shields.io/badge/version-0.1.0-yellow">
 </p>
 
-ani-qt 是一个面向 Linux / Wayland 的桌面番剧客户端。它用 Bangumi 管理追番进度，
+Mocchi 是一个面向 Linux / Wayland 的桌面番剧客户端。它用 Bangumi 管理追番进度，
 从 AniBT、AnimeGarden、Mikan、动漫花园、Nyaa 聚合资源，优先走 PikPak 秒传，
 失败自动回退 BT，并在同一窗口内用 libmpv 播放；也可以导入 Kazumi 声明式规则
 JSON 与 Animeko 数据源订阅，把订阅里的 RSS 与流媒体源作为额外搜源。
 
-> 当前为 `0.1.0` 预发布版本，源码构建与本地 Flatpak 打包可用；不发布到
+> 当前版本为 `0.1.0`，源码构建与本地 Flatpak 打包可用；不发布到
 > Flathub，AppImage 与发行版安装包尚未提供。
 
 ## 特点
@@ -38,7 +38,7 @@ JSON 与 Animeko 数据源订阅，把订阅里的 RSS 与流媒体源作为额�
   `kazumi://` 分享链接、单条规则地址或规则仓库地址，不内置任何站点规则或默认
   仓库；仓库会保存为可整体开关、刷新、删除的订阅，并保留每条规则自己的开关。
   XPath / API 搜索与选集作为额外在线播放源接入，播放前先静态解析 m3u8 / mp4
-  等直链与请求头，静态页面找不到媒体地址时按需启动独立 `ani-sniff` helper，
+  等直链与请求头，静态页面找不到媒体地址时按需启动独立 `mocchi-sniff` helper，
   在无头 QtWebEngine 页面里做通用脚本嗅探；Animeko `web-selector` 也复用同一
   嗅探器，主程序本身不链接或映射 QtWebEngine。需要人工验证码交互的规则仍会
   明确提示无法处理。
@@ -162,7 +162,7 @@ Fedora 自带的 `ffmpeg-free` 不含 H.264 / HEVC 等解码器，播放部分�
 
 ```sh
 cargo build --workspace
-./target/debug/ani-qt [视频路径] [外挂字幕路径]
+./target/debug/mocchi [视频路径] [外挂字幕路径]
 ```
 
 也可以从 Bangumi 首页或搜索进入，不需要在命令行传视频路径。
@@ -175,11 +175,11 @@ cargo build --workspace
 toolbox run -c <项目容器名> -- ./packaging/flatpak/build.sh
 ```
 
-产物为 `packaging/flatpak/output/ani-qt-0.1.0.flatpak`，安装命令为：
+产物为 `packaging/flatpak/output/mocchi-0.1.0.flatpak`，安装命令为：
 
 ```sh
-flatpak install --user ./packaging/flatpak/output/ani-qt-0.1.0.flatpak
-flatpak run io.ani.AniQt
+flatpak install --user ./packaging/flatpak/output/mocchi-0.1.0.flatpak
+flatpak run io.github.lyndon0na.Mocchi
 ```
 
 构建时会从 Flathub 仓库获取 KDE runtime/SDK，但不会向 Flathub 提交或发布本应用。
@@ -195,14 +195,14 @@ qml/dialogs/                        弹窗
 qml/components/                     通用组件
 qml/{home,subject,player,downloads}/  各功能域组件
 cpp/                                Wayland subsurface、mpv 嵌入与平台适配
-ani-bt/                             librqbit 按需串流与本地 Range 服务
-ani-pikpak/                         磁力解析、秒传与取链
-ani-sniff/                          按需启动的 QtWebEngine 无头嗅探 helper
-ani-source/                         多站 RSS 聚合、Kazumi 规则、Animeko 订阅与流媒体解析
-ani-xdg/                            XDG Base Directory 路径解析
+mocchi-bt/                          librqbit 按需串流与本地 Range 服务
+mocchi-pikpak/                      磁力解析、秒传与取链
+mocchi-sniff/                       按需启动的 QtWebEngine 无头嗅探 helper
+mocchi-source/                      多站 RSS 聚合、Kazumi 规则、Animeko 订阅与流媒体解析
+mocchi-xdg/                         XDG Base Directory 路径解析
 ```
 
-根 crate 依赖三个业务 crate 与 `ani-xdg`，这些 crate 不反向依赖界面或 QML。
+根 crate 依赖三个业务 crate 与 `mocchi-xdg`，这些 crate 不反向依赖界面或 QML。
 
 ## 验证
 
@@ -227,7 +227,7 @@ cargo test --workspace
 
 ## 致谢
 
-ani-qt 建立在以下开源项目之上：
+Mocchi 建立在以下开源项目之上：
 
 - [Bangumi](https://bgm.tv/)：番剧资料、收藏与进度
 - [mpv / libmpv](https://mpv.io/)：播放内核
@@ -238,6 +238,6 @@ ani-qt 建立在以下开源项目之上：
 
 ## 免责声明
 
-ani-qt 不提供、不托管任何视频内容，与 Bangumi、PikPak 及各资源索引站没有隶属
+Mocchi 不提供、不托管任何视频内容，与 Bangumi、PikPak 及各资源索引站没有隶属
 关系。应用中的资源来自公开索引站或用户自行提供的链接；请仅将本项目用于个人
 学习与研究，并遵守当地法律法规和内容源站的使用条款。

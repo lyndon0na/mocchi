@@ -48,7 +48,7 @@ pub struct ColorTarget {
     pub reference_luminance: u32,
 }
 
-// 与 cpp/embed_ffi.h 的 ANI_PRIMARIES_* / ANI_TRANSFER_* 保持一致。
+// 与 cpp/embed_ffi.h 的 MOCHI_PRIMARIES_* / MOCHI_TRANSFER_* 保持一致。
 const PRIMARIES_BT709: i32 = 1;
 const PRIMARIES_BT2020: i32 = 2;
 const PRIMARIES_DISPLAY_P3: i32 = 3;
@@ -62,14 +62,14 @@ const TRANSFER_HLG: i32 = 4;
 const SDR_WHITE_NITS: f64 = 203.0;
 
 extern "C" {
-    fn ani_wayland_preferred_target(out: *mut ColorTarget) -> bool;
+    fn mocchi_wayland_preferred_target(out: *mut ColorTarget) -> bool;
 }
 
 /// 合成器首选色彩目标；没有 Wayland presenter / 查询失败时 `None`。
 pub(crate) fn preferred_target() -> Option<ColorTarget> {
     let mut target = ColorTarget::default();
     // SAFETY: `target` 是有效可写的 C 结构；C++ 侧只读缓存并拷贝。
-    let ok = unsafe { ani_wayland_preferred_target(&mut target) };
+    let ok = unsafe { mocchi_wayland_preferred_target(&mut target) };
     (ok && target.is_valid()).then_some(target)
 }
 

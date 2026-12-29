@@ -1,4 +1,4 @@
-//! ani-qt 自己的播放配置：`embed-mpv.conf`（mpv.conf 的顶层选项子集）
+//! Mocchi 自己的播放配置：`embed-mpv.conf`（mpv.conf 的顶层选项子集）
 //! 与 `embed-input.conf`（input.conf 语法，原样交给 mpv 解析）。
 //!
 //! 只解析顶层选项，`[profile]` 段整段跳过；`include` 递归读取，循环与
@@ -24,7 +24,7 @@ const RESERVED: &[&str] = &[
     "keepaspect-window",
     "terminal",
     "msg-level",
-    // 输入 / 键位 / 脚本：ani-qt 接管键盘，不加载用户 input.conf 与脚本
+    // 输入 / 键位 / 脚本：Mocchi 接管键盘，不加载用户 input.conf 与脚本
     "input-default-bindings",
     "input-vo-keyboard",
     "input-conf",
@@ -32,7 +32,7 @@ const RESERVED: &[&str] = &[
     "load-scripts",
     "script",
     "script-opts",
-    // 界面 / 生命周期由 ani-qt 控制
+    // 界面 / 生命周期由 Mocchi 控制
     "osc",
     "osd-level",
     "ytdl",
@@ -42,7 +42,7 @@ const RESERVED: &[&str] = &[
     "fs",
     "pause",
     "start",
-    // 屏幕抑制由 ani-qt 统一持有，不走 mpv 自己的 idle-inhibit
+    // 屏幕抑制由 Mocchi 统一持有，不走 mpv 自己的 idle-inhibit
     "stop-screensaver",
 ];
 
@@ -51,10 +51,10 @@ const MAX_INCLUDE_DEPTH: usize = 8;
 
 /// 首次打开「编辑」时生成的模板；全部是注释，不会改变播放行为。
 #[cfg(test)]
-pub(crate) const TEMPLATE: &str = r#"# ani-qt 内嵌播放器的 mpv 配置（mpv.conf 语法）
+pub(crate) const TEMPLATE: &str = r#"# Mocchi 内嵌播放器的 mpv 配置（mpv.conf 语法）
 # 设置 → 播放 → 内嵌播放器 →「embed-mpv.conf」打开后生效，改动在下次开播时读取。
 #
-# 内嵌必需的选项由 ani-qt 固定，这里写了也不会生效：
+# 内嵌必需的选项由 Mocchi 固定，这里写了也不会生效：
 #   vo / gpu-context / gpu-api / clipboard-backends / input-* / osc / config /
 #   idle / force-window / keepaspect-window / stop-screensaver / ytdl / sub-auto / script* /
 #   fullscreen 等。
@@ -76,11 +76,11 @@ pub(crate) const TEMPLATE: &str = r#"# ani-qt 内嵌播放器的 mpv 配置（mp
 
 /// 首次打开「编辑」时生成的键位模板；全部是注释，不会改变默认键位。
 #[cfg(test)]
-pub(crate) const INPUT_TEMPLATE: &str = r#"# ani-qt 内嵌播放器的按键（mpv input.conf 语法）
+pub(crate) const INPUT_TEMPLATE: &str = r#"# Mocchi 内嵌播放器的按键（mpv input.conf 语法）
 # 设置 → 播放 → 内嵌播放器 →「embed-input.conf」打开后生效，改动在下次开播时读取。
 #
-# 播放窗口里没被 ani-qt 接住的按键会转给 mpv，这里写了的绑定都会触发。
-# ani-qt 固定占用 Esc、单按 F、方向键；鼠标滚轮 / 点击不会转给 mpv。
+# 播放窗口里没被 Mocchi 接住的按键会转给 mpv，这里写了的绑定都会触发。
+# Mocchi 固定占用 Esc、单按 F、方向键；鼠标滚轮 / 点击不会转给 mpv。
 # 本文件不支持 include；想沿用桌面 mpv 的键位，把对应行复制过来即可。
 # 内嵌不加载脚本，uosc 等 script-binding 绑定不会生效。
 # 内嵌关闭了 mpv OSD，show-text 不会显示；效果直接看画面。
@@ -256,7 +256,7 @@ mod tests {
 
     fn test_dir(name: &str) -> PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("ani-qt-embed-conf-{}-{name}", std::process::id()));
+            std::env::temp_dir().join(format!("mocchi-embed-conf-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("建测试目录");
         dir
