@@ -46,6 +46,8 @@ const QML_FILES: &[&str] = &[
     "qml/settings/SettingsSegmented.qml",
     "qml/settings/SettingsSelect.qml",
     "qml/settings/SettingsSourceCard.qml",
+    "qml/settings/SettingsSourceDetail.qml",
+    "qml/settings/SettingsSourceExtensionCard.qml",
     "qml/settings/SettingsSubscriptionPanel.qml",
     "qml/settings/SettingsSwitch.qml",
     "qml/settings/SettingsVariantRail.qml",

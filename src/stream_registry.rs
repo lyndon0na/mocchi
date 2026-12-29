@@ -13,6 +13,7 @@ use ani_source::{
 };
 
 use crate::kazumi_plugins::load_kazumi_state;
+use crate::source_prefs::SourcePrefsStore;
 use crate::source_subscriptions::load_records as load_subscription_records;
 
 #[derive(Debug, Clone)]
@@ -50,33 +51,38 @@ where
 
 fn disk_registered_sources() -> Vec<RegisteredSource> {
     let mut sources = Vec::new();
-    for record in load_kazumi_state().plugins {
-        let Ok(arguments) = serde_json::from_str::<serde_json::Value>(&record.rule_json) else {
-            continue;
-        };
-        if !arguments.is_object() {
-            continue;
-        }
-        sources.push(RegisteredSource {
-            source_ref: format!("kz:{}", record.id),
-            factory_id: "kazumi".to_owned(),
-            arguments,
-        });
-    }
-    for record in load_subscription_records() {
-        let Some(snapshot) = record
-            .snapshot_json
-            .as_deref()
-            .and_then(|json| parse_subscription(json).ok())
-        else {
-            continue;
-        };
-        for source in snapshot.media_sources {
+    let prefs = SourcePrefsStore::new();
+    if prefs.prefs().kazumi {
+        for record in load_kazumi_state().plugins {
+            let Ok(arguments) = serde_json::from_str::<serde_json::Value>(&record.rule_json) else {
+                continue;
+            };
+            if !arguments.is_object() {
+                continue;
+            }
             sources.push(RegisteredSource {
-                source_ref: format!("sub:{}:{}", record.id, source.id),
-                factory_id: source.factory_id,
-                arguments: source.arguments,
+                source_ref: format!("kz:{}", record.id),
+                factory_id: "kazumi".to_owned(),
+                arguments,
             });
+        }
+    }
+    if prefs.prefs().animeko {
+        for record in load_subscription_records() {
+            let Some(snapshot) = record
+                .snapshot_json
+                .as_deref()
+                .and_then(|json| parse_subscription(json).ok())
+            else {
+                continue;
+            };
+            for source in snapshot.media_sources {
+                sources.push(RegisteredSource {
+                    source_ref: format!("sub:{}:{}", record.id, source.id),
+                    factory_id: source.factory_id,
+                    arguments: source.arguments,
+                });
+            }
         }
     }
     sources

@@ -64,6 +64,7 @@ Item {
         activeCategory: page.activeCategory
         onCategoryRequested: function (id) {
             page.activeCategory = id
+            settingsCatalog.closeSourceDetail()
         }
     }
 }

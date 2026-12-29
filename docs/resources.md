@@ -73,7 +73,7 @@
 
 ## Kazumi 规则与订阅
 
-设置页「搜源 → 插件源」可以导入：
+设置页「搜源 → 扩展源 → Kazumi 规则」可以导入：
 
 - 单条 Kazumi 规则 JSON 对象，或规则对象数组；
 - `kazumi://` / `kazumi:` 分享链接（可含多条，支持 base64 与百分号编码）；
@@ -87,7 +87,9 @@
 并显示原因，部分失败不会阻止其余规则更新。应用不会自动轮询订阅。
 
 规则和订阅保存在 `$XDG_CONFIG_HOME/ani-qt/source-kazumi-plugins.json`。独立规则
-仍可单独启用、停用、刷新和删除。
+仍可单独启用、停用、刷新和删除。入口卡片上的总开关关闭时，Kazumi 规则不参与
+搜源和播放解析，已导入的规则、订阅及子项开关状态都会保留；总开关保存在
+`$XDG_CONFIG_HOME/ani-qt/source-prefs.json`。
 
 旧版本按仓库导入时只保存了每条规则的地址；升级后这些规则会继续作为独立规则
 保留。重新导入仓库地址即可生成对应订阅。
@@ -122,12 +124,13 @@
 
 ## Animeko 订阅与流媒体
 
-设置页「搜源 → Animeko 订阅」可以添加订阅 JSON 地址（`http://` / `https://`）。
+设置页「搜源 → 扩展源 → Animeko 订阅」可以添加订阅 JSON 地址（`http://` / `https://`）。
 订阅文件按 `schemaVersion ≤ 2` 解析，兼容旧格式
 `exportedMediaSourceDataList.mediaSources`；订阅地址、成功快照、源开关和最近错误
 保存在 `$XDG_CONFIG_HOME/ani-qt/source-subscriptions.json`。刷新失败保留上一次
 成功快照，不支持的工厂或版本会在设置页标为不可用，但不会阻断同一订阅里的其它
-源。
+源。入口卡片上的总开关关闭时，Animeko 订阅不参与搜源和播放解析，订阅与子源
+开关状态保留；总开关同样保存在 `$XDG_CONFIG_HOME/ani-qt/source-prefs.json`。
 
 - 订阅里的 `rss` 源复用普通 RSS 搜源，候选走现有 BT / PikPak 流程。
 - 订阅里的 `json-api` 与 `web-selector` 返回流媒体候选；播放前在后台线程解析

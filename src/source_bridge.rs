@@ -72,6 +72,8 @@ pub mod qobject {
         #[qproperty(bool, dmhy_enabled, cxx_name = "dmhyEnabled", READ, NOTIFY = changed)]
         #[qproperty(bool, mikan_enabled, cxx_name = "mikanEnabled", READ, NOTIFY = changed)]
         #[qproperty(bool, nyaa_enabled, cxx_name = "nyaaEnabled", READ, NOTIFY = changed)]
+        #[qproperty(bool, kazumi_enabled, cxx_name = "kazumiEnabled", READ, NOTIFY = changed)]
+        #[qproperty(bool, animeko_enabled, cxx_name = "animekoEnabled", READ, NOTIFY = changed)]
         type Source = super::SourceRust;
 
         #[qsignal]
@@ -112,6 +114,14 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "setNyaaEnabled"]
         fn set_nyaa_enabled(self: Pin<&mut Self>, enabled: bool);
+
+        #[qinvokable]
+        #[cxx_name = "setKazumiEnabled"]
+        fn set_kazumi_enabled(self: Pin<&mut Self>, enabled: bool);
+
+        #[qinvokable]
+        #[cxx_name = "setAnimekoEnabled"]
+        fn set_animeko_enabled(self: Pin<&mut Self>, enabled: bool);
 
         #[qinvokable]
         #[cxx_name = "addKazumiPlugin"]
@@ -207,6 +217,8 @@ pub struct SourceRust {
     dmhy_enabled: bool,
     mikan_enabled: bool,
     nyaa_enabled: bool,
+    kazumi_enabled: bool,
+    animeko_enabled: bool,
 }
 
 enum Command {
@@ -256,6 +268,12 @@ enum Command {
         source_ref: String,
         enabled: bool,
     },
+    SetKazumiEnabled {
+        enabled: bool,
+    },
+    SetAnimekoEnabled {
+        enabled: bool,
+    },
     Shutdown,
 }
 
@@ -297,17 +315,21 @@ enum SourceSwitch {
 impl Default for SourceRust {
     fn default() -> Self {
         let events = Arc::new(Mutex::new(Vec::new()));
-        let worker = SourceWorker::from_state(
+        let prefs = crate::source_prefs::SourcePrefsStore::new();
+        let mut worker = SourceWorker::from_state(
             load_kazumi_state(),
             source_subscriptions::load_records(),
         );
+        worker.kazumi_enabled = prefs.prefs().kazumi;
+        worker.animeko_enabled = prefs.prefs().animeko;
         worker.publish();
         let kazumi_plugins_json = worker.kazumi_plugins_json();
         let kazumi_subscriptions_json = worker.kazumi_subscriptions_json();
         let subscriptions_json = worker.subscription_snapshot_json();
         let sender = spawn(Arc::clone(&events), worker);
-        let prefs = crate::source_prefs::SourcePrefsStore::new();
         let enabled = prefs.prefs().providers();
+        let kazumi_enabled = prefs.prefs().kazumi;
+        let animeko_enabled = prefs.prefs().animeko;
         Self {
             releases_json: QString::from("[]"),
             candidates_json: QString::from("[]"),
@@ -337,6 +359,8 @@ impl Default for SourceRust {
             dmhy_enabled: enabled.dmhy,
             mikan_enabled: enabled.mikan,
             nyaa_enabled: enabled.nyaa,
+            kazumi_enabled,
+            animeko_enabled,
             prefs,
         }
     }
@@ -439,6 +463,8 @@ impl qobject::Source {
                 dmhy: rust.enabled.dmhy,
                 mikan: rust.enabled.mikan,
                 nyaa: rust.enabled.nyaa,
+                kazumi: rust.kazumi_enabled,
+                animeko: rust.animeko_enabled,
             };
             if let Err(error) = rust.prefs.save(prefs) {
                 eprintln!("[ani-qt] 写入搜源设置失败：{error}");
@@ -469,6 +495,55 @@ impl qobject::Source {
 
     pub fn set_nyaa_enabled(self: Pin<&mut Self>, enabled: bool) {
         self.set_source_enabled(SourceSwitch::Nyaa, enabled);
+    }
+
+    fn set_extension_enabled(mut self: Pin<&mut Self>, kazumi: bool, enabled: bool) {
+        {
+            let mut rust = self.as_mut().rust_mut();
+            let current = if kazumi {
+                rust.kazumi_enabled
+            } else {
+                rust.animeko_enabled
+            };
+            if current == enabled {
+                return;
+            }
+            if kazumi {
+                rust.kazumi_enabled = enabled;
+            } else {
+                rust.animeko_enabled = enabled;
+            }
+            let prefs = crate::source_prefs::SourcePrefs {
+                anibt: rust.enabled.anibt,
+                animegarden: rust.enabled.animegarden,
+                mikan_by_id: rust.enabled.mikan_by_id,
+                dmhy: rust.enabled.dmhy,
+                mikan: rust.enabled.mikan,
+                nyaa: rust.enabled.nyaa,
+                kazumi: rust.kazumi_enabled,
+                animeko: rust.animeko_enabled,
+            };
+            if let Err(error) = rust.prefs.save(prefs) {
+                eprintln!("[ani-qt] 写入搜源设置失败：{error}");
+            }
+            let command = if kazumi {
+                Command::SetKazumiEnabled { enabled }
+            } else {
+                Command::SetAnimekoEnabled { enabled }
+            };
+            if rust.sender.send(command).is_err() {
+                eprintln!("[ani-qt] 资源搜索服务已停止");
+            }
+        }
+        self.as_mut().notify();
+    }
+
+    pub fn set_kazumi_enabled(self: Pin<&mut Self>, enabled: bool) {
+        self.set_extension_enabled(true, enabled);
+    }
+
+    pub fn set_animeko_enabled(self: Pin<&mut Self>, enabled: bool) {
+        self.set_extension_enabled(false, enabled);
     }
 
     fn begin_kazumi_request(mut self: Pin<&mut Self>, command: Command) {
@@ -1158,6 +1233,8 @@ struct SourceWorker {
     kazumi_plugins: Vec<ManagedKazumiPlugin>,
     kazumi_subscriptions: Vec<KazumiSubscriptionRecord>,
     subscriptions: Vec<ManagedSubscription>,
+    kazumi_enabled: bool,
+    animeko_enabled: bool,
     revision: u64,
 }
 
@@ -1174,6 +1251,8 @@ impl SourceWorker {
                 .into_iter()
                 .map(manage_record)
                 .collect(),
+            kazumi_enabled: true,
+            animeko_enabled: true,
             revision: 0,
         }
     }
@@ -1196,27 +1275,32 @@ impl SourceWorker {
 
     fn registered_sources(&self) -> Vec<RegisteredSource> {
         let mut sources = Vec::new();
-        for plugin in &self.kazumi_plugins {
-            let Ok(arguments) = serde_json::from_str::<serde_json::Value>(&plugin.record.rule_json)
-            else {
-                continue;
-            };
-            if !arguments.is_object() {
-                continue;
-            }
-            sources.push(RegisteredSource {
-                source_ref: format!("kz:{}", plugin.record.id),
-                factory_id: "kazumi".to_owned(),
-                arguments,
-            });
-        }
-        for subscription in &self.subscriptions {
-            for source in &subscription.sources {
+        if self.kazumi_enabled {
+            for plugin in &self.kazumi_plugins {
+                let Ok(arguments) =
+                    serde_json::from_str::<serde_json::Value>(&plugin.record.rule_json)
+                else {
+                    continue;
+                };
+                if !arguments.is_object() {
+                    continue;
+                }
                 sources.push(RegisteredSource {
-                    source_ref: source.source_ref.clone(),
-                    factory_id: source.factory_id.clone(),
-                    arguments: source.arguments.clone(),
+                    source_ref: format!("kz:{}", plugin.record.id),
+                    factory_id: "kazumi".to_owned(),
+                    arguments,
                 });
+            }
+        }
+        if self.animeko_enabled {
+            for subscription in &self.subscriptions {
+                for source in &subscription.sources {
+                    sources.push(RegisteredSource {
+                        source_ref: source.source_ref.clone(),
+                        factory_id: source.factory_id.clone(),
+                        arguments: source.arguments.clone(),
+                    });
+                }
             }
         }
         sources
@@ -1248,34 +1332,38 @@ impl SourceWorker {
 
     fn collect_providers(&self, enabled: SourceProviders) -> Vec<(String, Box<dyn Provider>)> {
         let mut providers = builtin_providers(enabled);
-        for plugin in &self.kazumi_plugins {
-            if !plugin.record.enabled
-                || !self.subscription_enabled(&plugin.record.subscription_id)
-                || !plugin.supported
-            {
-                continue;
-            }
-            let Some(provider) = &plugin.provider else {
-                continue;
-            };
-            providers.push((
-                plugin.record.name.clone(),
-                Box::new(SharedProvider(Arc::clone(provider))) as Box<dyn Provider>,
-            ));
-        }
-        for subscription in &self.subscriptions {
-            let subscription_name = subscription.display_name();
-            for source in &subscription.sources {
-                if !source.enabled || !source.supported {
+        if self.kazumi_enabled {
+            for plugin in &self.kazumi_plugins {
+                if !plugin.record.enabled
+                    || !self.subscription_enabled(&plugin.record.subscription_id)
+                    || !plugin.supported
+                {
                     continue;
                 }
-                let Some(provider) = &source.provider else {
+                let Some(provider) = &plugin.provider else {
                     continue;
                 };
                 providers.push((
-                    format!("{subscription_name} · {}", source.name),
+                    plugin.record.name.clone(),
                     Box::new(SharedProvider(Arc::clone(provider))) as Box<dyn Provider>,
                 ));
+            }
+        }
+        if self.animeko_enabled {
+            for subscription in &self.subscriptions {
+                let subscription_name = subscription.display_name();
+                for source in &subscription.sources {
+                    if !source.enabled || !source.supported {
+                        continue;
+                    }
+                    let Some(provider) = &source.provider else {
+                        continue;
+                    };
+                    providers.push((
+                        format!("{subscription_name} · {}", source.name),
+                        Box::new(SharedProvider(Arc::clone(provider))) as Box<dyn Provider>,
+                    ));
+                }
             }
         }
         providers
@@ -2191,6 +2279,16 @@ fn spawn(events: Arc<Mutex<Vec<Event>>>, mut worker: SourceWorker) -> Sender<Com
                             },
                         );
                     }
+                    Command::SetKazumiEnabled { enabled } => {
+                        worker.kazumi_enabled = enabled;
+                        worker.revision = worker.revision.wrapping_add(1);
+                        worker.publish();
+                    }
+                    Command::SetAnimekoEnabled { enabled } => {
+                        worker.animeko_enabled = enabled;
+                        worker.revision = worker.revision.wrapping_add(1);
+                        worker.publish();
+                    }
                     Command::Shutdown => break,
                 }
             }
@@ -2394,6 +2492,13 @@ mod tests {
             .expect("enable plugin");
         let providers = worker.collect_providers(no_builtin_sources());
         assert!(providers.iter().any(|(name, _)| name == "Toggle Plugin"));
+
+        worker.kazumi_enabled = false;
+        assert!(worker.collect_providers(no_builtin_sources()).is_empty());
+        assert!(worker.registered_sources().is_empty());
+        worker.kazumi_enabled = true;
+        assert!(!worker.collect_providers(no_builtin_sources()).is_empty());
+        assert!(!worker.registered_sources().is_empty());
 
         worker.kazumi_plugins[0].record.source_url = "not a url".to_owned();
         let error = worker
@@ -2680,6 +2785,16 @@ mod tests {
         let stored = source_subscriptions::load_records();
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].enabled.get("rss-1"), Some(&false));
+
+        worker
+            .set_subscription_source_enabled(&source_ref, true)
+            .expect("re-enable source");
+        worker.animeko_enabled = false;
+        assert!(worker.registered_sources().is_empty());
+        assert!(worker.collect_providers(no_builtin_sources()).is_empty());
+        worker.animeko_enabled = true;
+        assert!(!worker.registered_sources().is_empty());
+        assert!(!worker.collect_providers(no_builtin_sources()).is_empty());
 
         worker
             .remove_subscription(&subscription_id)

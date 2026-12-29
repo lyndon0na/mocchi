@@ -21,8 +21,7 @@ Loader {
         case "bangumi": return bangumiComponent
         case "pikpak": return pikpakComponent
         case "blacklist": return blacklistComponent
-        case "plugins": return pluginsComponent
-        case "subscriptions": return subscriptionsComponent
+        case "sourceExtension": return sourceExtensionComponent
         default: return null
         }
     }
@@ -261,86 +260,23 @@ Loader {
     }
 
     Component {
-        id: pluginsComponent
+        id: sourceExtensionComponent
 
         Item {
-            id: pluginsWrapper
+            id: sourceExtensionWrapper
             property var rowData
             property var catalog
             property var theme
 
             implicitHeight: control.implicitHeight
 
-            SettingsPluginsPanel {
+            SettingsSourceExtensionCard {
                 id: control
                 width: parent.width
-                theme: pluginsWrapper.theme
-                plugins: pluginsWrapper.catalog
-                    ? pluginsWrapper.catalog.sourcePlugins : []
-                subscriptions: pluginsWrapper.catalog
-                    ? pluginsWrapper.catalog.sourceSubscriptions : []
-                busy: !!(pluginsWrapper.catalog
-                    && pluginsWrapper.catalog.sourcePluginBusy)
-                errorText: pluginsWrapper.catalog
-                    ? pluginsWrapper.catalog.sourcePluginError : ""
-                onAddRequested: function (input) {
-                    if (pluginsWrapper.catalog)
-                        pluginsWrapper.catalog.addSourcePlugin(input)
-                }
-                onRefreshAllRequested: function () {
-                    if (pluginsWrapper.catalog)
-                        pluginsWrapper.catalog.refreshAllSourcePlugins()
-                }
-                onPluginToggleRequested: function (plugin, enabled) {
-                    if (pluginsWrapper.catalog)
-                        pluginsWrapper.catalog.setSourcePluginEnabled(plugin, enabled)
-                }
-                onPluginRefreshRequested: function (plugin) {
-                    if (pluginsWrapper.catalog)
-                        pluginsWrapper.catalog.refreshSourcePlugin(plugin)
-                }
-                onPluginRemoveRequested: function (plugin) {
-                    if (pluginsWrapper.catalog)
-                        pluginsWrapper.catalog.removeSourcePlugin(plugin)
-                }
-                onSubscriptionToggleRequested: function (subscription, enabled) {
-                    if (pluginsWrapper.catalog)
-                        pluginsWrapper.catalog.setSourceSubscriptionEnabled(
-                            subscription, enabled)
-                }
-                onSubscriptionRefreshRequested: function (subscription) {
-                    if (pluginsWrapper.catalog)
-                        pluginsWrapper.catalog.refreshSourceSubscription(
-                            subscription)
-                }
-                onSubscriptionRemoveRequested: function (subscription) {
-                    if (pluginsWrapper.catalog)
-                        pluginsWrapper.catalog.removeSourceSubscription(
-                            subscription)
-                }
-            }
-        }
-    }
-
-    Component {
-        id: subscriptionsComponent
-
-        Item {
-            id: subscriptionsWrapper
-            property var rowData
-            property var catalog
-            property var theme
-
-            implicitHeight: control.implicitHeight
-
-            SettingsSubscriptionPanel {
-                id: control
-                width: parent.width
-                theme: subscriptionsWrapper.theme
-                source: subscriptionsWrapper.catalog
-                    ? subscriptionsWrapper.catalog.source : null
-                subscriptions: subscriptionsWrapper.catalog
-                    ? subscriptionsWrapper.catalog.animekoSubscriptions : []
+                theme: sourceExtensionWrapper.theme
+                catalog: sourceExtensionWrapper.catalog
+                extensionId: sourceExtensionWrapper.rowData
+                    ? String(sourceExtensionWrapper.rowData.extension || "") : ""
             }
         }
     }

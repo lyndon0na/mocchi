@@ -26,6 +26,10 @@ Item {
     }
     readonly property var currentCategory: catalog
         ? catalog.category(activeCategory) : null
+    readonly property string sourceDetailId: root.catalog
+        ? String(root.catalog.sourceDetail || "") : ""
+    readonly property bool sourceDetailActive: root.activeCategory === "sources"
+        && root.sourceDetailId.length > 0
     readonly property real contentPadding: root.theme
         ? root.theme.gapLg : 16
     readonly property int contentSlideDistance: root.theme
@@ -75,6 +79,13 @@ Item {
         root.contentSlide = toIndex < fromIndex
             ? -root.contentSlideDistance : root.contentSlideDistance
         contentTransition.restart()
+    }
+
+    onSourceDetailIdChanged: {
+        Qt.callLater(function () {
+            if (paneFlick)
+                paneFlick.contentY = 0
+        })
     }
 
     Component.onCompleted: Qt.callLater(function () {
@@ -304,7 +315,9 @@ Item {
                     }
 
                     Repeater {
-                        model: root.currentCategory ? root.currentCategory.groups : []
+                        model: root.sourceDetailActive
+                            ? [] : (root.currentCategory
+                                ? root.currentCategory.groups : [])
 
                         delegate: SettingsGroupContent {
                             required property var modelData
@@ -319,12 +332,39 @@ Item {
                         }
                     }
 
+                    Loader {
+                        id: sourceDetailLoader
+
+                        Layout.fillWidth: true
+                        visible: root.sourceDetailActive
+                        active: root.sourceDetailActive
+                        sourceComponent: sourceDetailComponent
+
+                        onItemChanged: {
+                            if (item) {
+                                item.width = Qt.binding(function () {
+                                    return sourceDetailLoader.width
+                                })
+                            }
+                        }
+                    }
+
                     Item {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 24
                     }
                 }
             }
+        }
+    }
+
+    Component {
+        id: sourceDetailComponent
+
+        SettingsSourceDetail {
+            catalog: root.catalog
+            theme: root.theme
+            extensionId: root.sourceDetailId
         }
     }
 }

@@ -12,6 +12,7 @@ QtObject {
     property var source
     property var theme
     property bool active: false
+    property string sourceDetail: ""
 
     readonly property var sourcePlugins: {
         var result = []
@@ -387,17 +388,21 @@ QtObject {
                         ++total
                 }
                 var pluginTotal = 0
-                for (var m = 0; m < catalog.sourcePlugins.length; ++m) {
-                    if (catalog.sourcePlugins[m].enabled
-                            && catalog.sourcePlugins[m].supported)
-                        ++pluginTotal
+                if (catalog.source && catalog.source.kazumiEnabled) {
+                    for (var m = 0; m < catalog.sourcePlugins.length; ++m) {
+                        if (catalog.sourcePlugins[m].enabled
+                                && catalog.sourcePlugins[m].supported)
+                            ++pluginTotal
+                    }
                 }
                 var subscriptionTotal = 0
-                for (var s = 0; s < catalog.animekoSubscriptions.length; ++s) {
-                    var list = catalog.animekoSubscriptions[s].sources || []
-                    for (var k = 0; k < list.length; ++k) {
-                        if (list[k].enabled && list[k].supported)
-                            ++subscriptionTotal
+                if (catalog.source && catalog.source.animekoEnabled) {
+                    for (var s = 0; s < catalog.animekoSubscriptions.length; ++s) {
+                        var list = catalog.animekoSubscriptions[s].sources || []
+                        for (var k = 0; k < list.length; ++k) {
+                            if (list[k].enabled && list[k].supported)
+                                ++subscriptionTotal
+                        }
                     }
                 }
                 return total + " / 6"
@@ -504,17 +509,13 @@ QtObject {
                     ]
                 },
                 {
-                    title: "插件源",
-                    hint: "规则 JSON · XPath / API",
+                    title: "扩展源",
+                    hint: "按需启用 · 点击进入配置",
+                    columns: 2,
+                    footer: "关闭开关只会停用对应扩展源，不会删除已导入的规则、订阅与源开关状态。",
                     rows: [
-                        { kind: "plugins" }
-                    ]
-                },
-                {
-                    title: "Animeko 订阅",
-                    hint: "订阅 JSON · schemaVersion ≤ 2",
-                    rows: [
-                        { kind: "subscriptions" }
+                        { kind: "sourceExtension", extension: "kazumi" },
+                        { kind: "sourceExtension", extension: "animeko" }
                     ]
                 }
             ]
@@ -628,6 +629,27 @@ QtObject {
         if (!catalog.source || !subscription)
             return
         catalog.source.removeKazumiSubscription(subscription.id)
+    }
+
+    function openSourceDetail(extensionId) {
+        var value = String(extensionId || "")
+        if (value !== "kazumi" && value !== "animeko")
+            return
+        catalog.sourceDetail = value
+    }
+
+    function closeSourceDetail() {
+        if (catalog.sourceDetail.length > 0)
+            catalog.sourceDetail = ""
+    }
+
+    function setSourceExtensionEnabled(extensionId, enabled) {
+        if (!catalog.source)
+            return
+        if (extensionId === "kazumi")
+            catalog.source.setKazumiEnabled(!!enabled)
+        else if (extensionId === "animeko")
+            catalog.source.setAnimekoEnabled(!!enabled)
     }
 
     function anime4kLabel(mode) {

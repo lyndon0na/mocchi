@@ -25,6 +25,11 @@ pub struct SourcePrefs {
     pub dmhy: bool,
     pub mikan: bool,
     pub nyaa: bool,
+    /// 扩展源总开关：关闭时只停用，不删除已导入的规则与订阅。
+    #[serde(default = "default_true")]
+    pub kazumi: bool,
+    #[serde(default = "default_true")]
+    pub animeko: bool,
 }
 
 impl Default for SourcePrefs {
@@ -36,6 +41,8 @@ impl Default for SourcePrefs {
             dmhy: false,
             mikan: false,
             nyaa: false,
+            kazumi: true,
+            animeko: true,
         }
     }
 }
@@ -118,6 +125,8 @@ mod tests {
         assert_eq!(store.prefs(), &SourcePrefs::default());
         assert!(!store.prefs().providers().dmhy);
         assert!(store.prefs().providers().anibt);
+        assert!(store.prefs().kazumi);
+        assert!(store.prefs().animeko);
 
         store
             .save(SourcePrefs {
@@ -127,6 +136,8 @@ mod tests {
                 dmhy: true,
                 mikan: false,
                 nyaa: true,
+                kazumi: false,
+                animeko: false,
             })
             .expect("save");
         let reloaded = SourcePrefsStore::at(path);
@@ -138,7 +149,9 @@ mod tests {
                 mikan_by_id: true,
                 dmhy: true,
                 mikan: false,
-                nyaa: true
+                nyaa: true,
+                kazumi: false,
+                animeko: false,
             }
         );
         let _ = fs::remove_dir_all(&dir);
@@ -171,6 +184,8 @@ mod tests {
         assert!(prefs.animegarden);
         assert!(prefs.mikan_by_id);
         assert!(prefs.dmhy);
+        assert!(prefs.kazumi);
+        assert!(prefs.animeko);
         let _ = fs::remove_dir_all(&dir);
     }
 }
