@@ -543,6 +543,19 @@ fn next_session_id() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+/// 会话线程退出后把 glibc 各 arena 里已释放的页还给内核。
+///
+/// 每次播放都会新建 mpv / Vulkan / Wayland 代理等约 20 个线程，各自留下
+/// 的分配 arena 在会话结束后仍缓存着高水位空闲块，RSS 会逐集抬升。延迟
+/// 片刻等界面线程处理完 Stopped、拆掉帧对象后再 trim 一次。
+fn release_session_memory() {
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 /// 内嵌播放的前置条件：mpv 的 VO 必须能连到 Wayland 代理。
 pub fn available() -> Result<(), String> {
     if std::env::var("WAYLAND_DISPLAY").is_ok_and(|value| !value.is_empty()) {
@@ -609,6 +622,7 @@ pub fn start(
             current_session.proxy_stop.store(true, Ordering::Release);
             let _ = proxy_handle.join();
             clear_current(&current_session);
+            release_session_memory();
         });
     if let Err(err) = started {
         session.proxy_stop.store(true, Ordering::Release);
