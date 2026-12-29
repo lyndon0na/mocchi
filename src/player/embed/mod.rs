@@ -221,9 +221,9 @@ pub struct SessionSettings {
     pub anime4k: Anime4kMode,
     /// 缓冲低于阈值后等多久再出首帧；`None` = 使用 mpv 默认值。
     pub cache_pause_wait: Option<f64>,
-    /// mpv `demuxer-max-bytes`；`None` = 使用 mpv 默认值（150 MiB）。
+    /// mpv `demuxer-max-bytes`；`None` = HTTP(S) 流使用 96 MiB，其余走 mpv 默认值。
     pub demuxer_max_bytes: Option<u64>,
-    /// mpv `demuxer-max-back-bytes`；`None` = 使用 mpv 默认值（50 MiB）。
+    /// mpv `demuxer-max-back-bytes`；`None` = HTTP(S) 流使用 32 MiB，其余走 mpv 默认值。
     pub demuxer_max_back_bytes: Option<u64>,
     /// 交给 mpv 的 HTTP 请求头；`User-Agent` / `Referer` 会映射到对应选项。
     pub http_headers: Vec<(String, String)>,

@@ -3,7 +3,9 @@
 //! shader 随二进制分发，首次播放时落到缓存目录，再把绝对路径交给 mpv 的
 //! `glsl-shaders`。不读 `~/.config/mpv`，也不在运行时下载。
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -118,7 +120,8 @@ pub(crate) fn option_value(mode: Anime4kMode) -> Result<Option<String>, String> 
     if mode == Anime4kMode::Off {
         return Ok(None);
     }
-    let dir = ensure_shader_files(&cache_dir())?;
+    let dir = cache_dir();
+    ensure_shader_files_cached(&dir, mode.shaders())?;
     let mut paths = Vec::with_capacity(mode.shaders().len());
     for name in mode.shaders() {
         paths.push(dir.join(name).to_string_lossy().into_owned());
@@ -131,6 +134,24 @@ fn cache_dir() -> PathBuf {
         return dir;
     }
     ani_xdg::cache_dir().join("shaders").join("anime4k-v4.0.1")
+}
+
+fn ensure_shader_files_cached(dir: &Path, names: &[&str]) -> Result<(), String> {
+    static VERIFIED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    let verified = VERIFIED.get_or_init(|| Mutex::new(HashSet::new()));
+    let already_verified = verified
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .contains(dir);
+    if already_verified && names.iter().all(|name| dir.join(name).is_file()) {
+        return Ok(());
+    }
+    ensure_shader_files(dir)?;
+    verified
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(dir.to_path_buf());
+    Ok(())
 }
 
 fn ensure_shader_files(dir: &Path) -> Result<PathBuf, String> {
@@ -206,6 +227,18 @@ mod tests {
             .and_then(|meta| meta.modified())
             .expect("mtime");
         assert_eq!(before, after);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cached_check_repairs_missing_shader_file() {
+        let dir = std::env::temp_dir().join(format!("ani-anime4k-repair-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let name = SHADER_FILES[0].0;
+        ensure_shader_files_cached(&dir, &[name]).expect("首次写入");
+        std::fs::remove_file(dir.join(name)).expect("删除着色器");
+        ensure_shader_files_cached(&dir, &[name]).expect("补回着色器");
+        assert!(dir.join(name).is_file());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

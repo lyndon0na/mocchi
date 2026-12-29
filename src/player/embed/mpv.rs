@@ -31,6 +31,10 @@ use crate::player::{PlaybackExtras, StartEvent};
 const EVENT_TIMEOUT: f64 = 0.05;
 /// 缓冲区间刷新间隔：mpv demuxer 的区间变化不必逐帧通知，200ms 足够跟手。
 const CACHE_RANGES_POLL: Duration = Duration::from_millis(200);
+/// HTTP(S) 流的默认前向 demuxer 缓存上限。
+const STREAM_DEMUXER_MAX_BYTES: u64 = 96 * 1024 * 1024;
+/// HTTP(S) 流的默认回退 demuxer 缓存上限。
+const STREAM_DEMUXER_MAX_BACK_BYTES: u64 = 32 * 1024 * 1024;
 
 // 启动参数共同描述一次会话，拆结构只会让调用点来回打包。
 #[allow(clippy::too_many_arguments)]
@@ -58,7 +62,7 @@ pub(super) fn run(
     let mut resume_fallback = None;
 
     let (mpv, mut current_target, start_applied) =
-        match create_mpv(title, &settings, resume_seconds) {
+        match create_mpv(title, url, &settings, resume_seconds) {
             Ok(created) => created,
             Err(err) => {
                 let reason = describe_error(&err);
@@ -537,10 +541,24 @@ fn sanitize_log_line(text: &str) -> String {
 /// 实际采用的 target，播放中换屏后由 [`Control::SetColorTarget`] 更新。
 fn create_mpv(
     title: &str,
+    url: &str,
     settings: &SessionSettings,
     start_at: Option<u64>,
 ) -> Result<(Mpv, Option<color::ColorTarget>, bool), libmpv2::Error> {
     let user_conf = settings.conf.as_deref().map(conf::Parsed::load);
+    let (demuxer_max_bytes, demuxer_max_back_bytes) = resolve_demuxer_limits(
+        url,
+        settings.demuxer_max_bytes,
+        settings.demuxer_max_back_bytes,
+        |name| {
+            user_conf.as_ref().is_some_and(|parsed| {
+                parsed
+                    .options
+                    .iter()
+                    .any(|(key, _)| key.eq_ignore_ascii_case(name))
+            })
+        },
+    );
     let hwdec = std::env::var("ANI_HWDEC").unwrap_or_else(|_| "auto-safe".to_owned());
     // 合成器首选色彩；播放窗口出现在另一个 output 后由 C++ presenter 更新。
     let preferred = color::preferred_target();
@@ -638,8 +656,8 @@ fn create_mpv(
             }
         }
         for (name, bytes) in [
-            ("demuxer-max-bytes", settings.demuxer_max_bytes),
-            ("demuxer-max-back-bytes", settings.demuxer_max_back_bytes),
+            ("demuxer-max-bytes", demuxer_max_bytes),
+            ("demuxer-max-back-bytes", demuxer_max_back_bytes),
         ] {
             if let Some(bytes) = bytes {
                 if let Err(err) = init.set_option(name, bytes.to_string().as_str()) {
@@ -743,6 +761,25 @@ fn create_mpv(
         mpv.observe_property(name, format, index as u64 + 1)?;
     }
     Ok((mpv, preferred, start_applied))
+}
+
+fn resolve_demuxer_limits(
+    url: &str,
+    forward: Option<u64>,
+    back: Option<u64>,
+    user_defined: impl Fn(&str) -> bool,
+) -> (Option<u64>, Option<u64>) {
+    let scheme = url.split_once("://").map_or("", |(scheme, _)| scheme);
+    let network_stream =
+        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
+    let forward = forward.or_else(|| {
+        (network_stream && !user_defined("demuxer-max-bytes")).then_some(STREAM_DEMUXER_MAX_BYTES)
+    });
+    let back = back.or_else(|| {
+        (network_stream && !user_defined("demuxer-max-back-bytes"))
+            .then_some(STREAM_DEMUXER_MAX_BACK_BYTES)
+    });
+    (forward, back)
 }
 
 fn set_video_bitrate(mpv: &Mpv, session: &Session) {
@@ -1203,8 +1240,9 @@ fn read_cache_ranges(mpv: &Mpv) -> Vec<(f64, f64)> {
 mod tests {
     use super::{
         describe_error, failure_message, failure_reason, hint_from_log, http_header_options,
-        is_retryable_load_error, merge_ranges, parse_gpu_backend, sanitize_log_line,
-        video_resolution,
+        is_retryable_load_error, merge_ranges, parse_gpu_backend, resolve_demuxer_limits,
+        sanitize_log_line, video_resolution, STREAM_DEMUXER_MAX_BACK_BYTES,
+        STREAM_DEMUXER_MAX_BYTES,
     };
     use libmpv2::{mpv_error, Error};
 
@@ -1224,6 +1262,44 @@ mod tests {
         assert_eq!(
             merge_ranges(ranges),
             vec![(0.0, 15.0), (20.0, 30.0), (90.0, 100.0)]
+        );
+    }
+
+    #[test]
+    fn http_streams_get_bounded_demuxer_cache_by_default() {
+        assert_eq!(
+            resolve_demuxer_limits("https://cdn.example/video.m3u8", None, None, |_| false),
+            (
+                Some(STREAM_DEMUXER_MAX_BYTES),
+                Some(STREAM_DEMUXER_MAX_BACK_BYTES),
+            )
+        );
+        assert_eq!(
+            resolve_demuxer_limits("HTTP://127.0.0.1:1234/video", None, None, |_| false),
+            (
+                Some(STREAM_DEMUXER_MAX_BYTES),
+                Some(STREAM_DEMUXER_MAX_BACK_BYTES),
+            )
+        );
+        assert_eq!(
+            resolve_demuxer_limits("file:///tmp/video.mkv", None, None, |_| false),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn explicit_and_user_demuxer_limits_take_precedence() {
+        assert_eq!(
+            resolve_demuxer_limits("https://cdn.example/video.mkv", Some(64), Some(8), |_| {
+                false
+            }),
+            (Some(64), Some(8))
+        );
+        assert_eq!(
+            resolve_demuxer_limits("https://cdn.example/video.mkv", None, None, |name| {
+                name == "demuxer-max-bytes"
+            }),
+            (None, Some(STREAM_DEMUXER_MAX_BACK_BYTES))
         );
     }
 

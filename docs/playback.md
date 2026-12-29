@@ -25,6 +25,10 @@ Qt 窗口下的 `wl_subsurface` 直接提交给合成器。因此只支持 Wayla
 支持 `linux-dmabuf` / `viewporter`，缺失时回退 shm。取舍与线程模型见
 [`architecture.md`](architecture.md#56-内嵌播放器)。
 
+通过 HTTP(S) 播放时，demuxer 前向 / 回退缓存默认限制为 96 / 32 MiB，避免高速
+网络下无谓抬高内存占用；需要更大的回看缓冲时，可以在 `embed-mpv.conf` 中显式
+设置 `demuxer-max-bytes` / `demuxer-max-back-bytes` 覆盖。本地文件沿用 mpv 默认值。
+
 ## 字幕与音轨
 
 - 挂载外挂字幕（ASS / SRT / SSA / VTT），外挂字幕并入字幕菜单。
