@@ -53,6 +53,15 @@ ApplicationWindow {
         id: downloads
     }
 
+    // Loader 的内联 Component 中，未限定的同名标识符会优先解析为页面自身属性，
+    // 因此统一通过 root 上的别名把共享对象传进去，避免自绑定成 undefined。
+    readonly property var appTheme: theme
+    readonly property var appBackend: backend
+    readonly property var appBangumi: bangumi
+    readonly property var appSource: source
+    readonly property var appPikpak: pikpak
+    readonly property var appDownloads: downloads
+
     // 0 继续 / 1 探索 / 2 详情 / 3 播放器 / 4 设置 / 5 追番 / 6 下载
     property int route: 0
     property int previousRoute: 0
@@ -70,6 +79,16 @@ ApplicationWindow {
     property int pageSlide: 0
     property int pageLift: theme.motionPageLift
     property real pageFadeFrom: 0
+    property bool searchPageLoaded: false
+    property bool settingsPageLoaded: false
+    property bool myAnimePageLoaded: false
+    property bool downloadsPageLoaded: false
+    property bool playerPageLoaded: false
+    property bool myAnimeWatchingPending: false
+    property bool loginDialogLoaded: false
+    property bool loginDialogOpenPending: false
+    property bool pikpakLoginDialogLoaded: false
+    property bool pikpakLoginDialogOpenPending: false
 
     function navigate(index) {
         if (index === 3 && route !== 3)
@@ -83,6 +102,34 @@ ApplicationWindow {
         if (route !== 3) {
             previousRoute = route
             route = 3
+        }
+    }
+
+    function showWatchingLibrary() {
+        if (myAnimePageLoader.item) {
+            myAnimePageLoader.item.showWatching()
+        } else {
+            myAnimeWatchingPending = true
+        }
+        root.navigate(5)
+    }
+
+    function openLoginDialog() {
+        if (loginDialogLoader.item) {
+            loginDialogLoader.item.open()
+        } else {
+            loginDialogOpenPending = true
+            loginDialogLoaded = true
+        }
+    }
+
+    function openPikPakLoginDialog() {
+        if (pikpakLoginDialogLoader.item) {
+            if (!pikpakLoginDialogLoader.item.visible)
+                pikpakLoginDialogLoader.item.open()
+        } else {
+            pikpakLoginDialogOpenPending = true
+            pikpakLoginDialogLoaded = true
         }
     }
 
@@ -164,8 +211,8 @@ ApplicationWindow {
         else if (root.route === 0 && libraryPage.hasCoverColor
                 && libraryPage.heroInView)
             WindowPalette.apply(root, libraryPage.titleBarPalette, !!force)
-        else if (root.route === 3)
-            WindowPalette.apply(root, playerPage.titleBarPalette, !!force)
+        else if (root.route === 3 && playerPageLoader.item)
+            WindowPalette.apply(root, playerPageLoader.item.titleBarPalette, !!force)
         else
             WindowPalette.apply(root, theme.titleBarPalette, !!force)
     }
@@ -191,7 +238,7 @@ ApplicationWindow {
     }
 
     Connections {
-        target: playerPage
+        target: playerPageLoader.item
         function onTitleBarPaletteChanged() {
             if (root.route === 3)
                 root.syncWindowDecoration()
@@ -222,7 +269,8 @@ ApplicationWindow {
     onRouteChanged: {
         var wasFullscreen = root.visibility === Window.FullScreen
         if (route !== 3) {
-            playerPage.cancelNext()
+            if (playerPageLoader.item)
+                playerPageLoader.item.cancelNext()
             subjectPage.cancelAutoPlay()
             if (wasFullscreen)
                 root.visibility = Window.Windowed
@@ -468,22 +516,26 @@ ApplicationWindow {
                         onOpenSubjectRequested: function (id) {
                             root.openSubject(id)
                         }
-                        onBrowseLibraryRequested: {
-                            myAnimePage.showWatching()
-                            root.navigate(5)
-                        }
+                        onBrowseLibraryRequested: root.showWatchingLibrary()
                         onExploreRequested: root.navigate(1)
-                        onLoginRequested: loginDialog.open()
+                        onLoginRequested: root.openLoginDialog()
                     }
 
-                    SearchPage {
-                        id: searchPage
-                        bangumi: bangumi
-                        backend: backend
-                        theme: theme
-                        active: root.route === 1
-                        windowActive: root.active
-                        onOpenSubject: function (id) { root.openSubject(id) }
+                    Loader {
+                        id: searchPageLoader
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        active: root.route === 1 || root.searchPageLoaded
+                        sourceComponent: searchPageComponent
+                        onLoaded: {
+                            root.searchPageLoaded = true
+                            item.width = Qt.binding(function () {
+                                return searchPageLoader.width
+                            })
+                            item.height = Qt.binding(function () {
+                                return searchPageLoader.height
+                            })
+                        }
                     }
 
                     SubjectPage {
@@ -496,98 +548,230 @@ ApplicationWindow {
                         playerMode: root.playerMode
                         onBack: root.backFromDetail()
                         onPlayRequested: root.enterPlayer()
-                        onNextEpisodeReady: function (item) { playerPage.scheduleNext(item) }
+                        onNextEpisodeReady: function (item) {
+                            if (playerPageLoader.item)
+                                playerPageLoader.item.scheduleNext(item)
+                        }
                         onOpenSubject: function (id) { root.openSubject(id) }
                     }
 
-                    SettingsPage {
-                        id: settingsPage
-                        bangumi: bangumi
-                        pikpak: pikpak
-                        backend: backend
-                        source: source
-                        theme: theme
-                        active: root.route === 4
-                        onBangumiLoginRequested: loginDialog.open()
-                        onBangumiLogoutRequested: bangumi.logout()
+                    Loader {
+                        id: settingsPageLoader
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        active: root.route === 4 || root.settingsPageLoaded
+                        sourceComponent: settingsPageComponent
+                        onLoaded: {
+                            root.settingsPageLoaded = true
+                            item.width = Qt.binding(function () {
+                                return settingsPageLoader.width
+                            })
+                            item.height = Qt.binding(function () {
+                                return settingsPageLoader.height
+                            })
+                        }
                     }
 
-                    MyAnimePage {
-                        id: myAnimePage
-                        bangumi: bangumi
-                        theme: theme
-                        active: root.route === 5
-                        onOpenSubject: function (id) { root.openSubject(id) }
-                        onPlayRequested: function (item) {
-                            subjectPage.playOnDeck(item)
-                            root.enterPlayer()
+                    Loader {
+                        id: myAnimePageLoader
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        active: root.route === 5 || root.myAnimePageLoaded
+                        sourceComponent: myAnimePageComponent
+                        onLoaded: {
+                            root.myAnimePageLoaded = true
+                            item.width = Qt.binding(function () {
+                                return myAnimePageLoader.width
+                            })
+                            item.height = Qt.binding(function () {
+                                return myAnimePageLoader.height
+                            })
+                            if (root.myAnimeWatchingPending) {
+                                root.myAnimeWatchingPending = false
+                                item.showWatching()
+                            }
                         }
-                        onLoginRequested: loginDialog.open()
                     }
 
-                    DownloadsPage {
-                        id: downloadsPage
-                        downloads: downloads
-                        backend: backend
-                        theme: theme
-                        active: root.route === 6
-                        onPlayRequested: function (id) {
-                            backend.playDownload(id)
-                            root.enterPlayer()
+                    Loader {
+                        id: downloadsPageLoader
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        active: root.route === 6 || root.downloadsPageLoaded
+                        sourceComponent: downloadsPageComponent
+                        onLoaded: {
+                            root.downloadsPageLoaded = true
+                            item.width = Qt.binding(function () {
+                                return downloadsPageLoader.width
+                            })
+                            item.height = Qt.binding(function () {
+                                return downloadsPageLoader.height
+                            })
                         }
-                        onPlayerRequested: root.enterPlayer()
                     }
                 }
             }
         }
     }
 
-    PlayerPage {
-        id: playerPage
+    Loader {
+        id: playerPageLoader
         anchors.fill: parent
         visible: root.playerMode
-        active: root.playerMode
-        backend: backend
-        theme: theme
-        episodePage: subjectPage
-        playContext: subjectPage.playContext
-        bangumi: bangumi
-        source: source
-        episodeSearchBusy: subjectPage.episodeSearchBusy
-        episodeSearchFailed: subjectPage.episodeSearchFailed
-        episodeSearchMessage: subjectPage.episodeSearchMessage
-        isFullscreen: root.visibility === Window.FullScreen
-        onBack: root.goBack()
-        onToggleFullscreen: root.toggleFullscreen()
-        onRetrySearchRequested: subjectPage.retryEpisodePlay()
-        onChooseSourceRequested: subjectPage.openEpisodeSourceDialog()
-        onSourceSearchRequested: subjectPage.loadEpisodeSources()
-        onBackgroundDownloadRequested: {
-            backend.backgroundDownload()
-            root.navigate(6)
+        active: root.playerMode || root.playerPageLoaded
+        sourceComponent: playerPageComponent
+        onLoaded: {
+            root.playerPageLoaded = true
+            item.width = Qt.binding(function () {
+                return playerPageLoader.width
+            })
+            item.height = Qt.binding(function () {
+                return playerPageLoader.height
+            })
+            if (root.route === 3)
+                root.syncWindowDecoration(true)
         }
-        onNextPlayRequested: function (item) { subjectPage.playNextEpisode(item) }
-        onEpisodePlayRequested: function (item) { subjectPage.playNextEpisode(item) }
     }
 
-    LoginDialog {
-        id: loginDialog
-        bangumi: bangumi
-        theme: theme
+    Component {
+        id: searchPageComponent
+
+        SearchPage {
+            bangumi: root.appBangumi
+            backend: root.appBackend
+            theme: root.appTheme
+            active: root.route === 1
+            windowActive: root.active
+            onOpenSubject: function (id) { root.openSubject(id) }
+        }
     }
 
-    PikPakLoginDialog {
-        id: pikpakLoginDialog
-        pikpak: pikpak
-        theme: theme
+    Component {
+        id: settingsPageComponent
+
+        SettingsPage {
+            bangumi: root.appBangumi
+            pikpak: root.appPikpak
+            backend: root.appBackend
+            source: root.appSource
+            theme: root.appTheme
+            active: root.route === 4
+            onBangumiLoginRequested: root.openLoginDialog()
+            onBangumiLogoutRequested: bangumi.logout()
+        }
+    }
+
+    Component {
+        id: myAnimePageComponent
+
+        MyAnimePage {
+            bangumi: root.appBangumi
+            theme: root.appTheme
+            active: root.route === 5
+            onOpenSubject: function (id) { root.openSubject(id) }
+            onPlayRequested: function (item) {
+                subjectPage.playOnDeck(item)
+                root.enterPlayer()
+            }
+            onLoginRequested: root.openLoginDialog()
+        }
+    }
+
+    Component {
+        id: downloadsPageComponent
+
+        DownloadsPage {
+            downloads: root.appDownloads
+            backend: root.appBackend
+            theme: root.appTheme
+            active: root.route === 6
+            onPlayRequested: function (id) {
+                backend.playDownload(id)
+                root.enterPlayer()
+            }
+            onPlayerRequested: root.enterPlayer()
+        }
+    }
+
+    Component {
+        id: playerPageComponent
+
+        PlayerPage {
+            active: root.playerMode
+            backend: root.appBackend
+            theme: root.appTheme
+            episodePage: subjectPage
+            playContext: subjectPage.playContext
+            bangumi: root.appBangumi
+            source: root.appSource
+            episodeSearchBusy: subjectPage.episodeSearchBusy
+            episodeSearchFailed: subjectPage.episodeSearchFailed
+            episodeSearchMessage: subjectPage.episodeSearchMessage
+            isFullscreen: root.visibility === Window.FullScreen
+            onBack: root.goBack()
+            onToggleFullscreen: root.toggleFullscreen()
+            onRetrySearchRequested: subjectPage.retryEpisodePlay()
+            onChooseSourceRequested: subjectPage.openEpisodeSourceDialog()
+            onSourceSearchRequested: subjectPage.loadEpisodeSources()
+            onBackgroundDownloadRequested: {
+                backend.backgroundDownload()
+                root.navigate(6)
+            }
+            onNextPlayRequested: function (item) { subjectPage.playNextEpisode(item) }
+            onEpisodePlayRequested: function (item) { subjectPage.playNextEpisode(item) }
+        }
+    }
+
+    Loader {
+        id: loginDialogLoader
+        anchors.fill: parent
+        active: root.loginDialogLoaded
+        sourceComponent: loginDialogComponent
+        onLoaded: {
+            if (root.loginDialogOpenPending) {
+                root.loginDialogOpenPending = false
+                item.open()
+            }
+        }
+    }
+
+    Loader {
+        id: pikpakLoginDialogLoader
+        anchors.fill: parent
+        active: root.pikpakLoginDialogLoaded
+        sourceComponent: pikPakLoginDialogComponent
+        onLoaded: {
+            if (root.pikpakLoginDialogOpenPending) {
+                root.pikpakLoginDialogOpenPending = false
+                item.open()
+            }
+        }
+    }
+
+    Component {
+        id: loginDialogComponent
+
+        LoginDialog {
+            bangumi: root.appBangumi
+            theme: root.appTheme
+        }
+    }
+
+    Component {
+        id: pikPakLoginDialogComponent
+
+        PikPakLoginDialog {
+            pikpak: root.appPikpak
+            theme: root.appTheme
+        }
     }
 
     Connections {
         target: pikpak
         function onChanged() {
             if ((pikpak.captchaUrl.length > 0 || pikpak.status === "需要人机验证")
-                    && !pikpakLoginDialog.visible && root.route !== 4)
-                pikpakLoginDialog.open()
+                    && root.route !== 4)
+                root.openPikPakLoginDialog()
         }
     }
 
@@ -604,7 +788,7 @@ ApplicationWindow {
     }
 
     Timer {
-        interval: 80
+        interval: root.active ? 100 : 500
         repeat: true
         running: true
         onTriggered: {

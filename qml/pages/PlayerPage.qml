@@ -112,8 +112,11 @@ Item {
     }
 
     onPlayContextChanged: {
-        if (episodePage && playContext && playContext.subjectId > 0)
+        page.syncedEpisodeContextId = 0
+        if (episodePage && playContext && playContext.subjectId > 0) {
+            page.syncedEpisodeContextId = playContext.subjectId
             episodePage.ensureSubject(playContext.subjectId)
+        }
     }
 
     HoverHandler {
@@ -140,6 +143,9 @@ Item {
     property int speedPercent: 100
     property string osdText: ""
     property var chapters: []
+    property string lastChaptersJson: ""
+    property bool chaptersFresh: false
+    property int syncedEpisodeContextId: 0
     property string lastCacheRangesJson: ""
     property var cacheRanges: []
     property int hoveredChapter: -1
@@ -689,10 +695,15 @@ Item {
     function refreshChapters() {
         if (backend === null) {
             chapters = []
+            lastChaptersJson = ""
             return
         }
+        var text = backend.chaptersJson() || "[]"
+        if (text === lastChaptersJson)
+            return
+        lastChaptersJson = text
         try {
-            var value = JSON.parse(backend.chaptersJson() || "[]")
+            var value = JSON.parse(text)
             chapters = Array.isArray(value) ? value : []
         } catch (error) {
             chapters = []
@@ -725,9 +736,12 @@ Item {
     }
 
     function cancelNext() {
-        nextTimer.stop()
-        pendingNext = null
-        pendingNextSeconds = 5
+        if (nextTimer.running)
+            nextTimer.stop()
+        if (pendingNext !== null)
+            pendingNext = null
+        if (pendingNextSeconds !== 5)
+            pendingNextSeconds = 5
     }
 
     function playNextNow() {
@@ -746,15 +760,24 @@ Item {
     }
 
     function syncFromBackend() {
-        if (backend === null)
+        if (backend === null || !page.active)
             return
         refreshSources()
         refreshCacheRanges()
         syncEpisodeContext()
         if (!page.speedOpen)
             page.speedPercent = Math.round(backend.speed * 100)
-        if (page.active) {
+        if (!page.backend.hasVideo) {
+            page.chaptersFresh = false
+            if (page.chapters.length > 0 || page.lastChaptersJson !== "[]") {
+                page.chapters = []
+                page.lastChaptersJson = "[]"
+            }
+        } else if (!page.backend.playing) {
+            page.chaptersFresh = false
+        } else if (!page.chaptersFresh) {
             refreshChapters()
+            page.chaptersFresh = true
         }
     }
 
@@ -764,8 +787,10 @@ Item {
         if (backend === null || episodePage === null)
             return
         var id = contextSubjectId
-        if (id > 0)
-            episodePage.ensureSubject(id)
+        if (id <= 0 || id === page.syncedEpisodeContextId)
+            return
+        page.syncedEpisodeContextId = id
+        episodePage.ensureSubject(id)
     }
 
     function clearPlayContext() {
@@ -2284,6 +2309,7 @@ Item {
     Component.onCompleted: {
         refreshSources()
         refreshChapters()
+        chaptersFresh = backend !== null && backend.hasVideo && backend.playing
         refreshCacheRanges()
         speedPercent = Math.round(backend.speed * 100)
         syncEpisodeContext()
@@ -2293,7 +2319,11 @@ Item {
     onActiveChanged: {
         if (active) {
             page.showChrome()
+            page.refreshSources()
+            page.refreshCacheRanges()
             page.refreshChapters()
+            page.chaptersFresh = page.backend !== null && page.backend.hasVideo
+                && page.backend.playing
             page.speedPercent = Math.round(page.backend.speed * 100)
             page.syncEpisodeContext()
         } else {
@@ -2304,6 +2334,7 @@ Item {
             page.volumeOpen = false
             page.speedOpen = false
             page.subStyleOpen = false
+            page.syncedEpisodeContextId = 0
             hideTimer.stop()
             trackMenu.close()
         }
@@ -2314,6 +2345,7 @@ Item {
     onOverlayOpenChanged: if (page.overlayOpen) page.clearSeekHover()
 
     onEpisodePageChanged: {
+        page.syncedEpisodeContextId = 0
         if (page.active)
             page.syncEpisodeContext()
     }

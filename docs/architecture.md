@@ -121,8 +121,8 @@ ani-source   ani-pikpak   ani-bt
 
 QML 侧有两个定时器：
 
-- `qml/main.qml` 每 80 ms 调 `bangumi.tick()`、`source.tick()`、
-  `pikpak.tick()`、`downloads.tick()`；
+- `qml/main.qml` 在窗口活动时每 100 ms（非活动时 500 ms）调 `bangumi.tick()`、
+  `source.tick()`、`pikpak.tick()`、`downloads.tick()`；
 - `qml/pages/PlayerPage.qml` 每 100 ms 调 `backend.tick()`，并轮询 mpv 的位置、时长、
   缓冲、音量、倍速等属性。
 

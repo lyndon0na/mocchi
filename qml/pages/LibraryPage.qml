@@ -1383,10 +1383,19 @@ Item {
                 }
             }
 
-            ContinueSkeleton {
+            Loader {
+                id: continueSkeletonLoader
                 anchors.fill: parent
-                visible: page.showSkeleton
-                theme: page.theme
+                active: page.showSkeleton
+                sourceComponent: continueSkeletonComponent
+                onLoaded: {
+                    item.width = Qt.binding(function () {
+                        return continueSkeletonLoader.width
+                    })
+                    item.height = Qt.binding(function () {
+                        return continueSkeletonLoader.height
+                    })
+                }
             }
 
             Flickable {
@@ -1537,7 +1546,7 @@ Item {
                             spacing: 2
 
                             Repeater {
-                                model: page.completedItems
+                                model: page.completedExpanded ? page.completedItems : []
 
                                 delegate: HomeCompletedRow {
                                     width: homeColumn.width
@@ -1576,7 +1585,7 @@ Item {
                             spacing: 2
 
                             Repeater {
-                                model: page.localItems
+                                model: page.localExpanded ? page.localItems : []
 
                                 delegate: HomeHistoryRow {
                                     width: homeColumn.width
@@ -1594,6 +1603,14 @@ Item {
                     }
                 }
             }
+        }
+    }
+
+    Component {
+        id: continueSkeletonComponent
+
+        ContinueSkeleton {
+            theme: page.theme
         }
     }
 

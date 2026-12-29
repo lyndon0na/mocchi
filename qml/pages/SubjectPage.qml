@@ -74,6 +74,8 @@ Item {
     property bool episodeSearchBusy: false
     property bool episodeSearchFailed: false
     property string episodeSearchMessage: ""
+    property bool episodeDialogLoaded: false
+    property var episodeDialogConfig: null
     readonly property bool localWatchEnabled: backend
         ? backend.localWatchUncollected === true : false
     readonly property bool canMarkEpisodes: bangumi
@@ -605,22 +607,51 @@ Item {
         var number = episodeNumber(item)
         var sourceNumber = sourceEpisode(item)
         var currentSubject = subjectFor(subjectId)
-        episodeDialog.subjectId = subjectId
-        episodeDialog.subjectTitle = currentSubject ? currentSubject.title : ""
-        episodeDialog.subjectCover = currentSubject ? currentSubject.cover : ""
-        episodeDialog.episodeNumber = number
-        episodeDialog.sourceEpisode = sourceNumber
-        episodeDialog.episodeType = item.ep_type
-        episodeDialog.episodeId = item.id
-        episodeDialog.episodeLabel = episodeLabel(item)
-        episodeDialog.titles = subjectTitles()
+        var label = episodeLabel(item)
+        var titles = subjectTitles()
         if (item.ep_type !== 0) {
-            episodeDialog.searchOnOpen = true
-            episodeDialog.open()
+            page.openEpisodeDialog({
+                subjectId: subjectId,
+                subjectTitle: currentSubject ? currentSubject.title : "",
+                subjectCover: currentSubject ? currentSubject.cover : "",
+                episodeNumber: number,
+                sourceEpisode: sourceNumber,
+                episodeType: item.ep_type,
+                episodeId: item.id,
+                episodeLabel: label,
+                titles: titles,
+                searchOnOpen: true
+            })
             return
         }
-        startAutoPlay(number, sourceNumber, episodeDialog.episodeLabel, episodeDialog.titles,
-                      item.id, null, item.ep_type)
+        startAutoPlay(number, sourceNumber, label, titles, item.id, null, item.ep_type)
+    }
+
+    function applyEpisodeDialogConfig() {
+        var dialog = episodeDialogLoader.item
+        var config = page.episodeDialogConfig
+        if (!dialog || !config)
+            return
+        dialog.subjectId = config.subjectId
+        dialog.subjectTitle = config.subjectTitle
+        dialog.subjectCover = config.subjectCover
+        dialog.episodeNumber = config.episodeNumber
+        dialog.sourceEpisode = config.sourceEpisode
+        dialog.episodeType = config.episodeType
+        dialog.episodeId = config.episodeId
+        dialog.episodeLabel = config.episodeLabel
+        dialog.titles = config.titles
+        dialog.searchOnOpen = config.searchOnOpen
+    }
+
+    function openEpisodeDialog(config) {
+        page.episodeDialogConfig = config
+        if (episodeDialogLoader.item) {
+            page.applyEpisodeDialogConfig()
+            episodeDialogLoader.item.open()
+        } else {
+            page.episodeDialogLoaded = true
+        }
     }
 
     function startAutoPlay(number, sourceNumber, label, titles, episodeId, meta, episodeType) {
@@ -1006,17 +1037,18 @@ Item {
         if (!request)
             return
         episodeRequest = request
-        episodeDialog.subjectId = request.subjectId
-        episodeDialog.subjectTitle = request.subjectTitle
-        episodeDialog.subjectCover = request.cover
-        episodeDialog.episodeNumber = request.episode
-        episodeDialog.sourceEpisode = request.sourceEpisode
-        episodeDialog.episodeType = 0
-        episodeDialog.episodeId = request.episodeId || 0
-        episodeDialog.episodeLabel = request.episodeLabel
-        episodeDialog.titles = request.titles
-        episodeDialog.searchOnOpen = false
-        episodeDialog.open()
+        page.openEpisodeDialog({
+            subjectId: request.subjectId,
+            subjectTitle: request.subjectTitle,
+            subjectCover: request.cover,
+            episodeNumber: request.episode,
+            sourceEpisode: request.sourceEpisode,
+            episodeType: 0,
+            episodeId: request.episodeId || 0,
+            episodeLabel: request.episodeLabel,
+            titles: request.titles,
+            searchOnOpen: false
+        })
     }
 
     function markPlaybackWatched(targetSubjectId, episodeId, episodeType) {
@@ -1952,27 +1984,42 @@ Item {
         }
     }
 
-    EpisodeDialog {
-        id: episodeDialog
-        source: page.source
-        backend: page.backend
-        theme: page.playerMode ? playerDialogTheme : pageTheme
-        onPlayRequested: {
-            page.episodeSearchFailed = false
-            page.episodeSearchMessage = ""
-            page.playContext = {
-                subjectId: episodeDialog.subjectId,
-                episode: episodeDialog.episodeNumber,
-                sourceEpisode: episodeDialog.sourceEpisode,
-                episodeType: episodeDialog.episodeType,
-                episodeId: episodeDialog.episodeId,
-                subjectTitle: episodeDialog.subjectTitle,
-                episodeLabel: episodeDialog.episodeLabel,
-                cover: episodeDialog.subjectCover,
-                titles: episodeDialog.titles,
-                playTitle: episodeDialog.playTitle
+    Loader {
+        id: episodeDialogLoader
+        anchors.fill: parent
+        active: page.episodeDialogLoaded
+        sourceComponent: episodeDialogComponent
+        onLoaded: {
+            page.applyEpisodeDialogConfig()
+            item.open()
+        }
+    }
+
+    Component {
+        id: episodeDialogComponent
+
+        EpisodeDialog {
+            id: episodeDialog
+            source: page.source
+            backend: page.backend
+            theme: page.playerMode ? playerDialogTheme : pageTheme
+            onPlayRequested: {
+                page.episodeSearchFailed = false
+                page.episodeSearchMessage = ""
+                page.playContext = {
+                    subjectId: episodeDialog.subjectId,
+                    episode: episodeDialog.episodeNumber,
+                    sourceEpisode: episodeDialog.sourceEpisode,
+                    episodeType: episodeDialog.episodeType,
+                    episodeId: episodeDialog.episodeId,
+                    subjectTitle: episodeDialog.subjectTitle,
+                    episodeLabel: episodeDialog.episodeLabel,
+                    cover: episodeDialog.subjectCover,
+                    titles: episodeDialog.titles,
+                    playTitle: episodeDialog.playTitle
+                }
+                page.playRequested()
             }
-            page.playRequested()
         }
     }
 }
