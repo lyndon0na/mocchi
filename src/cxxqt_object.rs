@@ -89,6 +89,8 @@ pub mod qobject {
         #[qproperty(QString, audio_lang, cxx_name = "audioLang", READ, NOTIFY = changed)]
         #[qproperty(QString, sub_lang, cxx_name = "subLang", READ, NOTIFY = changed)]
         #[qproperty(i32, anime4k, READ, NOTIFY = changed)]
+        #[qproperty(i32, anime4k_effective, cxx_name = "anime4kEffective", READ, NOTIFY = changed)]
+        #[qproperty(QString, anime4k_reason, cxx_name = "anime4kReason", READ, NOTIFY = changed)]
         #[qproperty(bool, auto_mark_watched, cxx_name = "autoMarkWatched", READ, NOTIFY = changed)]
         #[qproperty(bool, local_watch_uncollected, cxx_name = "localWatchUncollected", READ, NOTIFY = changed)]
         #[qproperty(bool, auto_play_next, cxx_name = "autoPlayNext", READ, NOTIFY = changed)]
@@ -489,6 +491,10 @@ pub struct PlayerRust {
     audio_lang: QString,
     sub_lang: QString,
     anime4k: i32,
+    /// 自动档位当前实际生效的档位下标；`-1` 表示当前没有会话 / 尚未判定。
+    anime4k_effective: i32,
+    /// 自动档位降档原因（手动档位为空）。
+    anime4k_reason: QString,
     auto_mark_watched: bool,
     local_watch_uncollected: bool,
     auto_play_next: bool,
@@ -617,6 +623,8 @@ impl Default for PlayerRust {
             audio_lang: QString::from(saved.audio_lang.as_str()),
             sub_lang: QString::from(saved.sub_lang.as_str()),
             anime4k: saved.anime4k.index(),
+            anime4k_effective: -1,
+            anime4k_reason: QString::default(),
             auto_mark_watched: saved.auto_mark_watched,
             local_watch_uncollected: saved.local_watch_uncollected,
             auto_play_next: saved.auto_play_next,
@@ -2370,6 +2378,19 @@ impl PlayerRust {
     /// 轮询 mpv 的实时状态，并记录自然播完的剧集。
     fn poll_mpv(&mut self, effects: &mut TickEffects) -> bool {
         let mut changed = false;
+        // 当前实际档位（自动档位可能被降档）：只在本会话存活期间有效。
+        let (effective, reason) = match embed::anime4k_status() {
+            Some((tier, reason)) if self.has_video => (tier.index(), reason),
+            _ => (-1, String::new()),
+        };
+        if self.anime4k_effective != effective {
+            self.anime4k_effective = effective;
+            changed = true;
+        }
+        if self.anime4k_reason.to_string() != reason {
+            self.anime4k_reason = QString::from(reason.as_str());
+            changed = true;
+        }
         if self.has_video {
             let position = embed::position().unwrap_or(0.0);
             let duration = embed::duration().unwrap_or(0.0);

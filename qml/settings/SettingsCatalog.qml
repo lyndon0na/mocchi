@@ -110,6 +110,7 @@ QtObject {
         { "value": "auto", "label": "自动" }
     ].concat(languageChoices)
     readonly property var anime4kOptions: [
+        { "value": 4, "label": "自动" },
         { "value": 0, "label": "关闭" },
         { "value": 1, "label": "A 高画质" },
         { "value": 2, "label": "B 均衡" },
@@ -203,6 +204,10 @@ QtObject {
             icon: "play",
             summary: function () {
                 var mode = catalog.backend ? catalog.backend.anime4k : 0
+                if (mode === 4) {
+                    var actual = catalog.anime4kActualLabel()
+                    return actual.length > 0 ? "自动（当前 " + actual + "）" : "自动"
+                }
                 return catalog.anime4kLabel(mode)
             },
             groups: [
@@ -706,6 +711,10 @@ QtObject {
     }
 
     function anime4kLabel(mode) {
+        return catalog.anime4kTierLabel(mode)
+    }
+
+    function anime4kTierLabel(mode) {
         for (var i = 0; i < anime4kOptions.length; ++i) {
             if (anime4kOptions[i].value === mode)
                 return anime4kOptions[i].label
@@ -713,7 +722,24 @@ QtObject {
         return "关闭"
     }
 
+    // 当前会话实际生效的档位（自动档位可能被降档）；没有会话时为 ""。
+    function anime4kActualLabel() {
+        if (!catalog.backend)
+            return ""
+        var effective = catalog.backend.anime4kEffective
+        if (effective < 0 || effective === 4)
+            return ""
+        return catalog.anime4kTierLabel(effective)
+    }
+
     function anime4kHint(mode) {
+        if (mode === 4) {
+            var actual = catalog.anime4kActualLabel()
+            var reason = catalog.backend ? String(catalog.backend.anime4kReason || "") : ""
+            if (actual.length > 0)
+                return "当前实际：" + actual + (reason.length > 0 ? " · " + reason : "")
+            return "按输出分辨率与渲染后端自动选档；软件渲染时关闭超分。"
+        }
         if (mode === 1)
             return "1080p 首选，锐化最强，GPU 占用最高。"
         if (mode === 2)

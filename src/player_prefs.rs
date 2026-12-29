@@ -54,6 +54,7 @@ pub struct PlayerPrefs {
     pub muted: bool,
     pub speed: f64,
     /// 内置 Anime4K 档位；旧版 `player.json` 没有这一项时按关闭处理。
+    /// 旧配置里的 off/a/b/c 含义不变，新增的 `auto` 按输出与后端自动选档。
     #[serde(default)]
     pub anime4k: Anime4kMode,
     #[serde(default = "default_true")]
@@ -315,6 +316,54 @@ mod tests {
         assert_eq!(store.prefs().sub_color, settings::DEFAULT_SUB_COLOR);
         assert_eq!(store.prefs().audio_lang, PreferredLanguage::Auto);
         assert_eq!(store.prefs().sub_lang, PreferredLanguage::Auto);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn anime4k_auto_round_trips_while_legacy_values_stay_put() {
+        let dir = std::env::temp_dir().join(format!("ani-prefs-auto-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("player.json");
+
+        // 旧配置里的手动档位（0–3 的语义）原样解码，不会被当成自动。
+        for (stored, expected) in [
+            ("off", Anime4kMode::Off),
+            ("a", Anime4kMode::A),
+            ("b", Anime4kMode::B),
+            ("c", Anime4kMode::C),
+        ] {
+            fs::write(
+                &path,
+                format!(
+                    "{{\"version\":1,\"prefs\":{{\"volume\":80,\"muted\":false,\"speed\":1.0,\
+                     \"anime4k\":\"{stored}\"}}}}"
+                ),
+            )
+            .expect("write");
+            assert_eq!(PlayerPrefsStore::at(path.clone()).prefs().anime4k, expected);
+        }
+
+        fs::write(
+            &path,
+            br#"{"version":1,"prefs":{"volume":80,"muted":false,"speed":1.0,"anime4k":"auto"}}"#,
+        )
+        .expect("write");
+        let mut store = PlayerPrefsStore::at(path.clone());
+        assert_eq!(store.prefs().anime4k, Anime4kMode::Auto);
+
+        store
+            .save(PlayerPrefs {
+                anime4k: Anime4kMode::Auto,
+                ..store.prefs().clone()
+            })
+            .expect("save");
+        assert_eq!(
+            PlayerPrefsStore::at(path.clone()).prefs().anime4k,
+            Anime4kMode::Auto
+        );
+        let text = fs::read_to_string(&path).expect("read");
+        assert!(text.contains("\"anime4k\":\"auto\""), "{text}");
         let _ = fs::remove_dir_all(&dir);
     }
 

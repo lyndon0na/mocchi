@@ -69,6 +69,8 @@ pub(crate) struct Session {
     cache_ranges: Mutex<Vec<(f64, f64)>>,
     /// 代理线程的失败原因；播放失败要把它带给界面，不能只打 stderr。
     proxy_error: Mutex<Option<String>>,
+    /// Anime4K 当前实际生效档位与原因；自动档位降档时给界面展示。
+    anime4k_status: Mutex<(Anime4kMode, String)>,
     /// mpv 的 Wayland 客户端已经发来第一个请求：这时恢复 `WAYLAND_SOCKET` 才安全。
     wayland_connected: AtomicBool,
 }
@@ -296,6 +298,7 @@ impl Session {
             chapters: Mutex::new(Vec::new()),
             cache_ranges: Mutex::new(Vec::new()),
             proxy_error: Mutex::new(None),
+            anime4k_status: Mutex::new((Anime4kMode::Off, String::new())),
             wayland_connected: AtomicBool::new(false),
         }
     }
@@ -478,6 +481,20 @@ impl Session {
             .clone()
     }
 
+    pub(crate) fn set_anime4k_status(&self, tier: Anime4kMode, reason: String) {
+        *self
+            .anime4k_status
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = (tier, reason);
+    }
+
+    fn anime4k_status(&self) -> (Anime4kMode, String) {
+        self.anime4k_status
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
     /// 代理线程失败：记下原因并让 mpv 线程收尾，最终由界面提示条显示。
     pub(crate) fn fail_proxy(&self, reason: String) {
         eprintln!("[ani-qt] 内嵌代理失败：{reason}");
@@ -593,6 +610,15 @@ pub fn start(
     session.set_volume(settings.volume);
     session.set_muted(settings.muted);
     session.set_speed(settings.speed);
+    // 自动档位的实际生效值由 mpv 线程按后端 / 视口算；在它跑起来之前先放
+    // 一个保守占位，界面此刻若读也只会看到「关闭」而不是旧会话的档位。
+    session.set_anime4k_status(
+        match settings.anime4k {
+            Anime4kMode::Auto => Anime4kMode::Off,
+            mode => mode,
+        },
+        String::new(),
+    );
     let proxy_handle = proxy::spawn(Arc::clone(&session), upstream, server)
         .map_err(|err| format!("内嵌播放代理线程启动失败：{err}"))?;
     let guard = WaylandSocketGuard::arm(client);
@@ -754,6 +780,11 @@ pub fn set_anime4k(mode: Anime4kMode) {
     if let Some(session) = current() {
         session.send(Control::SetAnime4k(mode));
     }
+}
+
+/// 当前会话 Anime4K 实际生效档位与原因；没有会话时返回 `None`。
+pub fn anime4k_status() -> Option<(Anime4kMode, String)> {
+    current().map(|session| session.anime4k_status())
 }
 
 /// 当前会话音量（没有会话时 100）。mpv 原生键位改的音量也从这里读。

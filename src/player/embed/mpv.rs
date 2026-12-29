@@ -61,18 +61,47 @@ pub(super) fn run(
         .map(|progress| progress.seconds);
     let mut resume_fallback = None;
 
-    let (mpv, mut current_target, start_applied) =
-        match create_mpv(title, url, &settings, resume_seconds) {
-            Ok(created) => created,
-            Err(err) => {
-                let reason = describe_error(&err);
-                eprintln!("[ani-qt] 内嵌播放器初始化失败：{reason}");
-                notify(StartEvent::Failed(format!(
-                    "内嵌播放器初始化失败：{reason}"
-                )));
-                return;
-            }
-        };
+    let (gpu_context, gpu_api) = gpu_backend(settings.vulkan);
+    let backend = if gpu_api == "vulkan" {
+        anime4k::RenderBackend::Vulkan
+    } else {
+        anime4k::RenderBackend::OpenGL
+    };
+    let software_reason = anime4k::runtime_software_reason(backend);
+    if let Some(reason) = &software_reason {
+        eprintln!("[ani-qt] 检测到软件渲染：{reason}");
+    }
+    let mut anime4k_requested = settings.anime4k;
+    let mut anime4k_ctx = anime4k_context(&session, backend, software_reason.is_some());
+    let decision = anime4k::resolve(anime4k_requested, &anime4k_ctx);
+    let mut anime4k_tier = decision.tier;
+    if anime4k_requested == Anime4kMode::Auto {
+        eprintln!(
+            "[ani-qt] 自动超分 → {}（{}）",
+            anime4k_tier.label(),
+            decision.reason
+        );
+    }
+    session.set_anime4k_status(decision.tier, decision.reason);
+
+    let (mpv, mut current_target, start_applied) = match create_mpv(
+        title,
+        url,
+        &settings,
+        (gpu_context, gpu_api),
+        anime4k_tier,
+        resume_seconds,
+    ) {
+        Ok(created) => created,
+        Err(err) => {
+            let reason = describe_error(&err);
+            eprintln!("[ani-qt] 内嵌播放器初始化失败：{reason}");
+            notify(StartEvent::Failed(format!(
+                "内嵌播放器初始化失败：{reason}"
+            )));
+            return;
+        }
+    };
     if !start_applied {
         resume_fallback = resume_seconds;
     }
@@ -164,7 +193,15 @@ pub(super) fn run(
                     session.set_tracks(track_snapshot(&mpv));
                 }
                 Control::SubtitleStyle(style) => apply_subtitle_style(&mpv, &style),
-                Control::SetAnime4k(mode) => apply_anime4k(&mpv, mode),
+                Control::SetAnime4k(mode) => {
+                    anime4k_requested = mode;
+                    let decision = anime4k::resolve(mode, &anime4k_ctx);
+                    if decision.tier != anime4k_tier {
+                        apply_anime4k(&mpv, decision.tier);
+                        anime4k_tier = decision.tier;
+                    }
+                    session.set_anime4k_status(decision.tier, decision.reason);
+                }
                 Control::SetColorTarget(target) => {
                     if let Some(target) = color::target_update(current_target, target) {
                         apply_color_target(&mpv, target);
@@ -174,6 +211,24 @@ pub(super) fn run(
                 Control::Quit => {
                     let _ = mpv.command("quit", &[]);
                 }
+            }
+        }
+        // 视口 / 窗口尺寸变化（含换屏）后重新评估自动档位；手动档位不受影响。
+        let ctx = anime4k_context(&session, backend, software_reason.is_some());
+        if ctx != anime4k_ctx {
+            anime4k_ctx = ctx;
+            if anime4k_requested == Anime4kMode::Auto {
+                let decision = anime4k::resolve(anime4k_requested, &ctx);
+                if decision.tier != anime4k_tier {
+                    eprintln!(
+                        "[ani-qt] 自动超分 → {}（{}）",
+                        decision.tier.label(),
+                        decision.reason
+                    );
+                    apply_anime4k(&mpv, decision.tier);
+                    anime4k_tier = decision.tier;
+                }
+                session.set_anime4k_status(decision.tier, decision.reason);
             }
         }
         // 只有 mpv 的客户端真的连上代理（发来第一个请求），WAYLAND_SOCKET
@@ -543,6 +598,8 @@ fn create_mpv(
     title: &str,
     url: &str,
     settings: &SessionSettings,
+    gpu: (&str, &str),
+    anime4k_tier: Anime4kMode,
     start_at: Option<u64>,
 ) -> Result<(Mpv, Option<color::ColorTarget>, bool), libmpv2::Error> {
     let user_conf = settings.conf.as_deref().map(conf::Parsed::load);
@@ -573,7 +630,7 @@ fn create_mpv(
                 }
             }
         }
-        let (gpu_context, gpu_api) = gpu_backend(settings.vulkan);
+        let (gpu_context, gpu_api) = gpu;
         for (name, value) in [
             ("vo", "gpu-next"),
             ("gpu-context", gpu_context),
@@ -671,11 +728,11 @@ fn create_mpv(
             }
         }
         // 内置预设开启时覆盖 embed-mpv.conf 的 glsl-shaders；关闭时保留用户配置。
-        match anime4k::option_value(settings.anime4k) {
+        match anime4k::option_value(anime4k_tier) {
             Ok(Some(value)) => {
                 // 着色器坏掉只应「没有效果」，不能连带把视频也拦下来。
                 match init.set_option("glsl-shaders", value.as_str()) {
-                    Ok(()) => eprintln!("[ani-qt] 内置 {} 已启用", settings.anime4k.label()),
+                    Ok(()) => eprintln!("[ani-qt] 内置 {} 已启用", anime4k_tier.label()),
                     Err(err) => eprintln!("[ani-qt] 内置 Anime4K 设置失败：{err}"),
                 }
             }
@@ -912,6 +969,41 @@ fn gpu_backend(use_vulkan: bool) -> (&'static str, &'static str) {
     }
     eprintln!("[ani-qt] 内嵌播放渲染后端：{}", backend.1);
     backend
+}
+
+/// 自动选档所需的当前输出尺寸：视口逻辑尺寸 × devicePixelRatio。
+///
+/// 视口尚未到达时宽高为 0，由 [`anime4k::resolve`] 按 1080p 默认处理，
+/// 视口到达后 mpv 事件循环会再算一次。
+fn anime4k_context(
+    session: &Session,
+    backend: anime4k::RenderBackend,
+    software: bool,
+) -> anime4k::AutoContext {
+    let viewport = *session
+        .viewport
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let to_pixels = |logical: i32, scale: f64| -> u32 {
+        let value = (f64::from(logical) * scale).round();
+        if value.is_finite() {
+            value.clamp(0.0, f64::from(u32::MAX)) as u32
+        } else {
+            0
+        }
+    };
+    let (output_width, output_height) = viewport.map_or((0, 0), |viewport| {
+        (
+            to_pixels(viewport.width, viewport.scale),
+            to_pixels(viewport.height, viewport.scale),
+        )
+    });
+    anime4k::AutoContext {
+        output_width,
+        output_height,
+        backend,
+        software,
+    }
 }
 
 fn parse_gpu_backend(

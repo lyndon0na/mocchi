@@ -853,6 +853,18 @@ Item {
         return (Number(value) / 100).toFixed(2).replace(/\.?0+$/, "") + "×"
     }
 
+    function anime4kTierLabel(mode) {
+        if (mode === 0)
+            return "关闭"
+        if (mode === 1)
+            return "A 高画质"
+        if (mode === 2)
+            return "B 均衡"
+        if (mode === 3)
+            return "C 轻量"
+        return "自动"
+    }
+
     function chapterLabel(chapter, index) {
         if (!chapter)
             return ""
@@ -3245,6 +3257,21 @@ Item {
         }
 
         PlayerMenuSeparator {}
+
+        PlayerMenuItem {
+            text: page.backend.anime4k === 4 && page.backend.anime4kEffective >= 0
+                ? "超分：自动 · 当前 " + page.anime4kTierLabel(page.backend.anime4kEffective)
+                : "超分：自动"
+            checkable: true
+            checked: page.backend.anime4k === 4
+            onTriggered: page.backend.setAnime4k(4)
+        }
+
+        PlayerMenuItem {
+            visible: page.backend.anime4k === 4 && page.backend.anime4kReason.length > 0
+            enabled: false
+            text: page.backend.anime4k === 4 ? page.backend.anime4kReason : ""
+        }
 
         PlayerMenuItem {
             text: "超分：关闭"
