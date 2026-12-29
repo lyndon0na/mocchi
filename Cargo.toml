@@ -6,10 +6,10 @@ edition = "2021"
 license = "GPL-3.0-or-later"
 
 [dependencies]
-mocchi-bt = { path = "mocchi-bt" }
-mocchi-pikpak = { path = "mocchi-pikpak" }
-mocchi-source = { path = "mocchi-source" }
-mocchi-xdg = { path = "mocchi-xdg" }
+mocchi-bt = { path = "crates/mocchi-bt" }
+mocchi-pikpak = { path = "crates/mocchi-pikpak" }
+mocchi-source = { path = "crates/mocchi-source" }
+mocchi-xdg = { path = "crates/mocchi-xdg" }
 ashpd = "0.11"
 cxx = "1"
 cxx-qt = "0.10"
@@ -48,7 +48,13 @@ tempfile = "3"
 cxx-qt-build = "0.10"
 
 [workspace]
-members = ["mocchi-bt", "mocchi-pikpak", "mocchi-sniff", "mocchi-source", "mocchi-xdg"]
+members = [
+    "crates/mocchi-bt",
+    "crates/mocchi-pikpak",
+    "crates/mocchi-sniff",
+    "crates/mocchi-source",
+    "crates/mocchi-xdg",
+]
 resolver = "2"
 
 [patch.crates-io]

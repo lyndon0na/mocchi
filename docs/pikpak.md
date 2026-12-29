@@ -1,7 +1,7 @@
 # PikPak
 
 本文说明应用层的 PikPak 账号与秒传取链。底层封装、端点与真实账号测试见
-[`mocchi-pikpak/README.md`](../mocchi-pikpak/README.md)，BT 行为见
+[`crates/mocchi-pikpak/README.md`](../crates/mocchi-pikpak/README.md)，BT 行为见
 [`bt.md`](bt.md)。
 
 ## 账号

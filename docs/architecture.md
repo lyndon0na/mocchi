@@ -72,7 +72,7 @@ mocchi-source   mocchi-pikpak   mocchi-bt
 | `src/pikpak/worker.rs` | 单线程 PikPak 服务：账号会话、播放取链、刷新直链 |
 | `src/pikpak/stream.rs` | PikPak 本地多连接 Range 代理 |
 | `src/player/embed/` | 进程内 libmpv、Wayland 代理、视频帧、字幕与 Anime4K |
-| `mocchi-sniff/` | 独立 QtWebEngine 嗅探 helper：在 `QGuiApplication` 前初始化 WebEngine，串行处理嗅探请求并清理页面 / profile |
+| `crates/mocchi-sniff/` | 独立 QtWebEngine 嗅探 helper：在 `QGuiApplication` 前初始化 WebEngine，串行处理嗅探请求并清理页面 / profile |
 | `cpp/` | Wayland presenter、视频 sub-surface、图片缓存、平台适配 |
 | `qml/` | 页面、通用控件与播放器控制层 |
 
@@ -177,14 +177,14 @@ SubjectPage 选定集数
 20 秒预算，超时返回其它站点已拿到的结果；候选标题会剔除字幕组 / 元数据后做
 完整别名匹配。
 
-Kazumi 规则由 `mocchi-source/src/kazumi.rs` 按规则 JSON 的 `searchMode` /
-`chapterMode` 走 XPath 或 API 路径；`mocchi-source/src/kazumi_import.rs` 只负责
+Kazumi 规则由 `crates/mocchi-source/src/kazumi.rs` 按规则 JSON 的 `searchMode` /
+`chapterMode` 走 XPath 或 API 路径；`crates/mocchi-source/src/kazumi_import.rs` 只负责
 规则 JSON / `kazumi://` 链接 / 规则仓库目录的解析与抓取，不内置站点或默认
 仓库。规则插件和仓库订阅记录写入 `source-kazumi-plugins.json`，启动时注册到
 全局 `source_ref` 表（`kz:<id>`，`factory_id = "kazumi"`）；订阅总开关与规则
 开关共同决定规则是否参与搜索。
 
-Animeko 订阅由 `mocchi-source/src/subscription.rs` 解析 `schemaVersion ≤ 2` 的
+Animeko 订阅由 `crates/mocchi-source/src/subscription.rs` 解析 `schemaVersion ≤ 2` 的
 JSON（包括旧格式 `exportedMediaSourceDataList.mediaSources`），按 `factoryId`
 构建 `rss` / `json-api` / `web-selector` provider；未知工厂或过高版本只会让
 对应源不可用，不会阻断其它源。订阅记录写入 `source-subscriptions.json`，启动
@@ -216,7 +216,7 @@ stdin/stdout 的 JSON 行协议发送带 `id` 的嗅探请求。helper 在创建
 解除 interceptor 并删除临时 profile。客户端按 `id` 关联结果，处理重复请求、
 超时取消、helper 崩溃 / 非零退出与按需重启；helper 的 Qt / WebEngine 日志固定
 写入 stderr，协议 stdout 由独立描述符独占。`json-api` 直接走声明式 HTTP 请求，
-不使用 WebView。播放页入口地址与请求头由 `mocchi-source/src/stream.rs` 的
+不使用 WebView。播放页入口地址与请求头由 `crates/mocchi-source/src/stream.rs` 的
 `PlaybackPageRequest` 统一准备，静态解析与 WebView 嗅探使用同一份信息。
 
 自动选源的状态机在 `PlayerRust::AutoPlan`：

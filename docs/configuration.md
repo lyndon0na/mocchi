@@ -120,7 +120,7 @@ cargo test -p mocchi-bt
   `$XDG_CACHE_HOME/mocchi/pikpak/file-ids.json`）
 - `MOCHI_PIKPAK_STREAM=0`：关闭本地多连接代理，直接把 PikPak 直链交给 mpv
 - `MOCHI_PIKPAK_*`：覆盖 PikPak 端点与客户端身份，见
-  [`mocchi-pikpak/README.md`](../mocchi-pikpak/README.md)
+  [`crates/mocchi-pikpak/README.md`](../crates/mocchi-pikpak/README.md)
 - `MOCHI_CACHE_DIR`：覆盖 Bangumi API / 会话快照 / AniList 缓存根目录（默认
   `$XDG_CACHE_HOME/mocchi/bangumi/v1`）
 - `MOCHI_BT_CACHE_DIR`：BT 与字幕缓存根目录（默认 `$XDG_CACHE_HOME/mocchi`）

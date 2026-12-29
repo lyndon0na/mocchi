@@ -118,7 +118,7 @@ union）；API 配置支持 GET / POST、请求头、模板变量以及受限 JS
 `player_aaaa` 播放器配置解码和 HLS 优先。`kazumi_media` 本身只做静态 HTTP
 解析、不执行页面脚本；静态页面找不到媒体地址时，由应用层经
 `src/stream_webview.rs` 按需启动独立 `mocchi-sniff` helper
-（`mocchi-sniff/cpp/stream_webview.cpp`），用临时无头 QtWebEngine 页面继续做
+（`crates/mocchi-sniff/cpp/stream_webview.cpp`），用临时无头 QtWebEngine 页面继续做
 通用嗅探，`web-selector` 复用同一路径。
 
 ## Animeko 订阅与流媒体
@@ -146,7 +146,7 @@ union）；API 配置支持 GET / POST、请求头、模板变量以及受限 JS
 `kazumi` 与 `web-selector` 的静态播放页解析共用 `stream::PlaybackPageRequest`
 准备的入口页与请求头。模块内只做静态 HTTP 解析，不执行页面 JavaScript；静态
 页面找不到媒体地址时，由应用层（根 crate 的 `src/stream_registry.rs`、
-`src/stream_webview.rs` 与独立 workspace crate `mocchi-sniff/`）按需启动 helper，
+`src/stream_webview.rs` 与独立 workspace crate `crates/mocchi-sniff/`）按需启动 helper，
 用临时无头 QtWebEngine 页面继续做通用嗅探（fetch / XHR 的 `#EXTM3U`、
 `<video>` / `<source>` / `<iframe>` 与媒体请求拦截）。嗅探不内置站点规则，
 也不执行规则 JSON 中的任意脚本；需要人工验证码或其它浏览器交互的站点仍会返回

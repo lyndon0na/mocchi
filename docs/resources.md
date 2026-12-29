@@ -1,7 +1,7 @@
 # 选集与资源搜索
 
 本文说明番剧选集后如何搜源和自动选源。资源搜索由 `mocchi-source` 负责，底层用法与
-边界见 [`mocchi-source/README.md`](../mocchi-source/README.md)。
+边界见 [`crates/mocchi-source/README.md`](../crates/mocchi-source/README.md)。
 
 ## 从集数进入
 

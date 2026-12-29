@@ -195,11 +195,11 @@ qml/dialogs/                        弹窗
 qml/components/                     通用组件
 qml/{home,subject,player,downloads}/  各功能域组件
 cpp/                                Wayland subsurface、mpv 嵌入与平台适配
-mocchi-bt/                          librqbit 按需串流与本地 Range 服务
-mocchi-pikpak/                      磁力解析、秒传与取链
-mocchi-sniff/                       按需启动的 QtWebEngine 无头嗅探 helper
-mocchi-source/                      多站 RSS 聚合、Kazumi 规则、Animeko 订阅与流媒体解析
-mocchi-xdg/                         XDG Base Directory 路径解析
+crates/mocchi-bt/                   librqbit 按需串流与本地 Range 服务
+crates/mocchi-pikpak/               磁力解析、秒传与取链
+crates/mocchi-sniff/                按需启动的 QtWebEngine 无头嗅探 helper
+crates/mocchi-source/               多站 RSS 聚合、Kazumi 规则、Animeko 订阅与流媒体解析
+crates/mocchi-xdg/                  XDG Base Directory 路径解析
 ```
 
 根 crate 依赖三个业务 crate 与 `mocchi-xdg`，这些 crate 不反向依赖界面或 QML。

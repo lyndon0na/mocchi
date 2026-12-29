@@ -1,7 +1,7 @@
 # BT 播放与后台下载
 
 本文说明 BT 播放、选集与后台下载行为。底层实现、配置和验证见
-[`mocchi-bt/README.md`](../mocchi-bt/README.md)。
+[`crates/mocchi-bt/README.md`](../crates/mocchi-bt/README.md)。
 
 ## 开始播放
 
