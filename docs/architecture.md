@@ -224,10 +224,18 @@ QtWebEngine 页面：脚本只做通用 hook（fetch / XHR 的 `#EXTM3U` 响应�
 下发给界面标灰禁用；自动切换、`playNextSource` 和手动 `playSource` 都会跳过，
 切换剧集或重新开播的新计划会清空，`previewSources` 重搜同一集时保留已有标记。
 
-内置 BT 搜源全部关闭时，流媒体搜索进入渐进模式：首个候选快照到达就调用
-`playBest` 开播，后续 `Partial` 快照通过 `updateAutoSources` 追加进 `AutoPlan`。
-搜索未结束时若已尝试的候选全部失败，状态机停在 `Stopped` 等待新候选，而不是
-直接报错；最终搜索结束后再按剩余候选顺序尝试。手动选源同样会关闭自动切换。
+自动选源按 `source-prefs.json` 的播放优先级分成两个搜索阶段。`Source` 的
+`searchScoped` 支持 `stream`（只查 Kazumi / Animeko 流媒体源）、`bt`（只查内置
+BT 源）和 `all`（手动换源面板使用）；搜索缓存键也包含这个范围。流媒体优先先搜
+`stream`，全部线路都失败且该阶段搜索结束后才搜 `bt`；BT 优先顺序相反，不会在
+开播前同时查询两类来源。
+
+每个阶段内部采用渐进模式：首个候选快照到达就调用 `playBest` 开播，后续
+`Partial` 快照通过 `updateAutoSources` 更新 `AutoPlan`。搜索未结束时若已尝试的
+候选全部失败，状态机停在 `Stopped` 等待新候选；当前阶段候选全部失败且
+`search_pending` 为 false 时，`autoExhausted` 置位，QML 才启动另一阶段搜索。
+`update_auto_sources` 会按最新优先级与番剧样本重新排序候选，同时保留当前候选。
+手动选源同样会关闭自动切换；手动换源面板的 `search` 仍使用 `all` 范围。
 
 ### 5.4 PikPak 取链
 
@@ -342,7 +350,8 @@ QML 只画控制条、标题、加载环等 2D 内容；窗口背景透明，视
 | 文件 | 内容 |
 | --- | --- |
 | `player.json` | 音量、静音、倍速、字幕样式、语言偏好等 |
-| `source-prefs.json` | 内置源总开关与站点开关、扩展源总开关 |
+| `source-prefs.json` | 内置源总开关与站点开关、扩展源总开关、来源优先级 |
+| `stream-scores.json` | 按番剧与流媒体线路记录的平均实测码率、播放次数、失败次数与最近失败时间；v2 起样本键包含 `subject_id` |
 | `source-kazumi-plugins.json` | Kazumi 规则插件、仓库订阅、启用状态与最近错误 |
 | `source-subscriptions.json` | Animeko 订阅地址、成功快照、源开关与最近错误 |
 

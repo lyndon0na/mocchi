@@ -228,6 +228,7 @@ pub(super) fn run(
                 }
                 session.set_tracks(track_snapshot(&mpv));
                 session.set_chapters(chapter_snapshot(&mpv));
+                set_video_bitrate(&mpv, &session);
                 ready = true;
                 inhibitor.set_active(!session.is_paused());
                 notify(StartEvent::Ready {
@@ -257,6 +258,12 @@ pub(super) fn run(
                 }
                 ("mute", PropertyData::Flag(muted)) => session.set_muted(muted),
                 ("speed", PropertyData::Double(speed)) => session.set_speed(speed),
+                ("video-bitrate", PropertyData::Double(bits_per_second)) => {
+                    session.set_video_bitrate_bps(bits_per_second);
+                }
+                ("video-bitrate", PropertyData::Int64(bits_per_second)) => {
+                    session.set_video_bitrate_bps(bits_per_second as f64);
+                }
                 // 缓冲 / 跳转 / 起播前核心空闲：界面据此显示加载环，而不是停在旧画面。
                 ("paused-for-cache", PropertyData::Flag(buffering)) => {
                     session.set_paused_for_cache(buffering);
@@ -728,6 +735,7 @@ fn create_mpv(
         ("seeking", Format::Flag),
         ("core-idle", Format::Flag),
         ("eof-reached", Format::Flag),
+        ("video-bitrate", Format::Double),
     ]
     .into_iter()
     .enumerate()
@@ -735,6 +743,38 @@ fn create_mpv(
         mpv.observe_property(name, format, index as u64 + 1)?;
     }
     Ok((mpv, preferred, start_applied))
+}
+
+fn set_video_bitrate(mpv: &Mpv, session: &Session) {
+    if let Ok(value) = mpv.get_property::<f64>("video-bitrate") {
+        session.set_video_bitrate_bps(value);
+        return;
+    }
+    if let Ok(value) = mpv.get_property::<i64>("video-bitrate") {
+        session.set_video_bitrate_bps(value as f64);
+        return;
+    }
+    let count: i64 = mpv.get_property("track-list/count").unwrap_or(0);
+    for index in 0..count.max(0) {
+        let is_video = mpv
+            .get_property::<String>(&format!("track-list/{index}/type"))
+            .is_ok_and(|kind| kind == "video");
+        let is_selected = mpv
+            .get_property::<bool>(&format!("track-list/{index}/selected"))
+            .unwrap_or(false);
+        if !is_video || !is_selected {
+            continue;
+        }
+        let property = format!("track-list/{index}/demux-bitrate");
+        if let Ok(value) = mpv.get_property::<f64>(&property) {
+            session.set_video_bitrate_bps(value);
+            return;
+        }
+        if let Ok(value) = mpv.get_property::<i64>(&property) {
+            session.set_video_bitrate_bps(value as f64);
+            return;
+        }
+    }
 }
 
 /// 把流媒体解析出的请求头映射成 mpv 选项；丢弃空名、控制字符和非法字段，

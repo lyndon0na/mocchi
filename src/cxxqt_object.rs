@@ -28,7 +28,8 @@ use crate::player::subtitles::{SubtitleAssets, SubtitleSlot};
 use crate::player::{EndReason, PlaybackExtras, StartEvent};
 use crate::player_prefs::{kbps_to_bps, PlayerPrefs, PlayerPrefsStore};
 use crate::session::download::Cancel;
-use crate::source_plan::{self, PlannedSource};
+use crate::source_plan::{self, PlanPreferences, PlannedSource};
+use crate::stream_scores::StreamScoreStore;
 
 /// 取链阶段长时间没有进展就回退 BT，避免界面无限停在加载状态。
 const PIKPAK_RESOLVE_TIMEOUT: Duration = Duration::from_secs(75);
@@ -44,6 +45,9 @@ const STREAM_RESOLVE_TIMEOUT: Duration = Duration::from_secs(45);
 const MIN_PLAUSIBLE_STREAM_DURATION: f64 = 15.0;
 /// 自动播放最多保留的候选数，手动换源也受这个上限约束。
 const AUTO_PLAN_LIMIT: usize = 6;
+/// 码率样本至少覆盖这么久的有效播放才参与排序，避免起播缓冲和短暂试看污染数据。
+const STREAM_SCORE_MIN_PLAYED_SECONDS: f64 = 30.0;
+const STREAM_SCORE_MIN_SAMPLE_SECONDS: f64 = 10.0;
 /// PikPak 串流的前向 demuxer 缓存：够覆盖网络抖动，又不会预取几分钟。
 const PIKPAK_DEMUXER_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// PikPak 串流允许回退的 demuxer 缓存。
@@ -112,6 +116,7 @@ pub mod qobject {
         #[qproperty(QString, home_hidden_json, cxx_name = "homeHiddenJson", READ, NOTIFY = changed)]
         #[qproperty(bool, can_try_next_source, cxx_name = "canTryNextSource", READ, NOTIFY = changed)]
         #[qproperty(QString, sources_json, cxx_name = "sourcesJson", READ, NOTIFY = changed)]
+        #[qproperty(bool, auto_exhausted, cxx_name = "autoExhausted", READ, NOTIFY = changed)]
         #[qproperty(QString, resource_name, cxx_name = "resourceName", READ, NOTIFY = changed)]
         type Player = super::PlayerRust;
 
@@ -524,6 +529,7 @@ pub struct PlayerRust {
     home_hidden: crate::home_hidden::HomeHiddenStore,
     can_try_next_source: bool,
     sources_json: QString,
+    auto_exhausted: bool,
     auto_plan: Option<AutoPlan>,
     auto_probe_generation: u64,
     history: HistoryStore,
@@ -542,7 +548,20 @@ pub struct PlayerRust {
     stream_deadline: Option<Instant>,
     /// 流媒体已取到直链并启动 mpv，但尚未收到 Ready；加载层保持“准备播放”。
     preparing: bool,
+    stream_observation: Option<StreamObservation>,
     initial_path: String,
+}
+
+#[derive(Debug)]
+struct StreamObservation {
+    subject_id: i32,
+    source_ref: String,
+    channel: String,
+    resolution: String,
+    played_seconds: f64,
+    sample_seconds: f64,
+    bitrate_integral: f64,
+    last_tick: Instant,
 }
 
 struct StreamResolveEvent {
@@ -633,6 +652,7 @@ impl Default for PlayerRust {
             home_hidden,
             can_try_next_source: false,
             sources_json: QString::from("[]"),
+            auto_exhausted: false,
             auto_plan: None,
             auto_probe_generation: 0,
             history,
@@ -648,6 +668,7 @@ impl Default for PlayerRust {
             stream_resolving: false,
             stream_deadline: None,
             preparing: false,
+            stream_observation: None,
             initial_path: std::env::args().nth(1).unwrap_or_default(),
         }
     }
@@ -915,6 +936,7 @@ fn subtitle_style(rust: &PlayerRust) -> embed::SubtitleStyle {
 impl PlayerRust {
     /// 初始化一次新会话的可见状态，并推进 mpv 事件代次。
     fn begin_session(&mut self, mut context: PlaybackContext, start: SessionStart) -> u64 {
+        self.finish_stream_observation();
         if context.meta.resource_title.trim().is_empty() {
             context.meta.resource_title = resource_display_name(&context.meta.source);
         }
@@ -954,7 +976,106 @@ impl PlayerRust {
         self.stream_resolving = false;
         self.stream_deadline = None;
         self.preparing = false;
+        self.stream_observation = ani_source::decode_stream_uri(&meta.source).and_then(|stream| {
+            let source_ref = stream.source_ref.trim().to_owned();
+            if source_ref.is_empty() {
+                return None;
+            }
+            Some(StreamObservation {
+                subject_id: meta.subject_id,
+                source_ref,
+                channel: stream.channel.trim().to_owned(),
+                resolution: stream.resolution.trim().to_owned(),
+                played_seconds: 0.0,
+                sample_seconds: 0.0,
+                bitrate_integral: 0.0,
+                last_tick: Instant::now(),
+            })
+        });
         self.embed_generation
+    }
+
+    fn observe_stream_playback(&mut self) {
+        let now = Instant::now();
+        let Some(observation) = self.stream_observation.as_mut() else {
+            return;
+        };
+        let elapsed = now
+            .duration_since(observation.last_tick)
+            .as_secs_f64()
+            .clamp(0.0, 1.0);
+        observation.last_tick = now;
+        if !self.has_video || !self.playing || self.paused || self.buffering {
+            return;
+        }
+        observation.played_seconds += elapsed;
+        if let Some(bitrate_kbps) = embed::video_bitrate_kbps() {
+            observation.sample_seconds += elapsed;
+            observation.bitrate_integral += bitrate_kbps * elapsed;
+        }
+        if let Some(resolution) = embed::tracks()
+            .into_iter()
+            .find(|track| track.kind == embed::TrackKind::Video && track.selected)
+            .and_then(|track| track.resolution)
+        {
+            observation.resolution = resolution;
+        }
+    }
+
+    fn finish_stream_observation(&mut self) {
+        let Some(observation) = self.stream_observation.take() else {
+            return;
+        };
+        if observation.played_seconds < STREAM_SCORE_MIN_PLAYED_SECONDS
+            || observation.sample_seconds < STREAM_SCORE_MIN_SAMPLE_SECONDS
+        {
+            return;
+        }
+        let bitrate_kbps = observation.bitrate_integral / observation.sample_seconds;
+        let mut store = StreamScoreStore::new();
+        if let Err(error) = store.record(
+            observation.subject_id,
+            &observation.source_ref,
+            &observation.channel,
+            bitrate_kbps,
+            &observation.resolution,
+        ) {
+            eprintln!("[ani-qt] 写入流媒体码率样本失败：{error}");
+        }
+    }
+
+    fn record_current_stream_failure(&mut self) {
+        let route = self
+            .stream_observation
+            .take()
+            .map(|observation| {
+                (
+                    observation.subject_id,
+                    observation.source_ref,
+                    observation.channel,
+                )
+            })
+            .or_else(|| {
+                self.current.as_ref().and_then(|context| {
+                    ani_source::decode_stream_uri(&context.meta.source).and_then(|stream| {
+                        let source_ref = stream.source_ref.trim().to_owned();
+                        (!source_ref.is_empty()).then(|| {
+                            (
+                                context.meta.subject_id,
+                                source_ref,
+                                stream.channel.trim().to_owned(),
+                            )
+                        })
+                    })
+                })
+            });
+        let Some((subject_id, source_ref, channel)) = route else {
+            return;
+        };
+        let mut store = StreamScoreStore::new();
+        if let Err(error) = store.record_failure(subject_id, &source_ref, &channel) {
+            eprintln!("[ani-qt] 写入流媒体失败样本失败：{error}");
+        }
     }
 
     fn save_prefs(&mut self) {
@@ -1025,6 +1146,7 @@ impl PlayerRust {
         let seconds = duration.round().max(0.0) as u64;
         let reason = format!("流媒体片源异常（视频仅 {seconds} 秒）");
         eprintln!("[ani-qt] {reason}，跳过该候选");
+        self.record_current_stream_failure();
         embed::stop();
         // 让当前批次中旧会话剩下的 Progress / Stopped 事件全部失效。
         self.embed_generation = self.embed_generation.wrapping_add(1);
@@ -1113,6 +1235,7 @@ impl PlayerRust {
         self.auto_probe_generation = 0;
         self.can_try_next_source = false;
         self.sources_json = QString::from("[]");
+        self.auto_exhausted = false;
     }
 
     /// 标记当前播放候选为失败的流媒体源，供界面标灰并阻止再次选择。
@@ -1774,6 +1897,8 @@ impl PlayerRust {
                     changed = true;
                 }
                 StartEvent::Failed(reason) => {
+                    self.finish_stream_observation();
+                    self.record_current_stream_failure();
                     let auto_start_failed = self
                         .auto_plan
                         .as_ref()
@@ -1801,6 +1926,7 @@ impl PlayerRust {
                     changed = true;
                 }
                 StartEvent::Stopped { progress, end } => {
+                    self.finish_stream_observation();
                     let observed_duration = progress
                         .map(|progress| progress.duration as f64)
                         .unwrap_or(self.duration);
@@ -1833,6 +1959,8 @@ impl PlayerRust {
                         if let Some(meta) = meta {
                             effects.ended.push(meta);
                         }
+                    } else if end != EndReason::Stopped {
+                        self.record_current_stream_failure();
                     }
                     if let Some(session) = self.bt.take() {
                         session.stop();
@@ -1970,6 +2098,7 @@ impl PlayerRust {
                             }
                         }
                         Err(reason) => {
+                            self.record_current_stream_failure();
                             self.has_video = false;
                             self.preparing = false;
                             self.buffering = false;
@@ -1988,6 +2117,7 @@ impl PlayerRust {
                     }
                 }
                 Err(reason) => {
+                    self.record_current_stream_failure();
                     self.has_video = false;
                     self.preparing = false;
                     self.buffering = false;
@@ -2049,6 +2179,7 @@ impl PlayerRust {
             self.resolving = false;
             self.resolve_status = QString::default();
             self.resolve_deadline = None;
+            self.record_current_stream_failure();
             self.current = None;
             self.has_video = false;
             self.buffering = false;
@@ -2122,6 +2253,7 @@ impl PlayerRust {
             self.bt_picker_json = QString::default();
             self.bt_picker_hint = 0.0;
             self.bt_picker_visible = false;
+            self.record_current_stream_failure();
             self.current = None;
             self.pikpak_proxy.take();
             self.has_video = false;
@@ -2263,6 +2395,7 @@ impl PlayerRust {
                 }
                 changed = true;
             }
+            self.observe_stream_playback();
         }
         changed
     }
@@ -2362,6 +2495,7 @@ impl qobject::Player {
     fn reset_session(mut self: Pin<&mut Self>) {
         {
             let mut rust = self.as_mut().rust_mut();
+            rust.finish_stream_observation();
             rust.flush_progress(false);
             rust.current = None;
             rust.cancel_pikpak();
@@ -2647,10 +2781,15 @@ impl qobject::Player {
         cover: QString,
         episode_id: i32,
     ) {
-        let candidates = source_plan::plan(&releases_json.to_string(), AUTO_PLAN_LIMIT);
+        let candidates = source_plan::plan_with_preferences(
+            &releases_json.to_string(),
+            AUTO_PLAN_LIMIT,
+            &PlanPreferences::configured(subject_id),
+        );
         if candidates.is_empty() {
             let mut rust = self.as_mut().rust_mut();
             rust.clear_auto();
+            rust.auto_exhausted = true;
             rust.error = QString::from("没有可用的资源候选");
             rust.status = QString::from("资源不可用");
             drop(rust);
@@ -2674,9 +2813,18 @@ impl qobject::Player {
         base.meta.source_episode = candidates[0]
             .episode
             .or_else(|| source_episode_hint(source_episode));
+        // 本地缓存与 PikPak 探测只作用于当前优先来源类型，不能借缓存跳过优先级。
+        let leading_is_stream = candidates
+            .first()
+            .is_some_and(|candidate| ani_source::is_stream_uri(&candidate.source));
+        let top_group_end = candidates
+            .iter()
+            .position(|candidate| ani_source::is_stream_uri(&candidate.source) != leading_is_stream)
+            .unwrap_or(candidates.len());
+        let top_candidates = &candidates[..top_group_end];
         // 按候选顺序找第一条本地已完整缓存的资源；命中就不必再探测 PikPak，
         // 也不该因为探测结果换成另一条需要重新取链的候选。
-        let cached_index = candidates.iter().position(|candidate| {
+        let cached_index = top_candidates.iter().position(|candidate| {
             candidate.prefer_pikpak
                 && has_complete_cache(
                     &candidate.source,
@@ -2689,7 +2837,7 @@ impl qobject::Player {
         let probe_indices = if !pikpak_enabled || cached_index.is_some() {
             Vec::new()
         } else {
-            candidates
+            top_candidates
                 .iter()
                 .enumerate()
                 .filter(|(_, candidate)| candidate.prefer_pikpak)
@@ -2791,7 +2939,11 @@ impl qobject::Player {
         cover: QString,
         episode_id: i32,
     ) {
-        let candidates = source_plan::plan(&releases_json.to_string(), AUTO_PLAN_LIMIT);
+        let candidates = source_plan::plan_with_preferences(
+            &releases_json.to_string(),
+            AUTO_PLAN_LIMIT,
+            &PlanPreferences::configured(subject_id),
+        );
         if candidates.is_empty() {
             self.as_mut().notify();
             return;
@@ -2850,6 +3002,7 @@ impl qobject::Player {
                 failed_keys,
                 current_key: playing_key,
             });
+            rust.auto_exhausted = false;
             rust.refresh_auto_props();
         }
         self.as_mut().notify();
@@ -2881,6 +3034,7 @@ impl qobject::Player {
                     .or_else(|| episode_number(context.meta.episode));
                 (candidate, context)
             };
+            rust.auto_exhausted = false;
             let route = PlaybackRoute::choose(&candidate.source, candidate.prefer_pikpak)
                 .normalized(&candidate.source, rust.pikpak_enabled);
             // 完整缓存命中的候选直接走 BT，PikPak 只服务没缓存的资源。
@@ -2952,7 +3106,7 @@ impl qobject::Player {
         enum Action {
             Start(usize),
             Waiting,
-            Stopped,
+            Stopped(bool),
         }
         let action = {
             let mut rust = self.as_mut().rust_mut();
@@ -2978,21 +3132,23 @@ impl qobject::Player {
                     } else {
                         plan.phase = AutoPhase::Stopped;
                         plan.stage_deadline = None;
-                        Action::Stopped
+                        Action::Stopped(true)
                     }
                 } else {
                     plan.phase = AutoPhase::Stopped;
                     plan.stage_deadline = None;
-                    Action::Stopped
+                    Action::Stopped(false)
                 }
             };
             match next_action {
                 Action::Start(index) => {
+                    rust.auto_exhausted = false;
                     rust.error = QString::default();
                     rust.status = QString::from(format!("{reason}，正在尝试下一个资源…").as_str());
                     Action::Start(index)
                 }
                 Action::Waiting => {
+                    rust.auto_exhausted = false;
                     rust.refresh_auto_props();
                     rust.error = QString::from(reason.as_str());
                     rust.resolve_status = QString::from("当前资源不可用，继续检索其他来源…");
@@ -3001,13 +3157,14 @@ impl qobject::Player {
                     rust.resolve_deadline = None;
                     Action::Waiting
                 }
-                Action::Stopped => {
+                Action::Stopped(exhausted) => {
+                    rust.auto_exhausted = exhausted;
                     rust.refresh_auto_props();
                     rust.error = QString::from(reason.as_str());
                     rust.status = QString::from("当前资源不可用，可以手动换源");
                     rust.resolving = false;
                     rust.resolve_deadline = None;
-                    Action::Stopped
+                    Action::Stopped(exhausted)
                 }
             }
         };
@@ -3016,7 +3173,7 @@ impl qobject::Player {
                 self.as_mut().start_auto_candidate(index, Some(reason));
                 self.as_mut().notify();
             }
-            Action::Waiting | Action::Stopped => self.as_mut().notify(),
+            Action::Waiting | Action::Stopped(_) => self.as_mut().notify(),
         }
     }
 
@@ -3025,7 +3182,18 @@ impl qobject::Player {
         releases_json: QString,
         search_pending: bool,
     ) {
-        let candidates = source_plan::plan(&releases_json.to_string(), AUTO_PLAN_LIMIT);
+        let subject_id = self
+            .as_ref()
+            .rust()
+            .auto_plan
+            .as_ref()
+            .map(|plan| plan.base.meta.subject_id)
+            .unwrap_or(0);
+        let candidates = source_plan::plan_with_preferences(
+            &releases_json.to_string(),
+            AUTO_PLAN_LIMIT,
+            &PlanPreferences::configured(subject_id),
+        );
         let next = {
             let mut rust = self.as_mut().rust_mut();
             let (next, exhausted) = {
@@ -3034,24 +3202,26 @@ impl qobject::Player {
                 };
                 let current_key = plan.current_key.clone();
                 if !candidates.is_empty() {
-                    if plan.candidates.is_empty() {
-                        plan.candidates = candidates;
-                    } else {
-                        let mut existing = plan
-                            .candidates
-                            .iter()
-                            .map(|candidate| candidate.key.clone())
-                            .collect::<HashSet<_>>();
-                        for candidate in candidates {
-                            if plan.candidates.len() >= source_plan::max_candidates(AUTO_PLAN_LIMIT)
-                            {
-                                break;
-                            }
-                            if existing.insert(candidate.key.clone()) {
-                                plan.candidates.push(candidate);
-                            }
+                    let mut next_candidates = candidates;
+                    let mut seen = next_candidates
+                        .iter()
+                        .map(|candidate| candidate.key.clone())
+                        .collect::<HashSet<_>>();
+                    for candidate in &plan.candidates {
+                        if seen.contains(&candidate.key) {
+                            continue;
+                        }
+                        if current_key.as_deref() == Some(candidate.key.as_str()) {
+                            next_candidates.insert(0, candidate.clone());
+                            seen.insert(candidate.key.clone());
+                        } else if next_candidates.len()
+                            < source_plan::max_candidates(AUTO_PLAN_LIMIT)
+                        {
+                            next_candidates.push(candidate.clone());
+                            seen.insert(candidate.key.clone());
                         }
                     }
+                    plan.candidates = next_candidates;
                     if let Some(key) = current_key.as_deref() {
                         if let Some(index) = plan
                             .candidates
@@ -3081,12 +3251,15 @@ impl qobject::Player {
                 (next, exhausted)
             };
             if exhausted {
+                rust.auto_exhausted = true;
                 rust.resolving = false;
                 rust.stream_resolving = false;
                 rust.resolve_deadline = None;
                 rust.stream_deadline = None;
                 rust.resolve_status = QString::default();
                 rust.status = QString::from("当前资源不可用，可以手动换源");
+            } else {
+                rust.auto_exhausted = false;
             }
             rust.refresh_auto_props();
             next
@@ -3799,6 +3972,7 @@ impl qobject::Player {
     pub fn stop(mut self: Pin<&mut Self>) {
         let finished = {
             let mut rust = self.as_mut().rust_mut();
+            rust.finish_stream_observation();
             let ended = rust.ended;
             let finished = rust.flush_progress(ended);
             rust.current = None;

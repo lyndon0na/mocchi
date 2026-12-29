@@ -24,6 +24,7 @@ mod source_prefs;
 mod source_subscriptions;
 mod store;
 mod stream_registry;
+mod stream_scores;
 mod stream_webview;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};

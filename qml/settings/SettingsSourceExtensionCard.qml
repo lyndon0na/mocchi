@@ -76,12 +76,9 @@ Rectangle {
     readonly property bool dimmed: root.configured && !root.extensionEnabled
     readonly property string titleText: root.kazumi
         ? "Kazumi 规则" : "Animeko 订阅"
-    readonly property string badgeText: root.kazumi ? "规则" : "订阅"
     readonly property string summaryText: {
         if (!root.configured) {
-            return root.kazumi
-                ? "未配置 · 点击添加订阅与规则"
-                : "未配置 · 点击添加订阅"
+            return "未配置 · 点击添加"
         }
         if (!root.extensionEnabled) {
             return root.kazumi
@@ -187,24 +184,6 @@ Rectangle {
                 Layout.fillWidth: true
                 spacing: 6
                 opacity: root.dimmed ? 0.62 : 1.0
-
-                Rectangle {
-                    Layout.alignment: Qt.AlignVCenter
-                    implicitWidth: badgeLabel.implicitWidth + 10
-                    implicitHeight: 18
-                    radius: 4
-                    color: root.theme ? root.theme.selected : palette.highlight
-
-                    Label {
-                        id: badgeLabel
-                        anchors.centerIn: parent
-                        text: root.badgeText
-                        color: root.theme
-                            ? root.theme.accentText : palette.highlightedText
-                        font.pixelSize: root.theme ? root.theme.fontCaption : 11
-                        font.bold: true
-                    }
-                }
 
                 Label {
                     Layout.fillWidth: true

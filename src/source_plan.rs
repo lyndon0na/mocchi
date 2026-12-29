@@ -4,11 +4,14 @@
 //! 流媒体候选保留所有来源和线路，数量超过上限时按来源轮询选取；播放阶段
 //! 按排序逐条尝试，直到成功或没有剩余候选。
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use ani_source::Release;
 
 use crate::media::EpisodeRef;
+use crate::source_prefs::{PlaybackPriority, SourcePrefsStore};
+use crate::stream_scores::{StreamScoreStore, StreamScoreView};
 
 /// 流媒体线路的最多保留数量。
 ///
@@ -36,9 +39,54 @@ pub struct PlannedSource {
     pub episode: Option<u32>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct PlanPreferences {
+    pub subject_id: i32,
+    pub priority: PlaybackPriority,
+    pub stream_scores: Vec<StreamScoreView>,
+}
+
+impl PlanPreferences {
+    pub fn configured(subject_id: i32) -> Self {
+        let prefs = SourcePrefsStore::new();
+        Self {
+            subject_id,
+            priority: prefs.prefs().playback_priority,
+            stream_scores: StreamScoreStore::new().views(),
+        }
+    }
+}
+
+struct Candidate {
+    is_stream: bool,
+    plan: PlannedSource,
+    score: i32,
+    original_index: usize,
+}
+
+impl Candidate {
+    fn adjusted_score(&self, preferences: &PlanPreferences) -> i32 {
+        self.score
+            + if self.is_stream {
+                stream_bonus(&self.plan.group_key, &self.plan.channel, preferences)
+            } else {
+                0
+            }
+    }
+}
+
+#[cfg(test)]
 pub fn plan(releases_json: &str, limit: usize) -> Vec<PlannedSource> {
+    plan_with_preferences(releases_json, limit, &PlanPreferences::default())
+}
+
+pub fn plan_with_preferences(
+    releases_json: &str,
+    limit: usize,
+    preferences: &PlanPreferences,
+) -> Vec<PlannedSource> {
     let releases = serde_json::from_str::<Vec<Release>>(releases_json).unwrap_or_default();
-    from_releases_with_stream_limit(&releases, limit, STREAM_PLAN_LIMIT)
+    from_releases_with_preferences(&releases, limit, STREAM_PLAN_LIMIT, preferences)
 }
 
 /// 自动选源清单的最大长度：非流媒体上限加上流媒体上限。
@@ -46,21 +94,23 @@ pub fn max_candidates(limit: usize) -> usize {
     limit.saturating_add(STREAM_PLAN_LIMIT)
 }
 
+#[cfg(test)]
 pub fn from_releases(releases: &[Release], limit: usize) -> Vec<PlannedSource> {
-    from_releases_with_stream_limit(releases, limit, limit)
+    from_releases_with_preferences(releases, limit, limit, &PlanPreferences::default())
 }
 
-fn from_releases_with_stream_limit(
+pub fn from_releases_with_preferences(
     releases: &[Release],
     limit: usize,
     stream_limit: usize,
+    preferences: &PlanPreferences,
 ) -> Vec<PlannedSource> {
     let mut seen_sources = HashSet::new();
     let mut seen_keys = HashSet::new();
     let mut stream_key_counts: HashMap<String, usize> = HashMap::new();
     let mut non_stream_count = 0usize;
-    let mut entries: Vec<(bool, PlannedSource)> = Vec::new();
-    for release in releases {
+    let mut entries: Vec<Candidate> = Vec::new();
+    for (original_index, release) in releases.iter().enumerate() {
         let is_stream = release.stream.is_some();
         if !is_stream && non_stream_count >= limit {
             continue;
@@ -139,9 +189,11 @@ fn from_releases_with_stream_limit(
             .unwrap_or("")
             .to_owned();
         let detail = stream.map(|_| stream_detail(release)).unwrap_or_default();
-        entries.push((
+        entries.push(Candidate {
             is_stream,
-            PlannedSource {
+            score: release.score,
+            original_index,
+            plan: PlannedSource {
                 prefer_pikpak: stream.is_none() && source.starts_with("magnet:") && !external,
                 source,
                 key,
@@ -155,55 +207,105 @@ fn from_releases_with_stream_limit(
                 episode: EpisodeRef::from_optional(release.episode, release.source_episode)
                     .source_number(),
             },
-        ));
+        });
     }
 
-    let stream_count = entries.iter().filter(|(is_stream, _)| *is_stream).count();
-    if stream_count <= stream_limit {
-        return entries.into_iter().map(|(_, plan)| plan).collect();
-    }
-    let mut group_buckets: Vec<(String, Vec<usize>)> = Vec::new();
-    let mut group_index: HashMap<String, usize> = HashMap::new();
-    for (index, (is_stream, plan)) in entries.iter().enumerate() {
-        if !*is_stream {
-            continue;
-        }
-        let bucket = *group_index
-            .entry(plan.group_key.clone())
-            .or_insert_with(|| {
-                group_buckets.push((plan.group_key.clone(), Vec::new()));
-                group_buckets.len() - 1
-            });
-        group_buckets[bucket].1.push(index);
-    }
-    let mut selected = HashSet::new();
-    let mut cursor = 0usize;
-    let mut remaining = stream_limit;
-    while remaining > 0 {
-        let mut progressed = false;
-        for (_, indices) in &group_buckets {
-            let Some(index) = indices.get(cursor) else {
+    let stream_count = entries
+        .iter()
+        .filter(|candidate| candidate.is_stream)
+        .count();
+    let mut entries = if stream_count <= stream_limit {
+        entries
+    } else {
+        let mut group_buckets: Vec<(String, Vec<usize>)> = Vec::new();
+        let mut group_index: HashMap<String, usize> = HashMap::new();
+        for (index, candidate) in entries.iter().enumerate() {
+            if !candidate.is_stream {
                 continue;
-            };
-            selected.insert(*index);
-            remaining -= 1;
-            progressed = true;
-            if remaining == 0 {
+            }
+            let bucket = *group_index
+                .entry(candidate.plan.group_key.clone())
+                .or_insert_with(|| {
+                    group_buckets.push((candidate.plan.group_key.clone(), Vec::new()));
+                    group_buckets.len() - 1
+                });
+            group_buckets[bucket].1.push(index);
+        }
+        let mut selected = HashSet::new();
+        let mut cursor = 0usize;
+        let mut remaining = stream_limit;
+        while remaining > 0 {
+            let mut progressed = false;
+            for (_, indices) in &group_buckets {
+                let Some(index) = indices.get(cursor) else {
+                    continue;
+                };
+                selected.insert(*index);
+                remaining -= 1;
+                progressed = true;
+                if remaining == 0 {
+                    break;
+                }
+            }
+            if !progressed {
                 break;
             }
+            cursor += 1;
         }
-        if !progressed {
-            break;
-        }
-        cursor += 1;
-    }
+        entries
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, candidate)| {
+                (!candidate.is_stream || selected.contains(&index)).then_some(candidate)
+            })
+            .collect()
+    };
+
+    entries.sort_by(|left, right| compare_candidates(left, right, preferences));
     entries
         .into_iter()
-        .enumerate()
-        .filter_map(|(index, (is_stream, plan))| {
-            (!is_stream || selected.contains(&index)).then_some(plan)
-        })
+        .map(|candidate| candidate.plan)
         .collect()
+}
+
+fn compare_candidates(
+    left: &Candidate,
+    right: &Candidate,
+    preferences: &PlanPreferences,
+) -> Ordering {
+    let type_order = match preferences.priority {
+        PlaybackPriority::StreamFirst => right.is_stream.cmp(&left.is_stream),
+        PlaybackPriority::BtFirst => left.is_stream.cmp(&right.is_stream),
+    };
+    if type_order != Ordering::Equal {
+        return type_order;
+    }
+
+    right
+        .adjusted_score(preferences)
+        .cmp(&left.adjusted_score(preferences))
+        .then_with(|| left.original_index.cmp(&right.original_index))
+}
+
+fn stream_bonus(group_key: &str, channel: &str, preferences: &PlanPreferences) -> i32 {
+    if let Some(score) = preferences.stream_scores.iter().find(|score| {
+        score.subject_id == preferences.subject_id
+            && score.source_ref == group_key
+            && score.channel == channel
+    }) {
+        return score.bonus;
+    }
+    let scores = preferences
+        .stream_scores
+        .iter()
+        .filter(|score| score.subject_id == preferences.subject_id && score.source_ref == group_key)
+        .collect::<Vec<_>>();
+    if scores.is_empty() {
+        return 0;
+    }
+    let average_bonus =
+        scores.iter().map(|score| score.bonus).sum::<i32>() as f64 / scores.len() as f64;
+    average_bonus.round() as i32
 }
 
 pub fn magnet_for_infohash(infohash: &str) -> Option<String> {
@@ -525,5 +627,142 @@ mod tests {
         let sources = from_releases(&releases, 6);
 
         assert_eq!(sources.len(), 6);
+    }
+
+    #[test]
+    fn type_priority_reorders_without_dropping_either_type() {
+        let releases = vec![
+            stream_release("sub:test:stream", "line-a"),
+            release("0123456789abcdef0123456789abcdef01234567", "INTERNAL", ""),
+            stream_release("sub:test:stream", "line-b"),
+            release("89abcdef0123456789abcdef0123456789abcdef", "INTERNAL", ""),
+        ];
+
+        let bt_first = from_releases_with_preferences(
+            &releases,
+            10,
+            10,
+            &PlanPreferences {
+                priority: PlaybackPriority::BtFirst,
+                ..PlanPreferences::default()
+            },
+        );
+        assert_eq!(bt_first.len(), 4);
+        assert!(bt_first[..2]
+            .iter()
+            .all(|source| source.group_key.is_empty()));
+        assert!(bt_first[2..]
+            .iter()
+            .all(|source| !source.group_key.is_empty()));
+
+        let stream_first = from_releases_with_preferences(
+            &releases,
+            10,
+            10,
+            &PlanPreferences {
+                priority: PlaybackPriority::StreamFirst,
+                ..PlanPreferences::default()
+            },
+        );
+        assert_eq!(stream_first.len(), 4);
+        assert!(stream_first[..2]
+            .iter()
+            .all(|source| !source.group_key.is_empty()));
+        assert!(stream_first[2..]
+            .iter()
+            .all(|source| source.group_key.is_empty()));
+    }
+
+    #[test]
+    fn measured_bitrate_reorders_unranked_stream_groups() {
+        let releases = vec![
+            stream_release("sub:test:a", "line-a"),
+            stream_release("sub:test:b", "line-b"),
+        ];
+        let preferences = PlanPreferences {
+            subject_id: 1001,
+            priority: PlaybackPriority::StreamFirst,
+            stream_scores: vec![StreamScoreView {
+                subject_id: 1001,
+                source_ref: "sub:test:b".to_owned(),
+                channel: "line-b".to_owned(),
+                bitrate_kbps: 12_000.0,
+                score: 85.0,
+                bitrate_bonus: 18,
+                failure_penalty: 0,
+                bonus: 18,
+                plays: 1,
+                failures: 0,
+                consecutive_failures: 0,
+                resolution: "1080p".to_owned(),
+                updated_at: 1,
+            }],
+        };
+
+        let sources = from_releases_with_preferences(&releases, 10, 10, &preferences);
+        assert_eq!(sources[0].group_key, "sub:test:b");
+        assert_eq!(sources[1].group_key, "sub:test:a");
+    }
+
+    #[test]
+    fn recent_failure_demotes_an_unranked_stream_group() {
+        let releases = vec![
+            stream_release("sub:test:a", "line-a"),
+            stream_release("sub:test:b", "line-b"),
+        ];
+        let preferences = PlanPreferences {
+            subject_id: 1001,
+            priority: PlaybackPriority::StreamFirst,
+            stream_scores: vec![StreamScoreView {
+                subject_id: 1001,
+                source_ref: "sub:test:a".to_owned(),
+                channel: "line-a".to_owned(),
+                bitrate_kbps: 4_000.0,
+                score: 55.0,
+                bitrate_bonus: 3,
+                failure_penalty: -15,
+                bonus: -12,
+                plays: 1,
+                failures: 1,
+                consecutive_failures: 1,
+                resolution: "1080p".to_owned(),
+                updated_at: 1,
+            }],
+        };
+
+        let sources = from_releases_with_preferences(&releases, 10, 10, &preferences);
+        assert_eq!(sources[0].group_key, "sub:test:b");
+        assert_eq!(sources[1].group_key, "sub:test:a");
+    }
+
+    #[test]
+    fn stream_score_from_another_subject_does_not_affect_order() {
+        let releases = vec![
+            stream_release("sub:test:a", "line-a"),
+            stream_release("sub:test:b", "line-b"),
+        ];
+        let preferences = PlanPreferences {
+            subject_id: 2002,
+            priority: PlaybackPriority::StreamFirst,
+            stream_scores: vec![StreamScoreView {
+                subject_id: 1001,
+                source_ref: "sub:test:b".to_owned(),
+                channel: "line-b".to_owned(),
+                bitrate_kbps: 32_000.0,
+                score: 100.0,
+                bitrate_bonus: 25,
+                failure_penalty: 0,
+                bonus: 25,
+                plays: 3,
+                failures: 0,
+                consecutive_failures: 0,
+                resolution: "1080p".to_owned(),
+                updated_at: 1,
+            }],
+        };
+
+        let sources = from_releases_with_preferences(&releases, 10, 10, &preferences);
+        assert_eq!(sources[0].group_key, "sub:test:a");
+        assert_eq!(sources[1].group_key, "sub:test:b");
     }
 }

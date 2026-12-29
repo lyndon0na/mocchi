@@ -149,7 +149,7 @@ Item {
 
         Label {
             Layout.fillWidth: true
-            text: "支持 Kazumi 规则 JSON（API ≤ 10）、kazumi:// 链接、单条规则地址和规则仓库地址。仓库会保存为订阅，可整体开关、刷新或删除。"
+            text: "支持规则 JSON（API ≤ 10）、kazumi:// 和规则仓库地址。"
             color: root.theme ? root.theme.textMuted : palette.windowText
             font.pixelSize: root.theme ? root.theme.fontMeta : 12
             wrapMode: Text.Wrap
@@ -169,7 +169,7 @@ Item {
             Layout.fillWidth: true
             visible: root.subscriptionCount === 0
                 && root.pluginCount === 0 && !root.busy
-            text: "还没有订阅或规则。导入后会保存在本机，可在这里启用、刷新或删除。"
+            text: "还没有订阅或规则。"
             color: root.theme ? root.theme.textMuted : palette.windowText
             font.pixelSize: root.theme ? root.theme.fontMeta : 12
             wrapMode: Text.Wrap

@@ -26,9 +26,11 @@ use crate::kazumi_plugins::{
     kazumi_plugin_id, kazumi_subscription_id, load_kazumi_state, save_kazumi_state,
     KazumiPluginRecord, KazumiState, KazumiSubscriptionRecord,
 };
-use crate::source_plan;
+use crate::source_plan::{self, PlanPreferences};
+use crate::source_prefs::{PlaybackPriority, SourcePrefs};
 use crate::source_subscriptions::{self, save_records, subscription_id, SubscriptionRecord};
 use crate::stream_registry::{publish_registry, RegisteredSource};
+use crate::stream_scores::StreamScoreStore;
 
 const CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 const CACHE_LIMIT: usize = 64;
@@ -37,8 +39,27 @@ const TITLE_LIMIT: usize = 6;
 const CANDIDATE_PREVIEW_LIMIT: usize = 6;
 const KAZUMI_FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 
-type SearchCache =
-    HashMap<(i32, i32, i32, SourceProviders, u64), (Instant, (Vec<Release>, Option<String>))>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum SearchScope {
+    All,
+    Bt,
+    Stream,
+}
+
+impl SearchScope {
+    fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "bt" => Self::Bt,
+            "stream" => Self::Stream,
+            _ => Self::All,
+        }
+    }
+}
+
+type SearchCache = HashMap<
+    (i32, i32, i32, SourceProviders, u64, SearchScope),
+    (Instant, (Vec<Release>, Option<String>)),
+>;
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -75,6 +96,7 @@ pub mod qobject {
         #[qproperty(bool, builtin_sources_enabled, cxx_name = "builtinSourcesEnabled", READ, NOTIFY = changed)]
         #[qproperty(bool, kazumi_enabled, cxx_name = "kazumiEnabled", READ, NOTIFY = changed)]
         #[qproperty(bool, animeko_enabled, cxx_name = "animekoEnabled", READ, NOTIFY = changed)]
+        #[qproperty(QString, playback_priority, cxx_name = "playbackPriority", READ, NOTIFY = changed)]
         type Source = super::SourceRust;
 
         #[qsignal]
@@ -87,6 +109,17 @@ pub mod qobject {
             episode: i32,
             source_episode: i32,
             titles_json: QString,
+        );
+
+        #[qinvokable]
+        #[cxx_name = "searchScoped"]
+        fn search_scoped(
+            self: Pin<&mut Self>,
+            subject_id: i32,
+            episode: i32,
+            source_episode: i32,
+            titles_json: QString,
+            scope: QString,
         );
 
         #[qinvokable]
@@ -127,6 +160,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "setAnimekoEnabled"]
         fn set_animeko_enabled(self: Pin<&mut Self>, enabled: bool);
+
+        #[qinvokable]
+        #[cxx_name = "setPlaybackPriority"]
+        fn set_playback_priority(self: Pin<&mut Self>, value: QString);
 
         #[qinvokable]
         #[cxx_name = "addKazumiPlugin"]
@@ -225,6 +262,7 @@ pub struct SourceRust {
     nyaa_enabled: bool,
     kazumi_enabled: bool,
     animeko_enabled: bool,
+    playback_priority: QString,
 }
 
 enum Command {
@@ -235,6 +273,7 @@ enum Command {
         titles: Vec<String>,
         generation: u64,
         enabled: SourceProviders,
+        scope: SearchScope,
     },
     AddKazumiPlugin {
         input: String,
@@ -318,25 +357,6 @@ enum SourceSwitch {
     Nyaa,
 }
 
-fn prefs_from_state(
-    enabled: SourceProviders,
-    builtin_sources_enabled: bool,
-    kazumi_enabled: bool,
-    animeko_enabled: bool,
-) -> crate::source_prefs::SourcePrefs {
-    crate::source_prefs::SourcePrefs {
-        builtin: builtin_sources_enabled,
-        anibt: enabled.anibt,
-        animegarden: enabled.animegarden,
-        mikan_by_id: enabled.mikan_by_id,
-        dmhy: enabled.dmhy,
-        mikan: enabled.mikan,
-        nyaa: enabled.nyaa,
-        kazumi: kazumi_enabled,
-        animeko: animeko_enabled,
-    }
-}
-
 impl Default for SourceRust {
     fn default() -> Self {
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -354,6 +374,7 @@ impl Default for SourceRust {
         let builtin_sources_enabled = prefs.prefs().builtin;
         let kazumi_enabled = prefs.prefs().kazumi;
         let animeko_enabled = prefs.prefs().animeko;
+        let playback_priority = prefs.prefs().playback_priority;
         Self {
             releases_json: QString::from("[]"),
             candidates_json: QString::from("[]"),
@@ -386,7 +407,39 @@ impl Default for SourceRust {
             nyaa_enabled: enabled.nyaa,
             kazumi_enabled,
             animeko_enabled,
+            playback_priority: QString::from(playback_priority.as_str()),
             prefs,
+        }
+    }
+}
+
+impl SourceRust {
+    fn prefs_snapshot(&self) -> SourcePrefs {
+        SourcePrefs {
+            builtin: self.builtin_sources_enabled,
+            anibt: self.enabled.anibt,
+            animegarden: self.enabled.animegarden,
+            mikan_by_id: self.enabled.mikan_by_id,
+            dmhy: self.enabled.dmhy,
+            mikan: self.enabled.mikan,
+            nyaa: self.enabled.nyaa,
+            kazumi: self.kazumi_enabled,
+            animeko: self.animeko_enabled,
+            playback_priority: PlaybackPriority::parse(&self.playback_priority.to_string()),
+        }
+    }
+
+    fn persist_prefs(&mut self) {
+        if let Err(error) = self.prefs.save(self.prefs_snapshot()) {
+            eprintln!("[ani-qt] 写入搜源设置失败：{error}");
+        }
+    }
+
+    fn plan_preferences(&self) -> PlanPreferences {
+        PlanPreferences {
+            subject_id: self.subject_id,
+            priority: PlaybackPriority::parse(&self.playback_priority.to_string()),
+            stream_scores: StreamScoreStore::new().views(),
         }
     }
 }
@@ -402,6 +455,40 @@ impl qobject::Source {
         episode: i32,
         source_episode: i32,
         titles_json: QString,
+    ) {
+        self.as_mut().start_search(
+            subject_id,
+            episode,
+            source_episode,
+            titles_json,
+            SearchScope::All,
+        );
+    }
+
+    pub fn search_scoped(
+        mut self: Pin<&mut Self>,
+        subject_id: i32,
+        episode: i32,
+        source_episode: i32,
+        titles_json: QString,
+        scope: QString,
+    ) {
+        self.as_mut().start_search(
+            subject_id,
+            episode,
+            source_episode,
+            titles_json,
+            SearchScope::parse(&scope.to_string()),
+        );
+    }
+
+    fn start_search(
+        mut self: Pin<&mut Self>,
+        subject_id: i32,
+        episode: i32,
+        source_episode: i32,
+        titles_json: QString,
+        scope: SearchScope,
     ) {
         let titles = serde_json::from_str::<Vec<String>>(&titles_json.to_string())
             .unwrap_or_default()
@@ -421,7 +508,12 @@ impl qobject::Source {
             rust.note = QString::default();
             rust.releases_json = QString::from("[]");
             rust.candidates_json = QString::from("[]");
-            rust.status = QString::from("正在搜索资源…");
+            let status = match scope {
+                SearchScope::All => "正在搜索资源…",
+                SearchScope::Bt => "正在搜索 BT 资源…",
+                SearchScope::Stream => "正在搜索流媒体线路…",
+            };
+            rust.status = QString::from(status);
             let command = Command::Search {
                 subject_id,
                 episode,
@@ -429,6 +521,7 @@ impl qobject::Source {
                 titles,
                 generation: rust.generation,
                 enabled: rust.prefs.prefs().providers(),
+                scope,
             };
             if rust.sender.send(command).is_err() {
                 rust.busy = false;
@@ -481,15 +574,7 @@ impl qobject::Source {
             rust.dmhy_enabled = rust.enabled.dmhy;
             rust.mikan_enabled = rust.enabled.mikan;
             rust.nyaa_enabled = rust.enabled.nyaa;
-            let prefs = prefs_from_state(
-                rust.enabled,
-                rust.builtin_sources_enabled,
-                rust.kazumi_enabled,
-                rust.animeko_enabled,
-            );
-            if let Err(error) = rust.prefs.save(prefs) {
-                eprintln!("[ani-qt] 写入搜源设置失败：{error}");
-            }
+            rust.persist_prefs();
         }
         self.as_mut().notify();
     }
@@ -501,15 +586,7 @@ impl qobject::Source {
                 return;
             }
             rust.builtin_sources_enabled = enabled;
-            let prefs = prefs_from_state(
-                rust.enabled,
-                rust.builtin_sources_enabled,
-                rust.kazumi_enabled,
-                rust.animeko_enabled,
-            );
-            if let Err(error) = rust.prefs.save(prefs) {
-                eprintln!("[ani-qt] 写入搜源设置失败：{error}");
-            }
+            rust.persist_prefs();
         }
         self.as_mut().notify();
     }
@@ -554,15 +631,7 @@ impl qobject::Source {
             } else {
                 rust.animeko_enabled = enabled;
             }
-            let prefs = prefs_from_state(
-                rust.enabled,
-                rust.builtin_sources_enabled,
-                rust.kazumi_enabled,
-                rust.animeko_enabled,
-            );
-            if let Err(error) = rust.prefs.save(prefs) {
-                eprintln!("[ani-qt] 写入搜源设置失败：{error}");
-            }
+            rust.persist_prefs();
             let command = if kazumi {
                 Command::SetKazumiEnabled { enabled }
             } else {
@@ -581,6 +650,19 @@ impl qobject::Source {
 
     pub fn set_animeko_enabled(self: Pin<&mut Self>, enabled: bool) {
         self.set_extension_enabled(false, enabled);
+    }
+
+    pub fn set_playback_priority(mut self: Pin<&mut Self>, value: QString) {
+        let priority = PlaybackPriority::parse(&value.to_string());
+        {
+            let mut rust = self.as_mut().rust_mut();
+            if rust.playback_priority.to_string() == priority.as_str() {
+                return;
+            }
+            rust.playback_priority = QString::from(priority.as_str());
+            rust.persist_prefs();
+        }
+        self.as_mut().notify();
     }
 
     fn begin_kazumi_request(mut self: Pin<&mut Self>, command: Command) {
@@ -728,7 +810,9 @@ impl qobject::Source {
                             Some(releases) => {
                                 rust.status =
                                     QString::from(format!("{} 个候选", releases.len()).as_str());
-                                rust.candidates_json = candidate_preview_json(&releases);
+                                let preferences = rust.plan_preferences();
+                                rust.candidates_json =
+                                    candidate_preview_json(&releases, &preferences);
                                 rust.releases_json = json_qstring(&releases);
                             }
                             None => {
@@ -754,7 +838,8 @@ impl qobject::Source {
                             )
                             .as_str(),
                         );
-                        rust.candidates_json = candidate_preview_json(&releases);
+                        let preferences = rust.plan_preferences();
+                        rust.candidates_json = candidate_preview_json(&releases, &preferences);
                         rust.releases_json = json_qstring(&releases);
                     }
                     Event::KazumiPlugins {
@@ -801,8 +886,13 @@ fn json_qstring<T: Serialize>(value: &T) -> QString {
     QString::from(text.as_str())
 }
 
-fn candidate_preview_json(releases: &[Release]) -> QString {
-    let candidates = source_plan::from_releases(releases, CANDIDATE_PREVIEW_LIMIT);
+fn candidate_preview_json(releases: &[Release], preferences: &PlanPreferences) -> QString {
+    let candidates = source_plan::from_releases_with_preferences(
+        releases,
+        CANDIDATE_PREVIEW_LIMIT,
+        CANDIDATE_PREVIEW_LIMIT,
+        preferences,
+    );
     let items = candidates
         .iter()
         .enumerate()
@@ -1360,9 +1450,17 @@ impl SourceWorker {
         save_records(&records)
     }
 
-    fn collect_providers(&self, enabled: SourceProviders) -> Vec<(String, Box<dyn Provider>)> {
-        let mut providers = builtin_providers(enabled);
-        if self.kazumi_enabled {
+    fn collect_providers(
+        &self,
+        enabled: SourceProviders,
+        scope: SearchScope,
+    ) -> Vec<(String, Box<dyn Provider>)> {
+        let mut providers = if matches!(scope, SearchScope::All | SearchScope::Bt) {
+            builtin_providers(enabled)
+        } else {
+            Vec::new()
+        };
+        if matches!(scope, SearchScope::All | SearchScope::Stream) && self.kazumi_enabled {
             for plugin in &self.kazumi_plugins {
                 if !plugin.record.enabled
                     || !self.subscription_enabled(&plugin.record.subscription_id)
@@ -1384,6 +1482,15 @@ impl SourceWorker {
                 let subscription_name = subscription.display_name();
                 for source in &subscription.sources {
                     if !source.enabled || !source.supported {
+                        continue;
+                    }
+                    let is_bt = source.factory_id == "rss";
+                    let included = match scope {
+                        SearchScope::All => true,
+                        SearchScope::Bt => is_bt,
+                        SearchScope::Stream => !is_bt,
+                    };
+                    if !included {
                         continue;
                     }
                     let Some(provider) = &source.provider else {
@@ -2126,6 +2233,7 @@ fn spawn(events: Arc<Mutex<Vec<Event>>>, mut worker: SourceWorker) -> Sender<Com
                         titles,
                         generation,
                         enabled,
+                        scope,
                     } => {
                         let key = (
                             subject_id,
@@ -2133,6 +2241,7 @@ fn spawn(events: Arc<Mutex<Vec<Event>>>, mut worker: SourceWorker) -> Sender<Com
                             source_episode,
                             enabled,
                             worker.revision,
+                            scope,
                         );
                         let cached = cache.get(&key).and_then(|(at, value)| {
                             (at.elapsed() < CACHE_TTL).then(|| value.clone())
@@ -2150,27 +2259,39 @@ fn spawn(events: Arc<Mutex<Vec<Event>>>, mut worker: SourceWorker) -> Sender<Com
                                         .then_some(source_episode as u32),
                                     titles: normalize_titles(titles),
                                 };
-                                let selected =
-                                    Sources::from_providers(worker.collect_providers(enabled));
-                                let outcome = selected
-                                    .search_with_progress(&query, &|releases, completed, total| {
-                                        let mut releases = releases;
-                                        releases.truncate(RESULT_LIMIT);
-                                        push(
-                                            &events,
-                                            Event::Partial {
-                                                generation,
-                                                releases,
-                                                completed,
-                                                total,
-                                            },
-                                        );
-                                    })
-                                    .map(|outcome| {
-                                        let mut releases = outcome.releases;
-                                        releases.truncate(RESULT_LIMIT);
-                                        (releases, outcome.note)
-                                    });
+                                let providers = worker.collect_providers(enabled, scope);
+                                let outcome = if providers.is_empty() {
+                                    let note = match scope {
+                                        SearchScope::All => "没有启用任何资源站，请在设置中开启",
+                                        SearchScope::Bt => "没有启用 BT 资源站，请在设置中开启",
+                                        SearchScope::Stream => {
+                                            "没有启用流媒体源，请先在扩展源中导入或启用"
+                                        }
+                                    };
+                                    Ok::<_, SourceError>((Vec::new(), Some(note.to_owned())))
+                                } else {
+                                    let progress =
+                                        |releases: Vec<Release>, completed: usize, total: usize| {
+                                            let mut releases = releases;
+                                            releases.truncate(RESULT_LIMIT);
+                                            push(
+                                                &events,
+                                                Event::Partial {
+                                                    generation,
+                                                    releases,
+                                                    completed,
+                                                    total,
+                                                },
+                                            );
+                                        };
+                                    Sources::from_providers(providers)
+                                        .search_with_progress(&query, &progress)
+                                        .map(|outcome| {
+                                            let mut releases = outcome.releases;
+                                            releases.truncate(RESULT_LIMIT);
+                                            (releases, outcome.note)
+                                        })
+                                };
                                 if let Ok(value) = &outcome {
                                     if cache.len() >= CACHE_LIMIT {
                                         if let Some(oldest) = cache
@@ -2503,21 +2624,25 @@ mod tests {
         worker
             .set_kazumi_plugin_enabled(&id, false)
             .expect("disable plugin");
-        let providers = worker.collect_providers(no_builtin_sources());
+        let providers = worker.collect_providers(no_builtin_sources(), SearchScope::All);
         assert!(!providers.iter().any(|(name, _)| name == "Toggle Plugin"));
         assert!(!load_kazumi_state().plugins[0].enabled);
 
         worker
             .set_kazumi_plugin_enabled(&id, true)
             .expect("enable plugin");
-        let providers = worker.collect_providers(no_builtin_sources());
+        let providers = worker.collect_providers(no_builtin_sources(), SearchScope::All);
         assert!(providers.iter().any(|(name, _)| name == "Toggle Plugin"));
 
         worker.kazumi_enabled = false;
-        assert!(worker.collect_providers(no_builtin_sources()).is_empty());
+        assert!(worker
+            .collect_providers(no_builtin_sources(), SearchScope::All)
+            .is_empty());
         assert!(worker.registered_sources().is_empty());
         worker.kazumi_enabled = true;
-        assert!(!worker.collect_providers(no_builtin_sources()).is_empty());
+        assert!(!worker
+            .collect_providers(no_builtin_sources(), SearchScope::All)
+            .is_empty());
         assert!(!worker.registered_sources().is_empty());
 
         worker.kazumi_plugins[0].record.source_url = "not a url".to_owned();
@@ -2558,9 +2683,29 @@ mod tests {
         assert!(!managed.supported);
         assert!(managed.reason.contains("chapterApiConfig"));
         assert!(worker
-            .collect_providers(no_builtin_sources())
+            .collect_providers(no_builtin_sources(), SearchScope::All)
             .iter()
             .all(|(name, _)| name != "Missing Chapter Rule"));
+    }
+
+    #[test]
+    fn search_scope_splits_builtin_and_streaming_providers() {
+        let _registry = stream_registry::registry_test_guard();
+        let _env = kazumi_test_env();
+        let mut worker = SourceWorker::from_state(KazumiState::default(), Vec::new());
+        worker
+            .add_kazumi_input(&synthetic_kazumi_rule("Scope Plugin").to_string())
+            .expect("import rule");
+
+        let bt = worker.collect_providers(SourceProviders::default(), SearchScope::Bt);
+        assert!(bt.iter().any(|(name, _)| name == "AniBT"));
+        assert!(bt.iter().all(|(name, _)| name != "Scope Plugin"));
+
+        let stream = worker.collect_providers(SourceProviders::default(), SearchScope::Stream);
+        assert!(stream.iter().any(|(name, _)| name == "Scope Plugin"));
+        assert!(stream
+            .iter()
+            .all(|(name, _)| !matches!(name.as_str(), "AniBT" | "AnimeGarden" | "MikanById")));
     }
 
     #[test]
@@ -2616,7 +2761,7 @@ mod tests {
             .set_kazumi_subscription_enabled(&subscription_id, false)
             .expect("disable subscription");
         assert!(worker
-            .collect_providers(no_builtin_sources())
+            .collect_providers(no_builtin_sources(), SearchScope::All)
             .iter()
             .all(|(name, _)| name != "RuleOne" && name != "RuleTwo"));
 
@@ -2633,7 +2778,7 @@ mod tests {
         worker
             .set_kazumi_subscription_enabled(&subscription_id, true)
             .expect("enable subscription");
-        let providers = worker.collect_providers(no_builtin_sources());
+        let providers = worker.collect_providers(no_builtin_sources(), SearchScope::All);
         assert!(!providers.iter().any(|(name, _)| name == "RuleOne"));
         assert!(providers.iter().any(|(name, _)| name == "RuleTwo"));
 
@@ -2788,6 +2933,14 @@ mod tests {
             .registered_sources()
             .iter()
             .any(|source| source.source_ref == source_ref));
+        assert!(worker
+            .collect_providers(no_builtin_sources(), SearchScope::Bt)
+            .iter()
+            .any(|(name, _)| name.contains("Synthetic RSS")));
+        assert!(worker
+            .collect_providers(no_builtin_sources(), SearchScope::Stream)
+            .iter()
+            .all(|(name, _)| !name.contains("Synthetic RSS")));
 
         let snapshot: serde_json::Value =
             serde_json::from_str(&worker.subscription_snapshot_json()).expect("snapshot");
@@ -2807,10 +2960,14 @@ mod tests {
             .expect("re-enable source");
         worker.animeko_enabled = false;
         assert!(worker.registered_sources().is_empty());
-        assert!(worker.collect_providers(no_builtin_sources()).is_empty());
+        assert!(worker
+            .collect_providers(no_builtin_sources(), SearchScope::All)
+            .is_empty());
         worker.animeko_enabled = true;
         assert!(!worker.registered_sources().is_empty());
-        assert!(!worker.collect_providers(no_builtin_sources()).is_empty());
+        assert!(!worker
+            .collect_providers(no_builtin_sources(), SearchScope::All)
+            .is_empty());
 
         worker
             .remove_subscription(&subscription_id)

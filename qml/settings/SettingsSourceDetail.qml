@@ -88,18 +88,6 @@ ColumnLayout {
             font.bold: true
         }
 
-        Label {
-            Layout.fillWidth: true
-            Layout.alignment: Qt.AlignVCenter
-            text: detailRoot.kazumi
-                ? "规则 JSON · XPath / API"
-                : "订阅 JSON · schemaVersion ≤ 2"
-            color: detailRoot.theme
-                ? detailRoot.theme.textMuted : palette.windowText
-            font.pixelSize: detailRoot.theme ? detailRoot.theme.fontMeta : 12
-            horizontalAlignment: Text.AlignRight
-            elide: Text.ElideRight
-        }
     }
 
     Loader {

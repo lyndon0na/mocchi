@@ -126,6 +126,10 @@ QtObject {
         { "value": 32768, "label": "32 MB/s" },
         { "value": 65536, "label": "64 MB/s" }
     ]
+    readonly property var playbackPriorityOptions: [
+        { "value": "bt_first", "label": "BT 优先" },
+        { "value": "stream_first", "label": "流媒体优先" }
+    ]
 
     readonly property var categoryOptions: [
         "account", "general", "playback", "downloads", "sources", "local"
@@ -413,8 +417,26 @@ QtObject {
             },
             groups: [
                 {
+                    title: "自动选源",
+                    rows: [
+                        {
+                            kind: "segmented",
+                            title: "来源优先级",
+                            options: catalog.playbackPriorityOptions,
+                            value: function () {
+                                return catalog.source
+                                    ? String(catalog.source.playbackPriority || "bt_first")
+                                    : "bt_first"
+                            },
+                            set: function (value) {
+                                if (catalog.source)
+                                    catalog.source.setPlaybackPriority(String(value))
+                            }
+                        }
+                    ]
+                },
+                {
                     title: "内置源",
-                    hint: "Bangumi ID 优先 · 标题兜底默认关闭",
                     compact: true,
                     columns: 3,
                     rows: [
@@ -422,7 +444,6 @@ QtObject {
                             kind: "switch",
                             span: true,
                             title: "启用内置源",
-                            description: "关闭后停用全部内置源，保留各站点开关。",
                             checked: function () {
                                 return catalog.source
                                     ? catalog.source.builtinSourcesEnabled : true
@@ -435,7 +456,6 @@ QtObject {
                         {
                             kind: "switch",
                             card: true,
-                            tag: "内置",
                             title: "AniBT",
                             meta: "Bangumi ID · 字幕组资源",
                             link: "https://anibt.net",
@@ -454,7 +474,6 @@ QtObject {
                         {
                             kind: "switch",
                             card: true,
-                            tag: "内置",
                             title: "AnimeGarden",
                             meta: "Bangumi ID · 花园 / 萌番组",
                             link: "https://animes.garden",
@@ -473,7 +492,6 @@ QtObject {
                         {
                             kind: "switch",
                             card: true,
-                            tag: "内置",
                             title: "Mikan",
                             meta: "Mikan 条目 ID · 整季 RSS",
                             link: "https://mikanani.me",
@@ -492,7 +510,6 @@ QtObject {
                         {
                             kind: "switch",
                             card: true,
-                            tag: "内置",
                             title: "动漫花园",
                             meta: "标题搜索 · 备用源",
                             link: "https://share.dmhy.org",
@@ -511,7 +528,6 @@ QtObject {
                         {
                             kind: "switch",
                             card: true,
-                            tag: "内置",
                             title: "Mikan",
                             meta: "标题搜索 · 备用源",
                             link: "https://mikanani.me",
@@ -530,7 +546,6 @@ QtObject {
                         {
                             kind: "switch",
                             card: true,
-                            tag: "内置",
                             title: "Nyaa",
                             meta: "标题搜索 · 备用源",
                             link: "https://nyaa.si",
@@ -550,9 +565,7 @@ QtObject {
                 },
                 {
                     title: "扩展源",
-                    hint: "按需启用 · 点击进入配置",
                     columns: 2,
-                    footer: "关闭开关只会停用对应扩展源，不会删除已导入的规则、订阅与源开关状态。",
                     rows: [
                         { kind: "sourceExtension", extension: "kazumi" },
                         { kind: "sourceExtension", extension: "animeko" }

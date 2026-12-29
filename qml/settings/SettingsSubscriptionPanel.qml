@@ -183,7 +183,7 @@ Item {
 
         Label {
             Layout.fillWidth: true
-            text: "兼容 Animeko schemaVersion 1–2 订阅：RSS、JSON API 与 Web Selector 源会作为额外的搜源与流媒体播放线路加入；不支持的工厂会标为不可用。"
+            text: "兼容 Animeko schemaVersion 1–2 订阅；不支持的源会标为不可用。"
             color: root.theme ? root.theme.textMuted : palette.windowText
             font.pixelSize: root.theme ? root.theme.fontMeta : 12
             wrapMode: Text.Wrap
@@ -203,7 +203,7 @@ Item {
         Label {
             Layout.fillWidth: true
             visible: root.subscriptionCount === 0 && !root.busy
-            text: "还没有订阅。添加后会保存在本机，重启后仍可使用已缓存的源列表。"
+            text: "还没有订阅。"
             color: root.theme ? root.theme.textMuted : palette.windowText
             font.pixelSize: root.theme ? root.theme.fontMeta : 12
             wrapMode: Text.Wrap

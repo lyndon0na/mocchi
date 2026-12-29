@@ -13,6 +13,40 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaybackPriority {
+    #[default]
+    BtFirst,
+    StreamFirst,
+}
+
+impl PlaybackPriority {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BtFirst => "bt_first",
+            Self::StreamFirst => "stream_first",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "stream_first" | "stream" => Self::StreamFirst,
+            _ => Self::BtFirst,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PlaybackPriority {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Ok(Self::parse(&value))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourcePrefs {
     /// 内置源总开关：关闭时只停用，不覆盖各站点的单独开关。
@@ -33,6 +67,9 @@ pub struct SourcePrefs {
     pub kazumi: bool,
     #[serde(default = "default_true")]
     pub animeko: bool,
+    /// 来源类型只影响候选先后，不排除另一类。
+    #[serde(default)]
+    pub playback_priority: PlaybackPriority,
 }
 
 impl Default for SourcePrefs {
@@ -47,6 +84,7 @@ impl Default for SourcePrefs {
             nyaa: false,
             kazumi: true,
             animeko: true,
+            playback_priority: PlaybackPriority::BtFirst,
         }
     }
 }
@@ -158,6 +196,7 @@ mod tests {
                 nyaa: true,
                 kazumi: false,
                 animeko: false,
+                playback_priority: PlaybackPriority::StreamFirst,
             })
             .expect("save");
         let reloaded = SourcePrefsStore::at(path);
@@ -173,6 +212,7 @@ mod tests {
                 nyaa: true,
                 kazumi: false,
                 animeko: false,
+                playback_priority: PlaybackPriority::StreamFirst,
             }
         );
         assert!(!reloaded.prefs().providers().animegarden);
@@ -210,6 +250,7 @@ mod tests {
         assert!(prefs.dmhy);
         assert!(prefs.kazumi);
         assert!(prefs.animeko);
+        assert_eq!(prefs.playback_priority, PlaybackPriority::BtFirst);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -225,6 +266,7 @@ mod tests {
             nyaa: false,
             kazumi: true,
             animeko: true,
+            playback_priority: PlaybackPriority::BtFirst,
         };
         assert!(!prefs.providers().anibt);
         assert!(!prefs.providers().mikan_by_id);

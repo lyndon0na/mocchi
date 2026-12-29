@@ -33,6 +33,7 @@ Rectangle {
             spacing: 3
 
             Rectangle {
+                visible: root.tag.length > 0
                 Layout.alignment: Qt.AlignVCenter
                 implicitWidth: tagLabel.implicitWidth + 6
                 implicitHeight: 18

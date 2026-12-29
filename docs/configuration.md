@@ -129,6 +129,8 @@ cargo test -p ani-bt
 - `ANI_SOURCE_NYAA_BASE`：覆盖 Nyaa 地址
 - `ANI_SOURCE_PREFS_FILE`：覆盖搜源开关文件（默认
   `$XDG_CONFIG_HOME/ani-qt/source-prefs.json`）
+- `ANI_STREAM_SCORES_FILE`：覆盖按番剧和流媒体线路记录的码率与失败样本文件（默认
+  `$XDG_CONFIG_HOME/ani-qt/stream-scores.json`）
 - `ANI_SOURCE_KAZUMI_PLUGINS_FILE`：覆盖 Kazumi 规则与订阅文件（默认
   `$XDG_CONFIG_HOME/ani-qt/source-kazumi-plugins.json`）
 - `ANI_SOURCE_SUBSCRIPTIONS_FILE`：覆盖 Animeko 订阅缓存与源开关文件（默认

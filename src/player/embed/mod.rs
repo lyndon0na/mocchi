@@ -60,6 +60,8 @@ pub(crate) struct Session {
     speed: Mutex<f64>,
     /// 最近一次从 mpv 读到的轨道列表（切换 / 加载后刷新）。
     tracks: Mutex<Vec<TrackInfo>>,
+    /// mpv 实测的视频码率（kbps）；只用于排序反馈，不参与播放逻辑。
+    video_bitrate_kbps: Mutex<Option<f64>>,
     /// 章节起点（秒），加载时读一次；进度条据此画刻度。
     chapters: Mutex<Vec<ChapterInfo>>,
     /// 最近一次从 mpv demuxer 读到的可跳转缓冲区间（时间秒）。
@@ -290,6 +292,7 @@ impl Session {
             duration: Mutex::new(None),
             speed: Mutex::new(1.0),
             tracks: Mutex::new(Vec::new()),
+            video_bitrate_kbps: Mutex::new(None),
             chapters: Mutex::new(Vec::new()),
             cache_ranges: Mutex::new(Vec::new()),
             proxy_error: Mutex::new(None),
@@ -426,6 +429,25 @@ impl Session {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    pub(crate) fn set_video_bitrate_bps(&self, bits_per_second: f64) {
+        let kbps = (bits_per_second.is_finite()
+            && (50_000.0..=1_000_000_000.0).contains(&bits_per_second))
+        .then(|| bits_per_second / 1000.0);
+        if kbps.is_some() {
+            *self
+                .video_bitrate_kbps
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = kbps;
+        }
+    }
+
+    fn video_bitrate_kbps(&self) -> Option<f64> {
+        *self
+            .video_bitrate_kbps
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub(crate) fn set_chapters(&self, chapters: Vec<ChapterInfo>) {
@@ -816,6 +838,11 @@ pub fn position() -> Option<f64> {
 
 pub fn duration() -> Option<f64> {
     current().and_then(|session| session.duration())
+}
+
+/// 当前视频轨的实测码率（kbps）；mpv 尚未报告时返回 `None`。
+pub fn video_bitrate_kbps() -> Option<f64> {
+    current().and_then(|session| session.video_bitrate_kbps())
 }
 
 /// 当前会话已缓冲区间，归一化到 0..1 的 JSON（`[[start,end],...]`）。

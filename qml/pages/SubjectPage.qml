@@ -60,8 +60,12 @@ Item {
     // 点击播放时立即写入的上下文，播放器右栏不必等搜源/开播后才出现。
     property var playContext: null
     property bool autoPlayPending: false
-    // 流媒体模式首个候选已开始播放，剩余来源继续在后台检索。
-    property bool streamingAutoStarted: false
+    // 当前优先来源类型的候选已交给播放器，后续结果继续补进回退列表。
+    property bool autoStarted: false
+    property string autoPrimaryStage: ""
+    property string autoSearchStage: ""
+    property bool autoPlaybackReached: false
+    property bool autoSyncingBackend: false
     // 只拉候选资源给播放器面板换源用，不自动开播。
     property bool sourceListPending: false
     property var sourceListRequest: null
@@ -622,7 +626,10 @@ Item {
     function startAutoPlay(number, sourceNumber, label, titles, episodeId, meta, episodeType) {
         var cancelPending = autoPlayPending || sourceListPending
         autoPlayPending = false
-        streamingAutoStarted = false
+        autoStarted = false
+        autoPrimaryStage = ""
+        autoSearchStage = ""
+        autoPlaybackReached = false
         sourceListPending = false
         sourceListRequest = null
         if (cancelPending && source)
@@ -658,6 +665,10 @@ Item {
                                                   episodeId === undefined ? 0 : episodeId)) {
             historyPlayPending = true
             autoPlayPending = false
+            autoStarted = false
+            autoPrimaryStage = ""
+            autoSearchStage = ""
+            autoPlaybackReached = false
             episodeSearchBusy = false
             episodeSearchFailed = false
             episodeSearchMessage = ""
@@ -671,15 +682,10 @@ Item {
     }
 
     function beginEpisodeSearch() {
-        autoPlayPending = true
-        streamingAutoStarted = false
         sourceListPending = false
         sourceListRequest = null
-        episodeSearchBusy = true
-        episodeSearchFailed = false
-        episodeSearchMessage = "正在搜索本集资源…"
-        source.search(episodeRequest.subjectId, episodeRequest.episode,
-                      episodeRequest.sourceEpisode, JSON.stringify(episodeRequest.titles))
+        autoPrimaryStage = preferredAutoStage()
+        beginAutoStageSearch(autoPrimaryStage)
     }
 
     // 历史资源打不开（缓存被删、文件不在了、取链或 BT 报错）时，退回普通搜源。
@@ -723,15 +729,96 @@ Item {
         }, 0)
     }
 
-    function allBuiltinSourcesDisabled() {
-        return !!source
-            && (!source.builtinSourcesEnabled
-                || (!source.anibtEnabled
-                    && !source.animegardenEnabled
-                    && !source.mikanByIdEnabled
-                    && !source.dmhyEnabled
-                    && !source.mikanEnabled
-                    && !source.nyaaEnabled))
+    function preferredAutoStage() {
+        return source && String(source.playbackPriority || "") === "stream_first"
+            ? "stream" : "bt"
+    }
+
+    function autoStageLabel(stage) {
+        return stage === "stream" ? "流媒体线路" : "BT 资源"
+    }
+
+    function resetAutoFlow() {
+        autoPlayPending = false
+        autoStarted = false
+        autoPrimaryStage = ""
+        autoSearchStage = ""
+        autoPlaybackReached = false
+        autoSyncingBackend = false
+    }
+
+    function finishAutoFlowSuccess() {
+        resetAutoFlow()
+        episodeSearchBusy = false
+        episodeSearchFailed = false
+        episodeSearchMessage = ""
+    }
+
+    function finishAutoFlowFailure(message) {
+        resetAutoFlow()
+        episodeSearchBusy = false
+        episodeSearchFailed = true
+        episodeSearchMessage = message.length > 0
+            ? message : "流媒体和 BT 资源都无法播放"
+    }
+
+    function beginAutoStageSearch(stage) {
+        if (!source || !episodeRequest)
+            return
+        autoPlayPending = true
+        autoStarted = false
+        autoPlaybackReached = false
+        autoSearchStage = stage
+        sourceListPending = false
+        sourceListRequest = null
+        episodeSearchBusy = true
+        episodeSearchFailed = false
+        episodeSearchMessage = "正在搜索" + autoStageLabel(stage) + "…"
+        source.searchScoped(episodeRequest.subjectId, episodeRequest.episode,
+                            episodeRequest.sourceEpisode,
+                            JSON.stringify(episodeRequest.titles), stage)
+    }
+
+    function advanceAutoStage() {
+        if ((!autoPlayPending && !autoStarted) || !episodeRequest)
+            return
+        if (source && source.busy)
+            return
+        if (autoSearchStage === autoPrimaryStage) {
+            var next = autoSearchStage === "stream" ? "bt" : "stream"
+            if (backend) {
+                autoSyncingBackend = true
+                backend.stop()
+                autoSyncingBackend = false
+            }
+            beginAutoStageSearch(next)
+            return
+        }
+        var message = ""
+        if (autoStarted && backend && backend.error.length > 0)
+            message = backend.error
+        else if (source && source.error.length > 0)
+            message = source.error
+        else if (source && source.note.length > 0)
+            message = source.note
+        finishAutoFlowFailure(message)
+    }
+
+    function finishAutoPlaybackState() {
+        if (autoSyncingBackend)
+            return
+        if (!backend || (!autoPlayPending && !autoStarted))
+            return
+        if (autoStarted && backend.hasVideo) {
+            autoPlaybackReached = true
+            if (!source || !source.busy)
+                finishAutoFlowSuccess()
+            return
+        }
+        if (!source || !source.busy) {
+            if (autoStarted && backend.autoExhausted)
+                advanceAutoStage()
+        }
     }
 
     function finishAutoPlay() {
@@ -739,60 +826,46 @@ Item {
             finishSourceList()
             return
         }
-        if ((!autoPlayPending && !streamingAutoStarted) || !source || !backend)
+        if ((!autoPlayPending && !autoStarted) || !source || !backend)
             return
         if (!episodeRequest
                 || source.subjectId !== episodeRequest.subjectId
                 || source.episode !== episodeRequest.episode) {
-            autoPlayPending = false
-            streamingAutoStarted = false
+            resetAutoFlow()
             episodeSearchBusy = false
             return
         }
         var request = episodeRequest
         var candidates = parseItems(source.releasesJson)
-        if (autoPlayPending && !streamingAutoStarted
-                && allBuiltinSourcesDisabled() && candidates.length > 0) {
-            streamingAutoStarted = true
+        if (autoPlayPending && !autoStarted && candidates.length > 0) {
+            autoStarted = true
+            autoPlaybackReached = false
             episodeSearchBusy = false
             episodeSearchFailed = false
             episodeSearchMessage = ""
+            autoSyncingBackend = true
             backend.playBest(source.releasesJson, request.playTitle, request.subjectId,
                              request.episode, request.sourceEpisode || request.episode, 0,
                              request.subjectTitle, request.episodeLabel, request.cover,
                              request.episodeId)
         }
-        if (streamingAutoStarted) {
+        if (autoStarted) {
+            autoSyncingBackend = true
             backend.updateAutoSources(source.releasesJson, source.busy)
+            autoSyncingBackend = false
             if (source.busy)
                 return
-            autoPlayPending = false
-            streamingAutoStarted = false
-            episodeSearchBusy = false
+            if (autoPlaybackReached || backend.hasVideo) {
+                finishAutoFlowSuccess()
+                return
+            }
+            if (backend.autoExhausted)
+                advanceAutoStage()
             return
         }
         if (source.busy)
             return
-        autoPlayPending = false
-        episodeSearchBusy = false
-        if (source.error.length > 0) {
-            episodeSearchFailed = true
-            episodeSearchMessage = source.error
-            return
-        }
-        if (candidates.length === 0) {
-            episodeSearchFailed = true
-            episodeSearchMessage = source.note.length > 0
-                ? source.note
-                : "没有找到本集资源"
-            return
-        }
-        episodeSearchFailed = false
-        episodeSearchMessage = ""
-        backend.playBest(source.releasesJson, request.playTitle, request.subjectId,
-                         request.episode, request.sourceEpisode || request.episode, 0,
-                         request.subjectTitle,
-                         request.episodeLabel, request.cover, request.episodeId)
+        advanceAutoStage()
     }
 
     function retryEpisodePlay() {
@@ -800,15 +873,9 @@ Item {
             ? episodeRequest : currentSourceRequest()
         if (!request || !source || source.busy)
             return
-        autoPlayPending = true
-        streamingAutoStarted = false
-        sourceListPending = false
-        sourceListRequest = null
-        episodeSearchBusy = true
-        episodeSearchFailed = false
-        episodeSearchMessage = "正在搜索本集资源…"
-        source.search(request.subjectId, request.episode, request.sourceEpisode,
-                      JSON.stringify(request.titles))
+        episodeRequest = request
+        autoPrimaryStage = preferredAutoStage()
+        beginAutoStageSearch(autoPrimaryStage)
     }
 
     // 面板里点「切换资源」时只补拉候选，不自动开播，也不打断当前播放。
@@ -909,10 +976,9 @@ Item {
 
     function cancelAutoPlay() {
         var pending = autoPlayPending || sourceListPending
-        var streamingStarted = streamingAutoStarted
+        var started = autoStarted
         var releasesJson = source ? String(source.releasesJson || "[]") : "[]"
-        autoPlayPending = false
-        streamingAutoStarted = false
+        resetAutoFlow()
         sourceListPending = false
         sourceListRequest = null
         historyPlayPending = false
@@ -921,7 +987,7 @@ Item {
         episodeSearchMessage = ""
         if (pending && source)
             source.clear()
-        if (streamingStarted && backend) {
+        if (started && backend) {
             backend.updateAutoSources(releasesJson, false)
             if (!backend.hasVideo)
                 backend.stop()
@@ -1107,6 +1173,7 @@ Item {
         function onChanged() {
             page.syncResume()
             page.finishHistoryPlay()
+            page.finishAutoPlaybackState()
         }
     }
 

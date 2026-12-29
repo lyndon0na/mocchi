@@ -44,6 +44,7 @@ ColumnLayout {
 
     Label {
         Layout.fillWidth: true
+        visible: text.length > 0
         text: root.hint(root.value)
         color: root.theme ? root.theme.textMuted : palette.windowText
         font.pixelSize: root.theme ? root.theme.fontMeta : 12
