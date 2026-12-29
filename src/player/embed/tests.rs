@@ -953,7 +953,7 @@ fn embedded_pipeline_reuses_mpv_across_sessions() {
         stop();
         let settings = test_settings(
             &conf,
-            40 + index as i32,
+            40 + index,
             index % 2 == 0,
             1.0 + index as f64 * 0.1,
             Anime4kMode::Off,

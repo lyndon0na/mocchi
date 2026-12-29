@@ -726,30 +726,28 @@ fn create_engine(profile: EngineProfile) -> Result<Engine, String> {
 }
 
 fn ensure_engine(profile: EngineProfile) -> Result<(Arc<Shared>, Sender<EngineMessage>), String> {
-    loop {
-        let replace = {
-            let mut slot = engine_slot()
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            match slot.as_ref() {
-                Some(engine) if engine.profile == profile && engine.is_usable() => {
-                    return Ok((Arc::clone(&engine.shared), engine.tx.clone()));
-                }
-                Some(_) => slot.take(),
-                None => None,
-            }
-        };
-        if let Some(engine) = replace {
-            shutdown_engine(engine, true);
-        }
-        let engine = create_engine(profile.clone())?;
-        let shared = Arc::clone(&engine.shared);
-        let tx = engine.tx.clone();
-        *engine_slot()
+    let replace = {
+        let mut slot = engine_slot()
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(engine);
-        return Ok((shared, tx));
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match slot.as_ref() {
+            Some(engine) if engine.profile == profile && engine.is_usable() => {
+                return Ok((Arc::clone(&engine.shared), engine.tx.clone()));
+            }
+            Some(_) => slot.take(),
+            None => None,
+        }
+    };
+    if let Some(engine) = replace {
+        shutdown_engine(engine, true);
     }
+    let engine = create_engine(profile.clone())?;
+    let shared = Arc::clone(&engine.shared);
+    let tx = engine.tx.clone();
+    *engine_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(engine);
+    Ok((shared, tx))
 }
 
 fn next_session_id() -> u64 {

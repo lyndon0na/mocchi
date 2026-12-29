@@ -197,7 +197,8 @@ impl Server {
         let mut expired: Vec<String> = self
             .pending
             .iter()
-            .filter_map(|(id, pending)| (pending.deadline <= now).then(|| id.clone()))
+            .filter(|(_, pending)| pending.deadline <= now)
+            .map(|(id, _)| id.clone())
             .collect();
         expired.sort();
 
