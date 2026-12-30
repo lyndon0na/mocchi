@@ -16,8 +16,6 @@ Popup {
     property alias headerItems: headerColumn.data
     property alias footerItems: footerColumn.data
 
-    signal hoverChanged(bool hovered)
-
     width: popupWidth
     height: Math.min(bodyHeight + topPadding + bottomPadding, maxPopupHeight)
     padding: 6
@@ -25,7 +23,7 @@ Popup {
     bottomPadding: 6
     modal: false
     focus: true
-    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    closePolicy: Popup.CloseOnEscape
 
     palette.window: theme ? theme.mediaSurface : "transparent"
     palette.windowText: theme ? theme.mediaText : "transparent"
@@ -42,10 +40,6 @@ Popup {
 
     contentItem: Item {
         id: content
-
-        HoverHandler {
-            onHoveredChanged: popover.hoverChanged(hovered)
-        }
 
         Column {
             id: headerColumn

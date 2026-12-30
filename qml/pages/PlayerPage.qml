@@ -122,18 +122,6 @@ Item {
         }
     }
 
-    HoverHandler {
-        id: pageHover
-        onHoveredChanged: {
-            if (!page.active)
-                return
-            if (hovered)
-                page.closeHoverMenuOnMainEnter()
-            else
-                page.holdHoverMenu()
-        }
-    }
-
     property bool seeking: false
     property bool volumeOpen: false
     property bool speedOpen: false
@@ -141,11 +129,6 @@ Item {
     property bool danmakuPanelOpen: false
     property bool danmakuTitleDialogOpen: false
     property string lastDanmakuRequestKey: ""
-    // 悬停目标与“由悬停展开”的菜单：后者在鼠标移出后自动收起；
-    // 点击展开的菜单仍保持原来的常驻行为。
-    property string hoverMenuTarget: ""
-    property string hoverMenuOpened: ""
-    property string hoverMenuInside: ""
     property int speedPercent: 100
     property string osdText: ""
     property var chapters: []
@@ -1037,7 +1020,6 @@ Item {
     }
 
     function toggleVolumePanel() {
-        page.cancelHoverMenu()
         if (backend === null || !backend.hasVideo)
             return
         if (volumeOpen)
@@ -1069,7 +1051,6 @@ Item {
     }
 
     function toggleSpeedPanel() {
-        page.cancelHoverMenu()
         if (backend === null || !backend.hasVideo)
             return
         if (speedOpen)
@@ -1110,7 +1091,13 @@ Item {
     }
 
     function openTrackMenu(kind, anchor) {
-        page.cancelHoverMenu()
+        if (backend === null || !backend.hasVideo)
+            return
+        if (trackMenu.opened && trackMenu.kind === kind) {
+            trackMenu.close()
+            page.showChrome()
+            return
+        }
         page.showTrackMenu(kind, anchor)
     }
 
@@ -1167,7 +1154,6 @@ Item {
     function openDanmakuTitleDialog() {
         if (!danmaku)
             return
-        page.cancelHoverMenu()
         page.danmakuTitleDialogOpen = true
         danmakuTitleDialog.open()
         page.showChrome()
@@ -1206,148 +1192,22 @@ Item {
         page.showChrome()
     }
 
-    function menuIsOpen(id) {
-        switch (id) {
-        case "volume":
-            return volumeOpen
-        case "speed":
-            return speedOpen
-        case "audio":
-        case "sub":
-            return trackMenu.opened && trackMenu.kind === id
-        case "source":
-            return sourceMenu.opened
-        case "more":
-            return moreMenu.opened
-        }
-        return false
-    }
-
-    function canHoverOpenMenu(id) {
-        if (backend === null)
-            return false
-        // 「更多」在没有视频时也要能打开本地文件和磁力入口。
-        if (id === "more")
-            return true
-        // 有剧集面板时，换源点击后会切到面板内的资源列表，不做悬停弹层。
-        if (id === "source")
-            return !episodePanelAvailable
-        return backend.hasVideo
-    }
-
-    function cancelHoverMenu() {
-        hoverOpenTimer.stop()
-        hoverCloseTimer.stop()
-        hoverMenuTarget = ""
-        hoverMenuOpened = ""
-        hoverMenuInside = ""
-    }
-
-    function updateMenuHover(id, hovered, inside) {
-        inside = inside === true
-        if (!page.active)
-            return
-        if (hovered) {
-            hoverCloseTimer.stop()
-            if (inside) {
-                hoverMenuInside = id
-                hoverOpenTimer.stop()
-                return
-            }
-            if (hoverMenuOpened !== "" && hoverMenuOpened !== id)
-                page.closeHoverOpenedMenu()
-            hoverMenuTarget = id
-            if (page.canHoverOpenMenu(id) && !page.menuIsOpen(id))
-                hoverOpenTimer.restart()
-            else
-                hoverOpenTimer.stop()
-            return
-        }
-        if (inside) {
-            if (hoverMenuInside === id)
-                hoverMenuInside = ""
-            if (hoverMenuOpened === id && hoverMenuTarget !== id && pageHover.hovered)
-                hoverCloseTimer.restart()
-            return
-        }
-        if (hoverMenuTarget === id) {
-            hoverMenuTarget = ""
-            hoverOpenTimer.stop()
-        }
-        if (hoverMenuOpened === id && hoverMenuInside !== id && pageHover.hovered)
-            hoverCloseTimer.restart()
-        else if (hoverMenuTarget === "" && hoverMenuOpened !== ""
-                 && hoverMenuInside !== hoverMenuOpened && pageHover.hovered)
-            hoverCloseTimer.restart()
-    }
-
-    function openHoverMenu() {
-        var id = hoverMenuTarget
-        if (id === "" || !page.active || !page.canHoverOpenMenu(id)
-                || page.menuIsOpen(id))
-            return
-        hoverCloseTimer.stop()
-        if (hoverMenuInside !== "" && hoverMenuInside !== id)
-            hoverMenuInside = ""
-        if (id === "volume")
-            page.showVolumePanel()
-        else if (id === "speed")
-            page.showSpeedPanel()
-        else if (id === "audio")
-            page.showTrackMenu("audio", audioButton)
-        else if (id === "sub")
-            page.showTrackMenu("sub", subtitleButton)
-        else if (id === "source")
-            page.showSourceMenu()
-        else if (id === "more")
-            page.showMoreMenu()
-        hoverMenuOpened = id
-    }
-
-    function closeHoverOpenedMenu() {
-        var id = hoverMenuOpened
-        // 拖动滑杆时指针可能暂时移出面板，先等交互结束再收起。
-        if (id === "volume" && volumeSlider.pressed) {
-            hoverCloseTimer.restart()
-            return
-        }
-        if (id === "speed" && speedPanel.adjusting) {
-            hoverCloseTimer.restart()
-            return
-        }
-        hoverMenuInside = ""
-        hoverMenuOpened = ""
-        if (id === "volume" && volumeOpen)
-            volumeOpen = false
-        else if (id === "speed" && speedOpen)
-            speedOpen = false
-        else if ((id === "audio" || id === "sub") && trackMenu.opened)
-            trackMenu.close()
-        else if (id === "source" && sourceMenu.opened)
+    function toggleSourceMenu() {
+        if (sourceMenu.opened) {
             sourceMenu.close()
-        else if (id === "more" && moreMenu.opened)
-            moreMenu.close()
-    }
-
-    // 指针离开主窗口通常是移向了弹出菜单；此时不要再用计时器收起，
-    // 等它真正回到播放器界面时再处理，兼容 Wayland 弹层悬停事件延迟。
-    function holdHoverMenu() {
-        if (hoverMenuOpened !== "")
-            hoverCloseTimer.stop()
-    }
-
-    function closeHoverMenuOnMainEnter() {
-        if (hoverMenuOpened === "audio" || hoverMenuOpened === "sub"
-                || hoverMenuOpened === "source" || hoverMenuOpened === "more")
-            page.closeHoverOpenedMenu()
-    }
-
-    function noteMenuClosed() {
-        if (hoverMenuOpened !== "" && !page.menuIsOpen(hoverMenuOpened)) {
-            hoverMenuOpened = ""
-            hoverMenuInside = ""
-            hoverCloseTimer.stop()
+            page.showChrome()
+            return
         }
+        page.showSourceMenu()
+    }
+
+    function toggleMoreMenu() {
+        if (moreMenu.opened) {
+            moreMenu.close()
+            page.showChrome()
+            return
+        }
+        page.showMoreMenu()
     }
 
     function handleEscape() {
@@ -1355,45 +1215,31 @@ Item {
             page.closeDanmakuTitleDialog()
             return
         }
-        if (trackMenu.opened || sourceMenu.opened || moreMenu.opened)
-            return
-        if (danmakuPanelOpen) {
-            danmakuPanelOpen = false
-            page.showChrome()
-            return
-        }
-        if (subStyleOpen) {
-            subStyleOpen = false
-            page.showChrome()
-            return
-        }
-        if (volumeOpen) {
-            volumeOpen = false
-            page.showChrome()
-            return
-        }
-        if (speedOpen) {
-            speedOpen = false
-            page.showChrome()
+        if (volumeOpen || speedOpen || subStyleOpen || danmakuPanelOpen
+                || trackMenu.opened || sourceMenu.opened || moreMenu.opened) {
+            page.closeFloatingPanels()
             return
         }
         if (isFullscreen)
             page.toggleFullscreen()
     }
 
-    /// 点击浮层外部：先收起音量 / 倍速 / 字幕样式 / 弹幕，不顺手暂停或切全屏。
+    /// 点击浮层外部：收起音量 / 倍速 / 字幕样式 / 弹幕与菜单，不顺手暂停或切全屏。
     function closeFloatingPanels() {
-        page.cancelHoverMenu()
         if (danmakuTitleDialogOpen) {
             page.closeDanmakuTitleDialog()
             return true
         }
-        if (!volumeOpen && !speedOpen && !subStyleOpen && !danmakuPanelOpen)
+        if (!volumeOpen && !speedOpen && !subStyleOpen && !danmakuPanelOpen
+                && !trackMenu.opened && !sourceMenu.opened && !moreMenu.opened)
             return false
         volumeOpen = false
         speedOpen = false
         subStyleOpen = false
         danmakuPanelOpen = false
+        trackMenu.close()
+        sourceMenu.close()
+        moreMenu.close()
         page.showChrome()
         return true
     }
@@ -1596,8 +1442,7 @@ Item {
     component PlayerMenu: Menu {
         id: menu
 
-        signal hoverChanged(bool hovered)
-
+        closePolicy: Popup.CloseOnEscape
         topPadding: page.theme.gapXs
         bottomPadding: page.theme.gapXs
         leftPadding: page.theme.gapXs
@@ -1610,10 +1455,6 @@ Item {
             radius: page.theme.mediaRadius
             border.width: 1
             border.color: page.theme.mediaBorder
-
-            HoverHandler {
-                onHoveredChanged: menu.hoverChanged(hovered)
-            }
         }
     }
 
@@ -2450,18 +2291,6 @@ Item {
     }
 
     Timer {
-        id: hoverOpenTimer
-        interval: 360
-        onTriggered: page.openHoverMenu()
-    }
-
-    Timer {
-        id: hoverCloseTimer
-        interval: 450
-        onTriggered: page.closeHoverOpenedMenu()
-    }
-
-    Timer {
         id: osdTimer
         interval: 900
         onTriggered: page.osdText = ""
@@ -2522,7 +2351,6 @@ Item {
             page.syncDanmakuContext()
         } else {
             page.cancelNext()
-            page.cancelHoverMenu()
             page.clearSeekHover()
             page.chromeVisible = true
             page.volumeOpen = false
@@ -2533,11 +2361,11 @@ Item {
             page.syncedEpisodeContextId = 0
             hideTimer.stop()
             trackMenu.close()
+            sourceMenu.close()
+            moreMenu.close()
         }
     }
 
-    onVolumeOpenChanged: if (!volumeOpen) page.noteMenuClosed()
-    onSpeedOpenChanged: if (!speedOpen) page.noteMenuClosed()
     onDanmakuPanelOpenChanged: {
         if (!page.danmakuPanelOpen && page.danmakuTitleDialogOpen)
             page.closeDanmakuTitleDialog()
@@ -2684,16 +2512,15 @@ Item {
                 theme: page.theme
                 iconName: "refresh"
                 Accessible.name: qsTr("切换资源")
-                onHoveredChanged: page.updateMenuHover("source", hovered)
                 onClicked: {
-                    page.closeFloatingPanels()
                     if (page.episodePanelAvailable) {
+                        page.closeFloatingPanels()
                         page.episodePanelOpen = true
                         episodePanel.sourceMode = true
                         if (page.sources.length <= 1)
                             page.sourceSearchRequested()
                     } else {
-                        page.showSourceMenu()
+                        page.toggleSourceMenu()
                     }
                 }
             }
@@ -2704,14 +2531,7 @@ Item {
                 iconName: "dots"
                 iconOpacity: 1
                 Accessible.name: qsTr("更多")
-                onHoveredChanged: page.updateMenuHover("more", hovered)
-                onClicked: {
-                    page.closeFloatingPanels()
-                    if (moreMenu.opened)
-                        moreMenu.close()
-                    else
-                        page.showMoreMenu()
-                }
+                onClicked: page.toggleMoreMenu()
             }
         }
     }
@@ -2793,9 +2613,8 @@ Item {
                     theme: page.theme
                     iconName: page.backend.paused ? "play" : "pause"
                     iconFilled: true
-                    iconSize: 19
-                    iconOpacity: 1
-                    prominent: true
+                    iconSize: 17
+                    iconOpacity: 0.82
                     enabled: page.backend.hasVideo
                     Accessible.name: page.backend.paused ? qsTr("继续播放") : qsTr("暂停")
                     onClicked: {
@@ -2958,7 +2777,6 @@ Item {
                 iconOpacity: 0.9
                 enabled: page.backend.hasVideo
                 Accessible.name: qsTr("音轨")
-                onHoveredChanged: page.updateMenuHover("audio", hovered)
                 onClicked: page.openTrackMenu("audio", audioButton)
             }
 
@@ -2970,7 +2788,6 @@ Item {
                 iconOpacity: 0.9
                 enabled: page.backend.hasVideo
                 Accessible.name: qsTr("字幕")
-                onHoveredChanged: page.updateMenuHover("sub", hovered)
                 onClicked: page.openTrackMenu("sub", subtitleButton)
             }
 
@@ -2982,19 +2799,11 @@ Item {
                     && page.danmaku.enabled
 
                 implicitWidth: 36
-                implicitHeight: 30
+                implicitHeight: 34
                 radius: page.theme.radiusSmall
-                color: danmakuHover.containsMouse
-                    ? page.theme.mediaHover
-                    : (danmakuActive || page.danmakuPanelOpen
-                        ? page.theme.mediaSelected
-                        : Qt.rgba(page.theme.mediaText.r, page.theme.mediaText.g,
-                                  page.theme.mediaText.b, 0.05))
-                border.width: 1
-                border.color: danmakuActive || page.danmakuPanelOpen
-                    ? Qt.rgba(page.theme.accent.r, page.theme.accent.g,
-                              page.theme.accent.b, 0.6)
-                    : page.theme.mediaBorder
+                color: danmakuHover.pressed
+                    ? page.theme.mediaPressed
+                    : (danmakuHover.containsMouse ? page.theme.mediaHover : "transparent")
                 Accessible.role: Accessible.Button
                 Accessible.name: qsTr("弹幕")
 
@@ -3015,7 +2824,7 @@ Item {
                     anchors.centerIn: parent
                     text: qsTr("弹")
                     color: page.theme.mediaText
-                    opacity: danmakuButton.danmakuActive ? 1 : 0.72
+                    opacity: danmakuButton.danmakuActive || page.danmakuPanelOpen ? 1 : 0.72
                     font.pixelSize: page.theme.fontMeta
                     font.weight: Font.Medium
                 }
@@ -3025,19 +2834,11 @@ Item {
                 id: speedButton
                 Layout.alignment: Qt.AlignVCenter
                 implicitWidth: 48
-                implicitHeight: 30
+                implicitHeight: 34
                 radius: page.theme.radiusSmall
-                color: page.speedPercent !== 100
-                    ? page.theme.mediaSelected
-                    : (speedHover.containsMouse
-                        ? page.theme.mediaHover
-                        : Qt.rgba(page.theme.mediaText.r, page.theme.mediaText.g,
-                                  page.theme.mediaText.b, 0.05))
-                border.width: 1
-                border.color: page.speedPercent !== 100
-                    ? Qt.rgba(page.theme.accent.r, page.theme.accent.g,
-                              page.theme.accent.b, 0.6)
-                    : page.theme.mediaBorder
+                color: speedHover.pressed
+                    ? page.theme.mediaPressed
+                    : (speedHover.containsMouse ? page.theme.mediaHover : "transparent")
                 Accessible.role: Accessible.Button
                 Accessible.name: qsTr("播放速度 %1").arg(page.speedLabel(page.speedPercent))
 
@@ -3051,7 +2852,6 @@ Item {
                     hoverEnabled: true
                     acceptedButtons: Qt.LeftButton
                     cursorShape: Qt.PointingHandCursor
-                    onContainsMouseChanged: page.updateMenuHover("speed", containsMouse)
                     onClicked: page.toggleSpeedPanel()
                 }
 
@@ -3073,7 +2873,6 @@ Item {
                 iconOpacity: 1
                 enabled: page.backend.hasVideo
                 Accessible.name: qsTr("音量控制")
-                onHoveredChanged: page.updateMenuHover("volume", hovered)
                 onClicked: page.toggleVolumePanel()
             }
 
@@ -3093,6 +2892,16 @@ Item {
         }
     }
 
+    MouseArea {
+        id: dismissLayer
+
+        anchors.fill: parent
+        z: 9
+        visible: page.overlayOpen && !page.danmakuTitleDialogOpen
+        acceptedButtons: Qt.LeftButton
+        onClicked: page.closeFloatingPanels()
+    }
+
     Rectangle {
         id: volumePanel
 
@@ -3105,16 +2914,12 @@ Item {
         border.color: page.theme.mediaBorder
         opacity: page.volumeOpen ? 1 : 0
         visible: opacity > 0
-        z: 5
+        z: 10
         Behavior on opacity { NumberAnimation { duration: page.theme.motionFast } }
 
         MouseArea {
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton
-        }
-
-        HoverHandler {
-            onHoveredChanged: page.updateMenuHover("volume", hovered, true)
         }
 
         ColumnLayout {
@@ -3205,11 +3010,6 @@ Item {
         backend: page.backend
         maxPopupHeight: Math.max(140, page.height - 180)
 
-        onOpenedChanged: page.noteMenuClosed()
-        onHoverChanged: function (hovered) {
-            page.updateMenuHover(trackMenu.kind, hovered, true)
-        }
-
         onTrackSelected: function (kind, id, label) {
             if (page.backend !== null)
                 page.backend.selectTrack(kind, id)
@@ -3242,9 +3042,8 @@ Item {
         current: page.speedPercent
         popupBottom: page.popupBottomY
         rightInset: page.episodePanelInset
-        z: 5
+        z: 10
 
-        onHoverChanged: function (hovered) { page.updateMenuHover("speed", hovered, true) }
         onSpeedEdited: function (percent) { page.previewSpeed(percent) }
         onSpeedCommitted: function (percent) { page.commitSpeed(percent) }
     }
@@ -3257,7 +3056,7 @@ Item {
         anchorItem: bottomBar
         popupBottom: page.popupBottomY
         rightInset: page.episodePanelInset
-        z: 5
+        z: 10
 
         onCloseRequested: {
             page.subStyleOpen = false
@@ -3272,7 +3071,7 @@ Item {
         open: page.danmakuPanelOpen
         popupBottom: page.popupBottomY
         rightInset: page.episodePanelInset
-        z: 5
+        z: 10
 
         onCloseRequested: {
             page.danmakuPanelOpen = false
@@ -3448,9 +3247,6 @@ Item {
         parent: page
         width: page.sourceMenuPreferredWidth
 
-        onOpenedChanged: page.noteMenuClosed()
-        onHoverChanged: function (hovered) { page.updateMenuHover("source", hovered, true) }
-
         onAboutToShow: {
             var item = page.sourceMenuAnchor || sourceButton
             var anchor = item.mapToItem(page, 0, 0)
@@ -3500,9 +3296,6 @@ Item {
     PlayerMenu {
         id: moreMenu
         parent: page
-
-        onOpenedChanged: page.noteMenuClosed()
-        onHoverChanged: function (hovered) { page.updateMenuHover("more", hovered, true) }
 
         onAboutToShow: {
             var anchor = moreButton.mapToItem(page, 0, 0)
