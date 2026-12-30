@@ -32,6 +32,8 @@ pub mod qobject {
         #[qproperty(QString, source, READ, NOTIFY = changed)]
         #[qproperty(bool, bilibili_enabled, cxx_name = "bilibiliEnabled", READ, NOTIFY = changed)]
         #[qproperty(bool, bahamut_enabled, cxx_name = "bahamutEnabled", READ, NOTIFY = changed)]
+        #[qproperty(i32, bilibili_count, cxx_name = "bilibiliCount", READ, NOTIFY = changed)]
+        #[qproperty(i32, bahamut_count, cxx_name = "bahamutCount", READ, NOTIFY = changed)]
         #[qproperty(i32, offset_ms, cxx_name = "offsetMs", READ, NOTIFY = changed)]
         #[qproperty(i32, font_size, cxx_name = "fontSize", READ, NOTIFY = changed)]
         #[qproperty(i32, opacity, READ, NOTIFY = changed)]
@@ -209,7 +211,7 @@ struct LoadEvent {
     id: u64,
     context_generation: u64,
     source: DanmakuSource,
-    result: Result<DanmakuBatch, String>,
+    result: Result<DanmakuBatch, SourceFailure>,
 }
 
 struct TitleSearchEvent {
@@ -219,9 +221,33 @@ struct TitleSearchEvent {
 }
 
 #[derive(Clone)]
+struct SourceFailure {
+    message: String,
+    suppressed: bool,
+}
+
+impl SourceFailure {
+    fn from_error(error: DanmakuError, suppress_absence: bool) -> Self {
+        let suppressed = suppress_absence
+            && matches!(&error, DanmakuError::NotFound(_) | DanmakuError::Empty(_));
+        Self {
+            message: error.message(),
+            suppressed,
+        }
+    }
+
+    fn visible(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            suppressed: false,
+        }
+    }
+}
+
+#[derive(Clone)]
 enum SourceOutcome {
     Loaded(DanmakuBatch),
-    Failed(String),
+    Failed(SourceFailure),
 }
 
 pub struct DanmakuRust {
@@ -230,6 +256,8 @@ pub struct DanmakuRust {
     source: QString,
     bilibili_enabled: bool,
     bahamut_enabled: bool,
+    bilibili_count: i32,
+    bahamut_count: i32,
     offset_ms: i32,
     font_size: i32,
     opacity: i32,
@@ -278,6 +306,8 @@ impl Default for DanmakuRust {
             source: QString::from(source_key(prefs.bilibili_enabled, prefs.bahamut_enabled)),
             bilibili_enabled: prefs.bilibili_enabled,
             bahamut_enabled: prefs.bahamut_enabled,
+            bilibili_count: 0,
+            bahamut_count: 0,
             offset_ms: prefs.offset_ms,
             font_size: prefs.font_size,
             opacity: prefs.opacity,
@@ -439,6 +469,8 @@ impl DanmakuRust {
     fn clear_rendered_comment(&mut self) {
         self.comments_json = QString::from("[]");
         self.comment_count = 0;
+        self.bilibili_count = 0;
+        self.bahamut_count = 0;
         self.source_label = QString::default();
         self.matched_title = QString::default();
         self.matched_episode = QString::default();
@@ -478,6 +510,11 @@ impl DanmakuRust {
                 DanmakuSource::Bahamut => ctx.manual_bahamut_video_sn = Some(matched.id),
             }
         }
+        let user_selected = ctx.manual_ref().is_some()
+            || match source {
+                DanmakuSource::Bilibili => ctx.manual_bilibili_season_id.is_some(),
+                DanmakuSource::Bahamut => ctx.manual_bahamut_video_sn.is_some(),
+            };
         let context_generation = self.context_generation;
         let events = Arc::clone(&self.events);
         let spawned = std::thread::Builder::new()
@@ -485,7 +522,9 @@ impl DanmakuRust {
             .spawn(move || {
                 let result = mocchi_danmaku::Client::new()
                     .fetch(&ctx, source, force)
-                    .map_err(|error: DanmakuError| error.message());
+                    .map_err(|error: DanmakuError| {
+                        SourceFailure::from_error(error, !user_selected)
+                    });
                 if let Ok(mut queue) = events.lock() {
                     queue.push(LoadEvent {
                         id,
@@ -497,8 +536,10 @@ impl DanmakuRust {
             });
         if spawned.is_err() {
             self.pending.remove(&source);
-            self.outcomes
-                .insert(source, SourceOutcome::Failed("无法启动弹幕请求".to_owned()));
+            self.outcomes.insert(
+                source,
+                SourceOutcome::Failed(SourceFailure::visible("无法启动弹幕请求")),
+            );
             self.loading = false;
             self.error = QString::from("无法启动弹幕请求");
             self.status = QString::from("弹幕加载失败");
@@ -518,16 +559,18 @@ impl DanmakuRust {
         let pending = enabled
             .iter()
             .any(|source| self.pending.contains_key(source));
-        let failures: Vec<(DanmakuSource, String)> = enabled
+        let failures: Vec<(DanmakuSource, SourceFailure)> = enabled
             .iter()
             .filter_map(|source| match self.outcomes.get(source) {
-                Some(SourceOutcome::Failed(message)) => Some((*source, message.clone())),
+                Some(SourceOutcome::Failed(failure)) => Some((*source, failure.clone())),
                 _ => None,
             })
             .collect();
 
         self.loading = pending;
-        self.error = QString::from(format_source_errors(&failures, enabled.len()).as_str());
+        self.error = QString::from(
+            format_visible_source_errors(&failures, enabled.len()).as_str(),
+        );
 
         if loaded.is_empty() {
             if enabled.is_empty() || clear_if_empty {
@@ -539,9 +582,12 @@ impl DanmakuRust {
 
         let batches: Vec<&DanmakuBatch> = loaded.iter().map(|(_, batch)| batch).collect();
         let merged = merge_batches(&batches);
+        let (bilibili_count, bahamut_count) = source_counts(&merged.counts);
         let json = serde_json::to_string(&merged.comments).unwrap_or_else(|_| "[]".to_owned());
         self.comments_json = QString::from(json.as_str());
         self.comment_count = merged.comments.len() as i32;
+        self.bilibili_count = bilibili_count;
+        self.bahamut_count = bahamut_count;
         self.source_label = QString::from(merged.source_label.as_str());
         self.matched_title = QString::from(merged.title.as_str());
         self.matched_episode = QString::from(merged.episode_label.as_str());
@@ -577,9 +623,9 @@ impl DanmakuRust {
                 self.outcomes
                     .insert(event.source, SourceOutcome::Loaded(batch));
             }
-            Err(message) => {
+            Err(failure) => {
                 self.outcomes
-                    .insert(event.source, SourceOutcome::Failed(message));
+                    .insert(event.source, SourceOutcome::Failed(failure));
             }
         }
         if self.enabled && self.context.is_some() {
@@ -726,6 +772,19 @@ fn merge_batches(batches: &[&DanmakuBatch]) -> MergedBatch {
     }
 }
 
+fn source_counts(counts: &[(DanmakuSource, usize)]) -> (i32, i32) {
+    let mut bilibili: i32 = 0;
+    let mut bahamut: i32 = 0;
+    for (source, count) in counts {
+        let count = i32::try_from(*count).unwrap_or(i32::MAX);
+        match *source {
+            DanmakuSource::Bilibili => bilibili = bilibili.saturating_add(count),
+            DanmakuSource::Bahamut => bahamut = bahamut.saturating_add(count),
+        }
+    }
+    (bilibili, bahamut)
+}
+
 fn format_source_errors(failures: &[(DanmakuSource, String)], enabled_count: usize) -> String {
     if failures.is_empty() {
         return String::new();
@@ -745,6 +804,18 @@ fn format_source_errors(failures: &[(DanmakuSource, String)], enabled_count: usi
         })
         .collect::<Vec<_>>()
         .join("；")
+}
+
+fn format_visible_source_errors(
+    failures: &[(DanmakuSource, SourceFailure)],
+    enabled_count: usize,
+) -> String {
+    let visible = failures
+        .iter()
+        .filter(|(_, failure)| !failure.suppressed)
+        .map(|(source, failure)| (*source, failure.message.clone()))
+        .collect::<Vec<_>>();
+    format_source_errors(&visible, enabled_count)
 }
 
 fn empty_status(enabled: &[DanmakuSource], pending: bool, failure_count: usize) -> String {
@@ -1402,6 +1473,61 @@ mod tests {
         assert!(empty.comments.is_empty());
         assert_eq!(empty.source_label, "");
         assert!(empty.counts.is_empty());
+    }
+
+    #[test]
+    fn source_counts_map_retained_comments_to_sources() {
+        assert_eq!(
+            source_counts(&[
+                (DanmakuSource::Bilibili, 3),
+                (DanmakuSource::Bahamut, 0)
+            ]),
+            (3, 0)
+        );
+        assert_eq!(
+            source_counts(&[(DanmakuSource::Bahamut, 57)]),
+            (0, 57)
+        );
+        assert_eq!(source_counts(&[]), (0, 0));
+    }
+
+    #[test]
+    fn automatic_absence_errors_are_hidden_without_hiding_real_failures() {
+        let suppressed = SourceFailure::from_error(
+            DanmakuError::NotFound("Bilibili 没有找到匹配的作品".to_owned()),
+            true,
+        );
+        let empty = SourceFailure::from_error(
+            DanmakuError::Empty("Bilibili 这一集暂无可显示的弹幕".to_owned()),
+            true,
+        );
+        let manual = SourceFailure::from_error(
+            DanmakuError::NotFound("无法识别 B 站匹配内容".to_owned()),
+            false,
+        );
+        let network = SourceFailure::from_error(
+            DanmakuError::Network("timeout".to_owned()),
+            true,
+        );
+
+        assert!(suppressed.suppressed);
+        assert!(empty.suppressed);
+        assert!(!manual.suppressed);
+        assert!(!network.suppressed);
+        assert_eq!(
+            format_visible_source_errors(
+                &[
+                    (DanmakuSource::Bilibili, suppressed),
+                    (DanmakuSource::Bahamut, network)
+                ],
+                2
+            ),
+            "巴哈姆特：弹幕服务连接失败：timeout"
+        );
+        assert_eq!(
+            format_visible_source_errors(&[(DanmakuSource::Bilibili, manual)], 2),
+            "Bilibili：无法识别 B 站匹配内容"
+        );
     }
 
     #[test]

@@ -42,9 +42,12 @@
 - 弹幕的标题相似度、季数 / 年份判断、B 站 protobuf 分片、巴哈 JSON、缓存与
   偏好序列化、`bangumi-data` 站点映射解析与缓存、候选标题搜索 / 别名合并 /
   手动标题覆盖、巴哈宽泛结果过滤 / 繁体别名优先级使用合成 fixture 单测，
-  不访问真实接口；`mocchi-danmaku` 共 49 项测试通过。主程序桥接单测覆盖来源开关
+  不访问真实接口；巴哈短噪声列表不会仅凭搜索排名或季数标记入选，跨语言查询、
+  简繁 / 日文写法差异、单字误重合、提前停止与裸数字续作也有回归单测；
+  `mocchi-danmaku` 共 58 项测试通过。主程序桥接单测覆盖来源开关
   映射、跨来源合并去重（同来源内重复保留）、手动匹配失效范围、手动标题按
-  `subjectId:source` 隔离、状态 / 错误文本以及旧来源 `source` 偏好迁移。
+  `subjectId:source` 隔离、状态 / 错误过滤（自动未命中不显示、手动错误和真实失败
+  保留）、来源数量角标以及旧来源 `source` 偏好迁移。
   真实 Bilibili / 巴哈匹配与分段拉取可用
   `MOCHI_DANMAKU_CACHE_DIR=/tmp/mocchi-danmaku-probe cargo run -p mocchi-danmaku --example probe -- <标题> <原名> <集> <年份> [手动匹配] [Bangumi subject id]`
   手动冒烟（会联网，缓存写到指定临时目录；省略手动匹配时传 `""`，subject id 用于验证

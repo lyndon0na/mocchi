@@ -14,8 +14,8 @@ use crate::model::{
     DanmakuBatch, DanmakuComment, DanmakuMode, DanmakuSource, DanmakuTitleCandidate, MatchContext,
 };
 use crate::text::{
-    best_title_similarity, expected_season, has_kana, normalize_title, parse_hex_color,
-    percent_encode, sanitize_comment, season_number, strip_baha_episode_suffix,
+    best_title_similarity, has_kana, normalize_title, parse_hex_color, percent_encode,
+    sanitize_comment, season_number, strip_baha_episode_suffix,
 };
 
 const USER_AGENT: &str =
@@ -26,8 +26,16 @@ const MATCH_STRONG_SCORE: f32 = 55.0;
 const MAX_QUERIES: usize = 6;
 /// 搜索结果明显是“当前季列表”之类的宽泛结果时的数量门槛。
 const NOISY_RESULT_LIMIT: usize = 20;
-/// 宽泛结果里只保留标题确实高度相似的候选。
-const NOISY_STRONG_TITLE: f32 = 0.35;
+/// 宽泛结果里 / 中文标题查询下，候选标题必须达到的字面相似度下限。
+const TITLE_ANCHOR_SIMILARITY: f32 = 0.35;
+/// 简繁 / 日文汉字差异下按共同字符判定的下限。
+const SCRIPT_ANCHOR_SIMILARITY: f32 = 0.25;
+/// 同位置共同字符至少达到两个，避免四字标题只重合一个常见字就误配。
+const SCRIPT_ANCHOR_MIN_ALIGNED: usize = 2;
+/// 只有接近精确的标题才跳过后续别名查询；最低准入门槛不能当作高置信度。
+const CONFIDENT_TITLE_SIMILARITY: f32 = 0.75;
+/// 巴哈匹配规则变化后忽略旧上下文缓存；B 站缓存不受影响。
+const CONTEXT_CACHE_VERSION: u32 = 3;
 
 pub struct BahamutClient {
     base: String,
@@ -89,7 +97,8 @@ impl BahamutClient {
                 "巴哈姆特特别篇 / OVA 需要手动匹配视频 sn".to_owned(),
             ));
         }
-        let context_cache_key = cache::context_key("bahamut", ctx);
+        let context_cache_key =
+            cache::versioned_context_key("bahamut", CONTEXT_CACHE_VERSION, ctx);
         if !force_refresh {
             if let Some(key) = &context_cache_key {
                 if let Some(batch) = cache::load(cache_dir, key, cache::TTL_SECONDS) {
@@ -173,7 +182,9 @@ impl BahamutClient {
                 "没有可用于匹配巴哈姆特的标题".to_owned(),
             ));
         }
-        let mut best: Option<(SearchItem, f32)> = None;
+        let mut best: Option<SearchItem> = None;
+        let mut best_score = 0.0f32;
+        let mut best_confident = false;
         let mut last_error: Option<DanmakuError> = None;
         let context_titles = ctx.query_titles();
         for query in &queries {
@@ -185,30 +196,25 @@ impl BahamutClient {
                 }
             };
             let items = filter_noisy_results(items, &context_titles);
-            for (rank, item) in items.into_iter().enumerate() {
-                if let Some(score) = score_search_item(ctx, &item) {
-                    // 日文/英文查询返回的台译标题可能与查询没有字面重叠，
-                    // 此时搜索排序本身就是重要信号（例：俺だけレベルアップな件）。
-                    let adjusted = score + rank_bonus(rank);
-                    if best.as_ref().is_none_or(|(_, current)| adjusted > *current) {
-                        best = Some((item, adjusted));
+            for item in items {
+                if let Some(evaluation) = evaluate_search_item(ctx, &item) {
+                    if !candidate_allowed(evaluation) {
+                        continue;
+                    }
+                    // 搜索结果顺序只影响同分时的先后：只有内容分更高才替换。
+                    if best.is_none() || evaluation.score > best_score {
+                        best = Some(item);
+                        best_score = evaluation.score;
+                        best_confident = evaluation.is_confident();
                     }
                 }
             }
-            if best
-                .as_ref()
-                .is_some_and(|(_, score)| *score >= MATCH_STRONG_SCORE)
-            {
+            if best_confident {
                 break;
             }
         }
-        let (item, _score) = match best {
-            Some(best) if best.1 >= MATCH_MIN_SCORE => best,
-            Some((_, score)) => {
-                return Err(DanmakuError::NotFound(format!(
-                    "没有找到可靠的巴哈姆特匹配（最高分 {score:.0}），可在弹幕面板手动匹配"
-                )))
-            }
+        let item = match best {
+            Some(best) => best,
             None => {
                 return Err(last_error.unwrap_or_else(|| {
                     DanmakuError::NotFound(
@@ -464,18 +470,6 @@ fn is_dub_title(title: &str) -> bool {
         .any(|marker| title.contains(marker))
 }
 
-fn rank_bonus(rank: usize) -> f32 {
-    match rank {
-        0 => 30.0,
-        1 => 14.0,
-        2 => 8.0,
-        3 => 4.0,
-        4 => 2.0,
-        5 => 1.0,
-        _ => 0.0,
-    }
-}
-
 fn title_category(title: &str, primary: bool) -> u8 {
     let ascii = title.chars().all(|ch| ch.is_ascii());
     if !primary && !ascii && !has_kana(title) {
@@ -494,11 +488,108 @@ fn is_digit_char(ch: char) -> bool {
     ch.is_ascii_digit() || ('０'..='９').contains(&ch)
 }
 
+fn normalized_digit(ch: char) -> char {
+    match ch {
+        '０'..='９' => char::from_u32('0' as u32 + ch as u32 - '０' as u32).unwrap_or(ch),
+        _ => ch,
+    }
+}
+
 fn trim_separators(text: &str) -> &str {
     text.trim_end_matches(|ch: char| {
         ch.is_whitespace() || matches!(ch, ':' | '：' | '-' | '–' | '—' | '·' | '~' | '～')
     })
     .trim()
+}
+
+fn trailing_continuation(title: &str) -> Option<(String, u32)> {
+    let chars: Vec<char> = trim_separators(title).chars().collect();
+    let end = chars.len();
+    let mut start = end;
+    while start > 0 && is_digit_char(chars[start - 1]) {
+        start -= 1;
+    }
+    let count = end - start;
+    if !(1..=2).contains(&count) {
+        return None;
+    }
+    let allowed = match start.checked_sub(1).and_then(|index| chars.get(index)) {
+        Some(ch) => {
+            ch.is_whitespace()
+                || matches!(ch, ':' | '：' | '-' | '–' | '—' | '·' | '~' | '～')
+                || !ch.is_ascii()
+        }
+        None => false,
+    };
+    if !allowed {
+        return None;
+    }
+    let base = trim_separators(&chars[..start].iter().collect::<String>()).to_owned();
+    let normalized_base = normalize_title(&base);
+    if normalized_base.is_empty()
+        || (normalized_base
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric())
+            && normalized_base.chars().count() < 3)
+    {
+        return None;
+    }
+    let number = chars[start..end]
+        .iter()
+        .map(|ch| normalized_digit(*ch))
+        .collect::<String>()
+        .parse()
+        .ok()?;
+    Some((base, number))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Continuation {
+    Number(u32),
+    Final,
+}
+
+fn continuation_marker(title: &str) -> Option<Continuation> {
+    if let Some(number) = season_number(title) {
+        return Some(Continuation::Number(number));
+    }
+    static PART_RE: OnceLock<Regex> = OnceLock::new();
+    let part_re = PART_RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:part|cour)\s*([0-9]{1,2})\b").expect("continuation regex")
+    });
+    if let Some(number) = part_re
+        .captures(title)
+        .and_then(|captures| captures.get(1))
+        .and_then(|value| value.as_str().parse::<u32>().ok())
+    {
+        return Some(Continuation::Number(number));
+    }
+    if ["最终季", "最終季", "完结篇", "完結篇"]
+        .iter()
+        .any(|marker| title.contains(marker))
+    {
+        return Some(Continuation::Final);
+    }
+    trailing_continuation(title).map(|(_, number)| Continuation::Number(number))
+}
+
+fn expected_continuation(titles: &[String]) -> Option<Continuation> {
+    titles.iter().find_map(|title| continuation_marker(title))
+}
+
+fn continuation_bonus(
+    expected: Option<Continuation>,
+    candidate: Option<Continuation>,
+) -> Option<f32> {
+    match (expected, candidate) {
+        (Some(expected), Some(candidate)) if expected == candidate => Some(8.0),
+        (Some(Continuation::Number(number)), Some(Continuation::Final)) if number >= 2 => {
+            Some(8.0)
+        }
+        (Some(Continuation::Number(1)), None) | (None, Some(Continuation::Number(1))) => Some(0.0),
+        (None, None) => Some(0.0),
+        _ => None,
+    }
 }
 
 /// 去掉末尾的季数标记 / 1-2 位续作数字，避免搜索接口把数字当成“第二季”召回整季列表。
@@ -516,31 +607,7 @@ fn base_query_title(title: &str) -> Option<String> {
     let base = if normalize_title(without_season) != normalize_title(trimmed) {
         without_season.to_owned()
     } else {
-        let chars: Vec<char> = without_season.chars().collect();
-        let mut end = chars.len();
-        while end > 0 && chars[end - 1].is_whitespace() {
-            end -= 1;
-        }
-        let mut start = end;
-        while start > 0 && is_digit_char(chars[start - 1]) {
-            start -= 1;
-        }
-        let count = end - start;
-        if count == 0 || count > 2 {
-            return None;
-        }
-        let allowed = match start.checked_sub(1).and_then(|index| chars.get(index)) {
-            Some(ch) => {
-                ch.is_whitespace()
-                    || matches!(ch, ':' | '：' | '-' | '–' | '—' | '·' | '~' | '～')
-                    || !ch.is_ascii()
-            }
-            None => false,
-        };
-        if !allowed {
-            return None;
-        }
-        trim_separators(&chars[..start].iter().collect::<String>()).to_owned()
+        trailing_continuation(without_season)?.0
     };
     if base.is_empty() || normalize_title(&base) == normalize_title(trimmed) {
         return None;
@@ -583,16 +650,132 @@ fn filter_noisy_results(items: Vec<SearchItem>, context_titles: &[String]) -> Ve
     if items.len() <= NOISY_RESULT_LIMIT {
         return items;
     }
+    let context_cores: Vec<String> = context_titles
+        .iter()
+        .map(|title| match_core_title(title))
+        .collect();
     items
         .into_iter()
         .filter(|item| {
-            best_title_similarity(std::slice::from_ref(&item.title), context_titles)
-                >= NOISY_STRONG_TITLE
+            let core = match_core_title(&item.title);
+            let evidence = anchor_evidence(&core, &context_cores);
+            best_title_similarity(std::slice::from_ref(&core), &context_cores)
+                >= TITLE_ANCHOR_SIMILARITY
+                || (evidence.similarity >= SCRIPT_ANCHOR_SIMILARITY
+                    && evidence.aligned_matches >= SCRIPT_ANCHOR_MIN_ALIGNED)
         })
         .collect()
 }
 
-fn score_search_item(ctx: &MatchContext, item: &SearchItem) -> Option<f32> {
+/// 匹配锚点使用的核心标题：去掉季数 / 续作 / 分割放送标记与末尾续作数字，
+/// 避免“X 第二季”和“Y 第二季”仅凭共有的“第二季”就被判为相似。
+fn match_core_title(title: &str) -> String {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let regex = RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\s*(?:第\s*[0-9一二三四五六七八九十两]+\s*[季期部]|season\s*[0-9]+|[0-9]+(?:st|nd|rd|th)\s*season|part\s*[0-9]+|cour\s*[0-9]+|\bs[0-9]{1,2}|最终季|最終季|完结篇|完結篇)\s*",
+        )
+        .expect("core title regex")
+    });
+    let stripped = regex.replace_all(title.trim(), " ");
+    let mut core = trim_separators(&stripped).to_owned();
+    if let Some((base, _)) = trailing_continuation(&core) {
+        core = base;
+    }
+    if core.is_empty() {
+        title.trim().to_owned()
+    } else {
+        core
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct SearchEvaluation {
+    /// 标题、季数、年份、集数与热度折算出的内容分（不含搜索排名）。
+    score: f32,
+    /// 候选核心标题与条目核心标题（含别名）的最高相似度（0..=1）。
+    title_similarity: f32,
+    /// 仅按同位置汉字 / 数字计算的相似度，用于覆盖简繁 / 日文汉字写法差异。
+    anchor_similarity: f32,
+    /// 候选与任一条目别名在同位置上重合的字符数。
+    aligned_matches: usize,
+}
+
+impl SearchEvaluation {
+    /// 是否已经足够可信，可以提前结束后续查询。
+    fn is_confident(&self) -> bool {
+        self.score >= MATCH_STRONG_SCORE
+            && self.title_similarity >= CONFIDENT_TITLE_SIMILARITY
+    }
+}
+
+fn contains_han(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x2FA1F
+    )
+}
+
+fn anchor_characters(input: &str) -> Vec<char> {
+    input
+        .chars()
+        .filter_map(|ch| {
+            if contains_han(ch) {
+                Some(ch)
+            } else if is_digit_char(ch) {
+                Some(normalized_digit(ch))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn anchor_dice_similarity(left: &[char], right: &[char]) -> f32 {
+    let left: HashSet<char> = left.iter().copied().collect();
+    let right: HashSet<char> = right.iter().copied().collect();
+    if left.is_empty() || right.is_empty() {
+        return 0.0;
+    }
+    let common = left.intersection(&right).count();
+    (2.0 * common as f32) / (left.len() + right.len()) as f32
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct AnchorEvidence {
+    similarity: f32,
+    aligned_matches: usize,
+}
+
+fn anchor_evidence(candidate: &str, queries: &[String]) -> AnchorEvidence {
+    let candidate = anchor_characters(candidate);
+    let mut evidence = AnchorEvidence::default();
+    let mut aligned = HashSet::new();
+    for query in queries {
+        let query = anchor_characters(query);
+        evidence.similarity = evidence
+            .similarity
+            .max(anchor_dice_similarity(&candidate, &query));
+        for (index, (left, right)) in candidate.iter().zip(query.iter()).enumerate() {
+            if left == right {
+                aligned.insert((index, *left));
+            }
+        }
+    }
+    evidence.aligned_matches = aligned.len();
+    evidence
+}
+
+fn candidate_allowed(evaluation: SearchEvaluation) -> bool {
+    if evaluation.score < MATCH_MIN_SCORE {
+        return false;
+    }
+    evaluation.title_similarity >= TITLE_ANCHOR_SIMILARITY
+        || (evaluation.anchor_similarity >= SCRIPT_ANCHOR_SIMILARITY
+            && evaluation.aligned_matches >= SCRIPT_ANCHOR_MIN_ALIGNED)
+}
+
+fn evaluate_search_item(ctx: &MatchContext, item: &SearchItem) -> Option<SearchEvaluation> {
     if item.video_sn.unwrap_or(0) == 0 {
         return None;
     }
@@ -605,29 +788,20 @@ fn score_search_item(ctx: &MatchContext, item: &SearchItem) -> Option<f32> {
         return None;
     }
     let (info_year, info_episodes) = item.info_parts();
-    let title_score = best_title_similarity(&[title.to_owned()], &queries) * 100.0;
-    let mut score = title_score;
+    let query_cores: Vec<String> = queries
+        .iter()
+        .map(|query| match_core_title(query))
+        .collect();
+    let core_title = match_core_title(title);
+    let title_similarity = best_title_similarity(&[core_title.clone()], &query_cores);
+    let anchor = anchor_evidence(&core_title, &query_cores);
+    let title_score = title_similarity * 100.0;
+    // 字符锚点只作为辅助证据（简繁 / 日文汉字写法差异），不能盖过年份、集数等信号。
+    let mut score = title_score + anchor.similarity * 10.0;
 
-    let expected = expected_season(&queries);
-    let candidate = season_number(title);
-    match (expected, candidate) {
-        (Some(expected), Some(candidate)) if expected == candidate => score += 8.0,
-        (Some(_), Some(_)) => return None,
-        (Some(expected), None) if expected == 1 => {}
-        (Some(_), None) => {
-            if title_score < 25.0 {
-                return None;
-            }
-            score -= 30.0;
-        }
-        (None, Some(candidate)) if candidate > 1 => {
-            if title_score < 25.0 {
-                return None;
-            }
-            score -= 25.0;
-        }
-        _ => {}
-    }
+    let expected = expected_continuation(&queries);
+    let candidate = continuation_marker(title);
+    score += continuation_bonus(expected, candidate)?;
 
     if let (Some(ctx_year), Some(candidate_year)) = (ctx.year, info_year) {
         let diff = ctx_year.abs_diff(candidate_year);
@@ -662,7 +836,12 @@ fn score_search_item(ctx: &MatchContext, item: &SearchItem) -> Option<f32> {
     if let Some(api_score) = item.score {
         score += (api_score as f32).clamp(0.0, 5.0) * 0.2;
     }
-    Some(score)
+    Some(SearchEvaluation {
+        score,
+        title_similarity,
+        anchor_similarity: anchor.similarity,
+        aligned_matches: anchor.aligned_matches,
+    })
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -906,15 +1085,19 @@ mod tests {
         }
     }
 
+    fn content_score(ctx: &MatchContext, item: &SearchItem) -> Option<f32> {
+        evaluate_search_item(ctx, item).map(|evaluation| evaluation.score)
+    }
+
     #[test]
     fn parses_info_and_selects_correct_season() {
         assert_eq!(parse_info("年份：2023/09 共 28 集"), (Some(2023), Some(28)));
         let ctx = context();
         let season_two = search_item("葬送的芙莉蓮 第二季", 47221, "年份：2026/01 共 10 集", 5.0);
         let season_one = search_item("葬送的芙莉蓮", 35241, "年份：2023/09 共 28 集", 5.0);
-        let one = score_search_item(&ctx, &season_one).expect("s1");
+        let one = content_score(&ctx, &season_one).expect("s1");
         assert!(one >= MATCH_MIN_SCORE);
-        assert!(score_search_item(&ctx, &season_two).is_none());
+        assert!(content_score(&ctx, &season_two).is_none());
 
         let season_two_ctx = MatchContext {
             subject_title: "葬送的芙莉莲 第二季".to_owned(),
@@ -926,9 +1109,27 @@ mod tests {
             total_episodes: Some(10),
             ..Default::default()
         };
-        let two = score_search_item(&season_two_ctx, &season_two).expect("s2");
+        let two = content_score(&season_two_ctx, &season_two).expect("s2");
         assert!(two >= MATCH_MIN_SCORE);
-        assert!(score_search_item(&season_two_ctx, &season_one).is_none());
+        assert!(content_score(&season_two_ctx, &season_one).is_none());
+
+        let bare_two_ctx = MatchContext {
+            subject_title: "葬送的芙莉莲 2".to_owned(),
+            titles: vec!["葬送的芙莉莲 2".to_owned()],
+            year: Some(2026),
+            total_episodes: Some(10),
+            ..Default::default()
+        };
+        assert!(content_score(&bare_two_ctx, &season_two).is_some());
+        assert!(content_score(&bare_two_ctx, &season_one).is_none());
+        assert_eq!(
+            continuation_marker("作品 Part 2"),
+            Some(Continuation::Number(2))
+        );
+        assert_eq!(
+            continuation_marker("作品 完结篇"),
+            Some(Continuation::Final)
+        );
     }
 
     #[test]
@@ -960,6 +1161,7 @@ mod tests {
         assert_eq!(base_query_title("MASHLE S2").as_deref(), Some("MASHLE"));
         assert_eq!(base_query_title("Mob Psycho 100"), None);
         assert_eq!(base_query_title("86"), None);
+        assert_eq!(base_query_title("No. 6"), None);
     }
 
     #[test]
@@ -1000,7 +1202,8 @@ mod tests {
             "年份：2026/10 共 12 集",
             4.6,
         );
-        assert!(score_search_item(&ctx, &wrong).is_none());
+        let wrong_eval = evaluate_search_item(&ctx, &wrong).expect("evaluation");
+        assert!(!candidate_allowed(wrong_eval));
 
         let title_list = ctx.titles.clone();
         let noisy: Vec<SearchItem> = (0..30)
@@ -1018,6 +1221,555 @@ mod tests {
             filter_noisy_results(vec![wrong.clone()], &title_list).len(),
             1
         );
+
+        let single_character = MatchContext {
+            subject_title: "星穹铁道".to_owned(),
+            titles: vec!["星穹铁道".to_owned()],
+            year: Some(2025),
+            total_episodes: Some(12),
+            ..Default::default()
+        };
+        let single_character_item =
+            search_item("星空列车", 50010, "年份：2025/01 共 12 集", 4.8);
+        let single_character_eval =
+            evaluate_search_item(&single_character, &single_character_item).expect("evaluation");
+        assert_eq!(single_character_eval.aligned_matches, 1);
+        assert!(!candidate_allowed(single_character_eval));
+
+        let shifted_word = MatchContext {
+            subject_title: "蓝色监狱".to_owned(),
+            titles: vec!["蓝色监狱".to_owned()],
+            year: Some(2025),
+            total_episodes: Some(12),
+            ..Default::default()
+        };
+        let shifted_item = search_item("监狱学园", 50011, "年份：2025/01 共 12 集", 4.8);
+        let shifted_eval =
+            evaluate_search_item(&shifted_word, &shifted_item).expect("evaluation");
+        assert_eq!(shifted_eval.aligned_matches, 0);
+        assert!(!candidate_allowed(shifted_eval));
+
+        let weak_context = MatchContext {
+            subject_title: "Alpha".to_owned(),
+            titles: vec!["Alpha".to_owned()],
+            year: Some(2025),
+            total_episodes: Some(12),
+            ..Default::default()
+        };
+        let weak = search_item("Alpha Side Story", 50012, "年份：2025/01 共 1 集", 4.0);
+        let weak_eval = evaluate_search_item(&weak_context, &weak).expect("evaluation");
+        assert!(weak_eval.title_similarity >= TITLE_ANCHOR_SIMILARITY);
+        assert!(!weak_eval.is_confident());
+        let exact = search_item("Alpha", 50013, "年份：2025/01 共 12 集", 4.0);
+        assert!(
+            evaluate_search_item(&weak_context, &exact)
+                .expect("evaluation")
+                .is_confident()
+        );
+    }
+
+    fn cyberpunk_context() -> MatchContext {
+        MatchContext {
+            subject_id: 513878,
+            episode_id: 1_532_453,
+            episode: 4.0,
+            source_episode: 4,
+            episode_type: 0,
+            subject_title: "赛博朋克：边缘行者 2".to_owned(),
+            episode_label: "第 4 集".to_owned(),
+            titles: vec![
+                "赛博朋克：边缘行者 2".to_owned(),
+                "Cyberpunk: Edgerunners 2".to_owned(),
+                "サイバーパンク: エッジランナーズ２".to_owned(),
+                "電馭叛客：邊緣行者 2".to_owned(),
+            ],
+            year: Some(2026),
+            total_episodes: Some(12),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn rejects_unrelated_short_result_for_numbered_title() {
+        use httpmock::prelude::*;
+
+        let server = MockServer::start();
+        for query in [
+            "電馭叛客：邊緣行者",
+            "サイバーパンク: エッジランナーズ",
+            "Cyberpunk: Edgerunners",
+            "赛博朋克：边缘行者",
+            "サイバーパンク: エッジランナーズ２",
+        ] {
+            server.mock(|when, then| {
+                when.method(GET)
+                    .path("/mobile_app/anime/v1/search.php")
+                    .query_param("kw", query);
+                then.status(200)
+                    .header("content-type", "application/json")
+                    .body(r#"{"anime":[]}"#);
+            });
+        }
+        // 模拟巴哈对“标题 + 数字”查询返回的短噪声列表：旧逻辑会凭搜索排名把
+        // 第一条无关候选（或第二条带数字的续作）当成匹配。
+        let noisy = server.mock(|when, then| {
+            when.method(GET)
+                .path("/mobile_app/anime/v1/search.php")
+                .query_param("kw", "電馭叛客：邊緣行者 2");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(
+                    r#"{"anime":[
+                        {"title":"無關作品","video_sn":50001,"info":"年份：2026/10 共 12 集","score":4},
+                        {"title":"重生者的魔法一定要特別 第二季","video_sn":51871,"info":"年份：2026/10 共 12 集","score":4.6},
+                        {"title":"幼女戰記 2","video_sn":50002,"info":"年份：2026/10 共 12 集","score":4.2}
+                    ]}"#,
+                );
+        });
+        let video = server.mock(|when, then| {
+            when.method(GET).path("/anime/v1/video.php");
+            then.status(200).body("{}");
+        });
+
+        let cache = tempfile::tempdir().expect("tempdir");
+        let client = BahamutClient::new(server.base_url());
+        let error = client
+            .fetch(&cyberpunk_context(), cache.path(), false)
+            .unwrap_err();
+
+        assert!(matches!(error, DanmakuError::NotFound(_)), "{error:?}");
+        assert!(
+            error.message().contains("没有找到匹配的作品"),
+            "{}",
+            error.message()
+        );
+        assert_eq!(noisy.calls(), 1);
+        assert_eq!(video.calls(), 0);
+    }
+
+    #[test]
+    fn matches_cross_language_title_by_shared_han_characters() {
+        use httpmock::prelude::*;
+
+        let server = MockServer::start();
+        let japanese = server.mock(|when, then| {
+            when.method(GET)
+                .path("/mobile_app/anime/v1/search.php")
+                .query_param("kw", "俺だけレベルアップな件");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(
+                    r#"{"anime":[
+                        {"title":"我獨自升級","video_sn":36882,"info":"年份：2024/01 共 12 集","score":5},
+                        {"title":"我獨自升級 第二季","video_sn":41645,"info":"年份：2025/01 共 13 集","score":5}
+                    ]}"#,
+                );
+        });
+        let english = server.mock(|when, then| {
+            when.method(GET)
+                .path("/mobile_app/anime/v1/search.php")
+                .query_param("kw", "Solo Leveling");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(
+                    r#"{"anime":[
+                        {"title":"我獨自升級","video_sn":36882,"info":"年份：2024/01 共 12 集","score":5}
+                    ]}"#,
+                );
+        });
+        let chinese = server.mock(|when, then| {
+            when.method(GET)
+                .path("/mobile_app/anime/v1/search.php")
+                .query_param("kw", "我独自升级");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(r#"{"anime":[]}"#);
+        });
+        let video = server.mock(|when, then| {
+            when.method(GET)
+                .path("/anime/v1/video.php")
+                .query_param("videoSn", "36882");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(video_body(36882, "我獨自升級", &[(1, 36882)]));
+        });
+        let danmu = server.mock(|when, then| {
+            when.method(GET)
+                .path("/anime/v1/danmu.php")
+                .query_param("videoSn", "36882");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(
+                    r##"{"data":{"danmu":[{"text":"跨语言匹配","color":"#FFFFFF","position":0,"time":15,"sn":1}]}}"##,
+                );
+        });
+
+        let ctx = MatchContext {
+            subject_id: 400602,
+            episode_id: 1,
+            episode: 1.0,
+            source_episode: 1,
+            episode_type: 0,
+            subject_title: "我独自升级".to_owned(),
+            episode_label: "第 1 集".to_owned(),
+            titles: vec![
+                "我独自升级".to_owned(),
+                "俺だけレベルアップな件".to_owned(),
+                "Solo Leveling".to_owned(),
+            ],
+            year: Some(2024),
+            total_episodes: Some(12),
+            ..Default::default()
+        };
+        let cache = tempfile::tempdir().expect("tempdir");
+        let client = BahamutClient::new(server.base_url());
+        let batch = client.fetch(&ctx, cache.path(), false).expect("fetch");
+
+        assert_eq!(batch.match_ref, "bahamut:36882");
+        assert_eq!(batch.title, "我獨自升級");
+        assert_eq!(batch.comments.len(), 1);
+        assert_eq!(batch.comments[0].text, "跨语言匹配");
+        assert_eq!(japanese.calls(), 1);
+        assert_eq!(english.calls(), 1);
+        assert_eq!(chinese.calls(), 1);
+        assert_eq!(video.calls(), 1);
+        assert_eq!(danmu.calls(), 1);
+    }
+
+    #[test]
+    fn season_markers_do_not_count_as_title_evidence() {
+        assert_eq!(match_core_title("孤独摇滚！第二季"), "孤独摇滚！");
+        assert_eq!(
+            match_core_title("重生者的魔法一定要特別 第二季"),
+            "重生者的魔法一定要特別"
+        );
+        assert_eq!(
+            match_core_title("薬屋のひとりごと 第3期"),
+            "薬屋のひとりごと"
+        );
+        assert_eq!(
+            match_core_title("Bocchi the Rock! Season 2"),
+            "Bocchi the Rock!"
+        );
+        assert_eq!(
+            match_core_title("赛博朋克：边缘行者 2"),
+            "赛博朋克：边缘行者"
+        );
+        assert_eq!(match_core_title("86"), "86");
+        assert_eq!(match_core_title("No. 6"), "No. 6");
+        let unrelated = anchor_evidence(
+            &match_core_title("某动画 第二季"),
+            &[match_core_title("另一作品 第二季")],
+        );
+        assert_eq!(unrelated.similarity, 0.0);
+        let single_character = anchor_evidence(
+            &match_core_title("孤獨搖滾！"),
+            &[match_core_title("孤独摇滚！")],
+        );
+        assert_eq!(single_character.aligned_matches, 1);
+        assert!(!(single_character.similarity >= SCRIPT_ANCHOR_SIMILARITY
+            && single_character.aligned_matches >= SCRIPT_ANCHOR_MIN_ALIGNED));
+        assert_eq!(
+            best_title_similarity(
+                &[match_core_title("Alpha Season 2")],
+                &[match_core_title("Beta Season 2")]
+            ),
+            0.0
+        );
+    }
+
+    #[test]
+    fn rejects_same_season_unrelated_short_results_for_sequels() {
+        use httpmock::prelude::*;
+
+        let server = MockServer::start();
+        let search = server.mock(|when, then| {
+            when.method(GET).path("/mobile_app/anime/v1/search.php");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(
+                    r#"{"anime":[
+                        {"title":"轉生貴族憑鑑定技能扭轉人生 第三季","video_sn":51574,"info":"年份：2026/09 共 12 集","score":4.7},
+                        {"title":"異世界四重奏 3","video_sn":46217,"info":"年份：2025/10 共 11 集","score":5},
+                        {"title":"路人超能 100 第三季","video_sn":31587,"info":"年份：2022/10 共 12 集","score":5}
+                    ]}"#,
+                );
+        });
+        let video = server.mock(|when, then| {
+            when.method(GET).path("/anime/v1/video.php");
+            then.status(200).body("{}");
+        });
+
+        let ctx = MatchContext {
+            subject_id: 568244,
+            episode: 1.0,
+            source_episode: 1,
+            subject_title: "药屋少女的呢喃 第三季".to_owned(),
+            episode_label: "第 1 集".to_owned(),
+            titles: vec![
+                "药屋少女的呢喃 第三季".to_owned(),
+                "薬屋のひとりごと 第3期".to_owned(),
+                "Kusuriya no Hitorigoto 3rd Season".to_owned(),
+                "The Apothecary Diaries Season 3".to_owned(),
+            ],
+            year: Some(2026),
+            total_episodes: Some(12),
+            ..Default::default()
+        };
+        let cache = tempfile::tempdir().expect("tempdir");
+        let client = BahamutClient::new(server.base_url());
+        let error = client.fetch(&ctx, cache.path(), false).unwrap_err();
+
+        assert!(matches!(error, DanmakuError::NotFound(_)), "{error:?}");
+        assert!(search.calls() > 0);
+        assert_eq!(video.calls(), 0);
+    }
+
+    #[test]
+    fn rejects_same_season_unrelated_results_when_year_is_missing() {
+        use httpmock::prelude::*;
+
+        let server = MockServer::start();
+        let search = server.mock(|when, then| {
+            when.method(GET).path("/mobile_app/anime/v1/search.php");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(
+                    r#"{"anime":[
+                        {"title":"重生者的魔法一定要特別 第二季","video_sn":51871,"info":"年份：2026/10 共 12 集","score":4.6},
+                        {"title":"擅長逃跑的殿下 第二季","video_sn":49853,"info":"年份：2026/07 共 12 集","score":4.9},
+                        {"title":"杖與劍的魔劍譚 Season 2","video_sn":48439,"info":"年份：2026/04 共 13 集","score":4.8}
+                    ]}"#,
+                );
+        });
+        let video = server.mock(|when, then| {
+            when.method(GET).path("/anime/v1/video.php");
+            then.status(200).body("{}");
+        });
+
+        let ctx = MatchContext {
+            subject_id: 537409,
+            episode: 1.0,
+            source_episode: 1,
+            subject_title: "孤独摇滚！第二季".to_owned(),
+            episode_label: "第 1 集".to_owned(),
+            titles: vec![
+                "孤独摇滚！第二季".to_owned(),
+                "ぼっち・ざ・ろっく！ 第2期".to_owned(),
+                "BTR 2".to_owned(),
+                "Bocchi the Rock! Season 2".to_owned(),
+            ],
+            ..Default::default()
+        };
+        let cache = tempfile::tempdir().expect("tempdir");
+        let client = BahamutClient::new(server.base_url());
+        let error = client.fetch(&ctx, cache.path(), false).unwrap_err();
+
+        assert!(matches!(error, DanmakuError::NotFound(_)), "{error:?}");
+        assert!(search.calls() > 0);
+        assert_eq!(video.calls(), 0);
+    }
+
+    #[test]
+    fn rejects_unrelated_cross_language_result_without_title_overlap() {
+        use httpmock::prelude::*;
+
+        let server = MockServer::start();
+        let search = server.mock(|when, then| {
+            when.method(GET).path("/mobile_app/anime/v1/search.php");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(
+                    r#"{"anime":[{"title":"幼女戰記 2","video_sn":50002,"info":"年份：2026/10 共 12 集","score":4.2}]}"#,
+                );
+        });
+        let video = server.mock(|when, then| {
+            when.method(GET).path("/anime/v1/video.php");
+            then.status(200).body("{}");
+        });
+
+        let cache = tempfile::tempdir().expect("tempdir");
+        let client = BahamutClient::new(server.base_url());
+        let error = client
+            .fetch(&cyberpunk_context(), cache.path(), false)
+            .unwrap_err();
+
+        assert!(matches!(error, DanmakuError::NotFound(_)), "{error:?}");
+        assert!(search.calls() > 0);
+        assert_eq!(video.calls(), 0);
+    }
+
+    #[test]
+    fn rejects_rank_only_candidate_without_metadata() {
+        use httpmock::prelude::*;
+
+        let server = MockServer::start();
+        let japanese = server.mock(|when, then| {
+            when.method(GET)
+                .path("/mobile_app/anime/v1/search.php")
+                .query_param("kw", "ぼっち・ざ・ろっく！");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(r#"{"anime":[{"title":"無關作品","video_sn":31599,"info":"","score":5}]}"#);
+        });
+        for query in [
+            "BTR",
+            "Bocchi the Rock!",
+            "Bocchi the \"Guitar Hero\" Rock Story",
+            "孤独摇滚！",
+        ] {
+            server.mock(|when, then| {
+                when.method(GET)
+                    .path("/mobile_app/anime/v1/search.php")
+                    .query_param("kw", query);
+                then.status(200)
+                    .header("content-type", "application/json")
+                    .body(r#"{"anime":[]}"#);
+            });
+        }
+        let video = server.mock(|when, then| {
+            when.method(GET).path("/anime/v1/video.php");
+            then.status(200).body("{}");
+        });
+
+        let ctx = MatchContext {
+            subject_id: 328609,
+            episode: 1.0,
+            source_episode: 1,
+            subject_title: "孤独摇滚！".to_owned(),
+            titles: vec![
+                "孤独摇滚！".to_owned(),
+                "ぼっち・ざ・ろっく！".to_owned(),
+                "BTR".to_owned(),
+                "Bocchi the Rock!".to_owned(),
+                "Bocchi the \"Guitar Hero\" Rock Story".to_owned(),
+            ],
+            year: Some(2022),
+            total_episodes: Some(12),
+            ..Default::default()
+        };
+        let cache = tempfile::tempdir().expect("tempdir");
+        let client = BahamutClient::new(server.base_url());
+        let error = client.fetch(&ctx, cache.path(), false).unwrap_err();
+
+        assert!(matches!(error, DanmakuError::NotFound(_)), "{error:?}");
+        assert_eq!(japanese.calls(), 1);
+        assert_eq!(video.calls(), 0);
+    }
+
+    #[test]
+    fn script_anchor_covers_script_and_kanji_variants() {
+        let jujutsu = anchor_evidence(
+            "咒術迴戰",
+            &["咒术回战".to_owned(), "呪術廻戦".to_owned()],
+        );
+        assert!(jujutsu.similarity >= SCRIPT_ANCHOR_SIMILARITY);
+        assert!(jujutsu.aligned_matches >= SCRIPT_ANCHOR_MIN_ALIGNED);
+
+        let monster = anchor_evidence("怪獸 8 號", &["怪獣8号".to_owned()]);
+        assert!(monster.similarity >= SCRIPT_ANCHOR_SIMILARITY);
+        assert!(monster.aligned_matches >= SCRIPT_ANCHOR_MIN_ALIGNED);
+
+        let solo = anchor_evidence("我獨自升級", &["我独自升级".to_owned()]);
+        assert!(solo.similarity >= SCRIPT_ANCHOR_SIMILARITY);
+        assert!(solo.aligned_matches >= SCRIPT_ANCHOR_MIN_ALIGNED);
+
+        let single_character = anchor_evidence("星空列车", &["星穹铁道".to_owned()]);
+        assert!(single_character.similarity >= SCRIPT_ANCHOR_SIMILARITY);
+        assert!(single_character.aligned_matches < SCRIPT_ANCHOR_MIN_ALIGNED);
+
+        let shifted = anchor_evidence("监狱学园", &["蓝色监狱".to_owned()]);
+        assert_eq!(shifted.aligned_matches, 0);
+    }
+
+    #[test]
+    fn matches_kanji_only_japanese_title_by_shared_han_characters() {
+        use httpmock::prelude::*;
+
+        let server = MockServer::start();
+        let japanese = server.mock(|when, then| {
+            when.method(GET)
+                .path("/mobile_app/anime/v1/search.php")
+                .query_param("kw", "呪術廻戦");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(
+                    r#"{"anime":[
+                        {"title":"咒術迴戰 死滅迴游 前篇","video_sn":47013,"info":"年份：2026/01 共 12 集","score":4.9},
+                        {"title":"劇場版 咒術迴戰 懷玉・玉折","video_sn":52979,"info":"年份：2025/05 共 1 集","score":4.9},
+                        {"title":"咒術迴戰 第二季","video_sn":34074,"info":"年份：2023/07 共 23 集","score":4.9},
+                        {"title":"咒術迴戰","video_sn":18626,"info":"年份：2020/10 共 24 集","score":4.9}
+                    ]}"#,
+                );
+        });
+        let english = server.mock(|when, then| {
+            when.method(GET)
+                .path("/mobile_app/anime/v1/search.php")
+                .query_param("kw", "Jujutsu Kaisen");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(
+                    r#"{"anime":[
+                        {"title":"咒術迴戰 死滅迴游 前篇","video_sn":47013,"info":"年份：2026/01 共 12 集","score":4.9},
+                        {"title":"劇場版 咒術迴戰 懷玉・玉折","video_sn":52979,"info":"年份：2025/05 共 1 集","score":4.9},
+                        {"title":"咒術迴戰 第二季","video_sn":34074,"info":"年份：2023/07 共 23 集","score":4.9}
+                    ]}"#,
+                );
+        });
+        let chinese = server.mock(|when, then| {
+            when.method(GET)
+                .path("/mobile_app/anime/v1/search.php")
+                .query_param("kw", "咒术回战");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(r#"{"anime":[]}"#);
+        });
+        let video = server.mock(|when, then| {
+            when.method(GET)
+                .path("/anime/v1/video.php")
+                .query_param("videoSn", "18626");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(video_body(18626, "咒術迴戰", &[(1, 18626)]));
+        });
+        let danmu = server.mock(|when, then| {
+            when.method(GET)
+                .path("/anime/v1/danmu.php")
+                .query_param("videoSn", "18626");
+            then.status(200)
+                .header("content-type", "application/json")
+                .body(
+                    r##"{"data":{"danmu":[{"text":"汉字匹配","color":"#FFFFFF","position":0,"time":15,"sn":1}]}}"##,
+                );
+        });
+
+        let ctx = MatchContext {
+            subject_id: 294993,
+            episode: 1.0,
+            source_episode: 1,
+            subject_title: "咒术回战".to_owned(),
+            episode_label: "第 1 集".to_owned(),
+            titles: vec![
+                "咒术回战".to_owned(),
+                "呪術廻戦".to_owned(),
+                "Jujutsu Kaisen".to_owned(),
+            ],
+            year: Some(2020),
+            total_episodes: Some(25),
+            ..Default::default()
+        };
+        let cache = tempfile::tempdir().expect("tempdir");
+        let client = BahamutClient::new(server.base_url());
+        let batch = client.fetch(&ctx, cache.path(), false).expect("fetch");
+
+        assert_eq!(batch.match_ref, "bahamut:18626");
+        assert_eq!(batch.title, "咒術迴戰");
+        assert_eq!(batch.comments.len(), 1);
+        assert_eq!(japanese.calls(), 1);
+        assert_eq!(english.calls(), 1);
+        assert_eq!(chinese.calls(), 1);
+        assert_eq!(video.calls(), 1);
+        assert_eq!(danmu.calls(), 1);
     }
 
     #[test]

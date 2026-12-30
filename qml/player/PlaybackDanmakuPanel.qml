@@ -1,8 +1,9 @@
 import QtQuick
+import io.mocchi 1.0
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// 弹幕设置面板：开关 / 来源按钮与标题搜索 / 匹配状态 / 偏移 / 样式 / 按集手动匹配。
+// 弹幕设置面板：开关 / 已加载计数 / 来源按钮与标题搜索 / 偏移 / 样式 / 按集手动匹配。
 Rectangle {
     id: panel
 
@@ -30,6 +31,17 @@ Rectangle {
     readonly property int gapLg: theme ? theme.gapLg : 16
     readonly property int gapXs: theme ? theme.gapXs : 4
     readonly property string titleMatchLabel: danmaku ? (danmaku.titleMatchLabel || "") : ""
+    readonly property int loadedCommentCount: danmaku ? Math.max(0, danmaku.commentCount || 0) : 0
+    readonly property bool hasLoadedComments: loadedCommentCount > 0
+    readonly property bool toggleAvailable: hasLoadedComments
+        || (danmaku !== null && !!danmaku.loading)
+    readonly property string inlineStatus: {
+        if (hasLoadedComments)
+            return qsTr("已加载 %1 条弹幕").arg(loadedCommentCount)
+        if (danmaku && danmaku.loading)
+            return qsTr("匹配中…")
+        return ""
+    }
 
     anchors.right: parent.right
     anchors.rightMargin: gapLg + rightInset
@@ -132,23 +144,36 @@ Rectangle {
                 spacing: gapSm
 
                 Label {
-                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignVCenter
                     text: qsTr("显示弹幕")
                     color: textColor
                     font.pixelSize: metaSize
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignVCenter
+                    visible: text.length > 0
+                    text: panel.inlineStatus
+                    color: mutedColor
+                    font.pixelSize: captionSize
+                    elide: Text.ElideRight
                 }
 
                 Rectangle {
                     id: toggle
 
                     readonly property bool checked: panel.danmaku ? panel.danmaku.enabled : false
+                    readonly property bool available: panel.toggleAvailable
 
                     implicitWidth: 40
                     implicitHeight: 22
                     radius: height / 2
                     color: checked ? accentColor : (theme ? theme.switchTrack : "#505050")
+                    opacity: checked && !available ? 0.42 : 1
 
                     Behavior on color { ColorAnimation { duration: theme ? theme.motionFast : 120 } }
+                    Behavior on opacity { NumberAnimation { duration: theme ? theme.motionFast : 120 } }
 
                     Rectangle {
                         width: 16
@@ -169,35 +194,6 @@ Rectangle {
                     Accessible.role: Accessible.Button
                     Accessible.name: qsTr("显示弹幕")
                 }
-            }
-
-            Label {
-                Layout.fillWidth: true
-                visible: text.length > 0
-                text: panel.danmaku ? (panel.danmaku.status || "") : ""
-                color: mutedColor
-                font.pixelSize: captionSize
-                wrapMode: Text.WordWrap
-            }
-
-            Label {
-                Layout.fillWidth: true
-                visible: text.length > 0
-                text: {
-                    if (!panel.danmaku)
-                        return ""
-                    var parts = []
-                    if (panel.danmaku.sourceLabel.length > 0)
-                        parts.push(panel.danmaku.sourceLabel)
-                    if (panel.danmaku.matchedTitle.length > 0)
-                        parts.push(panel.danmaku.matchedTitle)
-                    if (panel.danmaku.matchedEpisode.length > 0)
-                        parts.push(panel.danmaku.matchedEpisode)
-                    return parts.join(" · ")
-                }
-                color: mutedColor
-                font.pixelSize: captionSize
-                wrapMode: Text.WordWrap
             }
 
             Label {
@@ -255,17 +251,20 @@ Rectangle {
 
                         readonly property bool selected: panel.danmaku
                             ? !!panel.danmaku.bilibiliEnabled : true
+                        readonly property int commentCount: panel.danmaku
+                            ? Math.max(0, panel.danmaku.bilibiliCount || 0) : 0
+                        readonly property bool active: selected && commentCount > 0
                         readonly property bool hovered: bilibiliSourceHover.hovered
 
                         Layout.alignment: Qt.AlignVCenter
                         implicitWidth: bilibiliSourceLabel.implicitWidth + 22
                         implicitHeight: 28
                         radius: theme ? theme.radiusSmall : 4
-                        color: selected
+                        color: active
                             ? (theme ? theme.mediaSelected : "#335588")
                             : (hovered ? (theme ? theme.mediaHover : "#333333") : "transparent")
                         border.width: 1
-                        border.color: selected ? accentColor : borderColor
+                        border.color: active ? accentColor : borderColor
 
                         Label {
                             id: bilibiliSourceLabel
@@ -273,6 +272,35 @@ Rectangle {
                             text: "Bilibili"
                             color: bilibiliSourceButton.selected ? textColor : mutedColor
                             font.pixelSize: metaSize
+                        }
+
+                        Rectangle {
+                            id: bilibiliCountBadge
+
+                            readonly property bool active: bilibiliSourceButton.active
+
+                            visible: panel.danmaku !== null
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.rightMargin: -4
+                            anchors.topMargin: -7
+                            implicitWidth: Math.max(16, bilibiliCountLabel.implicitWidth + 8)
+                            height: 15
+                            radius: width / 2
+                            color: active
+                                ? accentColor
+                                : (theme ? theme.mediaSelected : "#303030")
+                            border.width: 1
+                            border.color: active ? surfaceColor : borderColor
+
+                            Label {
+                                id: bilibiliCountLabel
+                                anchors.centerIn: parent
+                                text: String(bilibiliSourceButton.commentCount)
+                                color: bilibiliCountBadge.active ? accentText : mutedColor
+                                font.pixelSize: Math.max(9, captionSize - 2)
+                                font.weight: bilibiliCountBadge.active ? Font.DemiBold : Font.Normal
+                            }
                         }
 
                         HoverHandler { id: bilibiliSourceHover }
@@ -287,7 +315,8 @@ Rectangle {
                         Accessible.role: Accessible.Button
                         Accessible.checkable: true
                         Accessible.checked: bilibiliSourceButton.selected
-                        Accessible.name: qsTr("Bilibili 弹幕")
+                        Accessible.name: qsTr("Bilibili 弹幕，%1 条").arg(
+                            bilibiliSourceButton.commentCount)
                     }
 
                     Rectangle {
@@ -295,17 +324,20 @@ Rectangle {
 
                         readonly property bool selected: panel.danmaku
                             ? !!panel.danmaku.bahamutEnabled : true
+                        readonly property int commentCount: panel.danmaku
+                            ? Math.max(0, panel.danmaku.bahamutCount || 0) : 0
+                        readonly property bool active: selected && commentCount > 0
                         readonly property bool hovered: bahamutSourceHover.hovered
 
                         Layout.alignment: Qt.AlignVCenter
                         implicitWidth: bahamutSourceLabel.implicitWidth + 22
                         implicitHeight: 28
                         radius: theme ? theme.radiusSmall : 4
-                        color: selected
+                        color: active
                             ? (theme ? theme.mediaSelected : "#335588")
                             : (hovered ? (theme ? theme.mediaHover : "#333333") : "transparent")
                         border.width: 1
-                        border.color: selected ? accentColor : borderColor
+                        border.color: active ? accentColor : borderColor
 
                         Label {
                             id: bahamutSourceLabel
@@ -313,6 +345,35 @@ Rectangle {
                             text: qsTr("巴哈姆特動畫瘋")
                             color: bahamutSourceButton.selected ? textColor : mutedColor
                             font.pixelSize: metaSize
+                        }
+
+                        Rectangle {
+                            id: bahamutCountBadge
+
+                            readonly property bool active: bahamutSourceButton.active
+
+                            visible: panel.danmaku !== null
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.rightMargin: -4
+                            anchors.topMargin: -7
+                            implicitWidth: Math.max(16, bahamutCountLabel.implicitWidth + 8)
+                            height: 15
+                            radius: width / 2
+                            color: active
+                                ? accentColor
+                                : (theme ? theme.mediaSelected : "#303030")
+                            border.width: 1
+                            border.color: active ? surfaceColor : borderColor
+
+                            Label {
+                                id: bahamutCountLabel
+                                anchors.centerIn: parent
+                                text: String(bahamutSourceButton.commentCount)
+                                color: bahamutCountBadge.active ? accentText : mutedColor
+                                font.pixelSize: Math.max(9, captionSize - 2)
+                                font.weight: bahamutCountBadge.active ? Font.DemiBold : Font.Normal
+                            }
                         }
 
                         HoverHandler { id: bahamutSourceHover }
@@ -327,7 +388,8 @@ Rectangle {
                         Accessible.role: Accessible.Button
                         Accessible.checkable: true
                         Accessible.checked: bahamutSourceButton.selected
-                        Accessible.name: qsTr("巴哈姆特動畫瘋弹幕")
+                        Accessible.name: qsTr("巴哈姆特動畫瘋弹幕，%1 条").arg(
+                            bahamutSourceButton.commentCount)
                     }
                 }
             }

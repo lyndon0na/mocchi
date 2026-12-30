@@ -37,8 +37,7 @@ pub fn path_for(cache_dir: &Path, key: &str) -> PathBuf {
     cache_dir.join(format!("{}.json", safe_key(key)))
 }
 
-/// 按播放上下文缓存整批弹幕；手动匹配不走此缓存，避免污染自动匹配结果。
-pub fn context_key(source: &str, ctx: &MatchContext) -> Option<String> {
+fn context_cache_key(source: &str, version: Option<u32>, ctx: &MatchContext) -> Option<String> {
     if ctx.manual_ref().is_some()
         || ctx.manual_bilibili_season_id.is_some()
         || ctx.manual_bahamut_video_sn.is_some()
@@ -49,10 +48,28 @@ pub fn context_key(source: &str, ctx: &MatchContext) -> Option<String> {
     if ctx.episode_id <= 0 && ctx.episode <= 0.0 && ctx.source_episode <= 0 {
         return None;
     }
+    let prefix = match version {
+        Some(version) => format!("ctx-v{version}-{source}"),
+        None => format!("ctx-{source}"),
+    };
     Some(format!(
-        "ctx-{source}-{}-{}-{:.2}-{}-{}",
+        "{prefix}-{}-{}-{:.2}-{}-{}",
         ctx.subject_id, ctx.episode_id, ctx.episode, ctx.source_episode, ctx.episode_type
     ))
+}
+
+/// 按播放上下文缓存整批弹幕；手动匹配不走此缓存，避免污染自动匹配结果。
+pub fn context_key(source: &str, ctx: &MatchContext) -> Option<String> {
+    context_cache_key(source, None, ctx)
+}
+
+/// 仅对需要随匹配规则失效的来源使用版本化上下文缓存。
+pub fn versioned_context_key(
+    source: &str,
+    version: u32,
+    ctx: &MatchContext,
+) -> Option<String> {
+    context_cache_key(source, Some(version), ctx)
 }
 
 pub fn load(cache_dir: &Path, key: &str, ttl_seconds: u64) -> Option<DanmakuBatch> {
@@ -140,6 +157,10 @@ mod tests {
         assert_eq!(
             context_key("bilibili", &ctx).as_deref(),
             Some("ctx-bilibili-400602-1227087-1.00-1-0")
+        );
+        assert_eq!(
+            versioned_context_key("bahamut", 3, &ctx).as_deref(),
+            Some("ctx-v3-bahamut-400602-1227087-1.00-1-0")
         );
 
         // 站点映射仍走自动匹配缓存。
