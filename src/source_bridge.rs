@@ -249,7 +249,8 @@ pub struct SourceRust {
     episode: i32,
     source_episode: i32,
     events: Arc<Mutex<Vec<Event>>>,
-    sender: Sender<Command>,
+    worker: Option<SourceWorker>,
+    sender: Option<Sender<Command>>,
     generation: u64,
     prefs: crate::source_prefs::SourcePrefsStore,
     enabled: SourceProviders,
@@ -369,7 +370,6 @@ impl Default for SourceRust {
         let kazumi_plugins_json = worker.kazumi_plugins_json();
         let kazumi_subscriptions_json = worker.kazumi_subscriptions_json();
         let subscriptions_json = worker.subscription_snapshot_json();
-        let sender = spawn(Arc::clone(&events), worker);
         let enabled = prefs.prefs().configured_providers();
         let builtin_sources_enabled = prefs.prefs().builtin;
         let kazumi_enabled = prefs.prefs().kazumi;
@@ -395,7 +395,8 @@ impl Default for SourceRust {
             episode: 0,
             source_episode: 0,
             events,
-            sender,
+            worker: Some(worker),
+            sender: None,
             generation: 0,
             enabled,
             builtin_sources_enabled,
@@ -414,6 +415,15 @@ impl Default for SourceRust {
 }
 
 impl SourceRust {
+    /// 首次需要发送命令时才启动后台线程。
+    fn sender(&mut self) -> &Sender<Command> {
+        if self.sender.is_none() {
+            let worker = self.worker.take().expect("资源搜索 worker 已启动");
+            self.sender = Some(spawn(Arc::clone(&self.events), worker));
+        }
+        self.sender.as_ref().expect("资源搜索 worker 已启动")
+    }
+
     fn prefs_snapshot(&self) -> SourcePrefs {
         SourcePrefs {
             builtin: self.builtin_sources_enabled,
@@ -523,7 +533,7 @@ impl qobject::Source {
                 enabled: rust.prefs.prefs().providers(),
                 scope,
             };
-            if rust.sender.send(command).is_err() {
+            if rust.sender().send(command).is_err() {
                 rust.busy = false;
                 rust.status = QString::from("资源搜索服务已停止");
                 rust.error = QString::from("资源搜索服务已停止");
@@ -637,7 +647,7 @@ impl qobject::Source {
             } else {
                 Command::SetAnimekoEnabled { enabled }
             };
-            if rust.sender.send(command).is_err() {
+            if rust.sender().send(command).is_err() {
                 eprintln!("[mocchi] 资源搜索服务已停止");
             }
         }
@@ -671,7 +681,7 @@ impl qobject::Source {
             rust.kazumi_plugin_pending = rust.kazumi_plugin_pending.saturating_add(1);
             rust.kazumi_plugin_busy = true;
             rust.kazumi_plugin_error = QString::default();
-            if rust.sender.send(command).is_err() {
+            if rust.sender().send(command).is_err() {
                 rust.kazumi_plugin_pending = rust.kazumi_plugin_pending.saturating_sub(1);
                 rust.kazumi_plugin_busy = rust.kazumi_plugin_pending > 0;
                 rust.kazumi_plugin_error = QString::from("资源搜索服务已停止");
@@ -734,7 +744,7 @@ impl qobject::Source {
             rust.subscription_pending = rust.subscription_pending.saturating_add(1);
             rust.subscription_busy = true;
             rust.subscription_error = QString::default();
-            if rust.sender.send(command).is_err() {
+            if rust.sender().send(command).is_err() {
                 rust.subscription_pending = rust.subscription_pending.saturating_sub(1);
                 rust.subscription_busy = rust.subscription_pending > 0;
                 rust.subscription_error = QString::from("资源搜索服务已停止");
@@ -906,7 +916,9 @@ impl qobject::Source {
     }
 
     pub fn shutdown(&self) {
-        let _ = self.sender.send(Command::Shutdown);
+        if let Some(sender) = &self.sender {
+            let _ = sender.send(Command::Shutdown);
+        }
     }
 }
 

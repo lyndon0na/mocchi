@@ -93,12 +93,12 @@ mocchi-source   mocchi-pikpak   mocchi-bt   mocchi-danmaku
 | 执行体 | 生命周期 | 负责 | 不负责 |
 | --- | --- | --- | --- |
 | Qt GUI 线程 | 进程 | QML、桥接属性、C++ presenter、`tick` 排空事件、历史/偏好落盘 | 网络、BT、PikPak 取链 |
-| Bangumi worker | 进程 | Bangumi API、OAuth、钥匙串、缓存与快照、写回重试 | 播放与 UI |
-| Source worker | 进程 | 并行查询内置 / Kazumi 插件 / Animeko 订阅源，拉取规则与订阅，合并排序、内存缓存 | 下载与解析视频 |
+| Bangumi worker | 首次需要时启动（进程内常驻） | Bangumi API、OAuth、钥匙串、缓存与快照、写回重试 | 播放与 UI |
+| Source worker | 首次需要时启动（进程内常驻） | 并行查询内置 / Kazumi 插件 / Animeko 订阅源，拉取规则与订阅，合并排序、内存缓存 | 下载与解析视频 |
 | 弹幕请求线程 | 每次来源请求 | `mocchi-danmaku` 按来源匹配、拉取与缓存，结果入队 | 界面、跨来源合并与去重 |
 | 流媒体解析线程 | 每次解析 | 按 Kazumi / 订阅源配置换取直链与请求头，必要时通过 JSON 协议请求 `mocchi-sniff` | UI、BT、PikPak |
 | `mocchi-sniff` helper | 首次嗅探按需启动，跨请求复用 | 无头 QtWebEngine 通用脚本 hook、媒体请求拦截、页面 / profile 清理 | 主界面、网络搜源、BT / PikPak |
-| PikPak worker | 进程（单例） | 账号会话、磁力解析、秒传、取链、刷新直链 | UI、BT |
+| PikPak worker | 首次需要时启动（进程内单例） | 账号会话、磁力解析、秒传、取链、刷新直链 | UI、BT |
 | BT 共享运行时 | 进程（单例） | 所有播放与下载任务共享的 2 线程 tokio runtime | 界面 |
 | BT 共享 Session | 进程（单例） | 单一 librqbit Session、DHT、listener 与 BT 总限速 | 各 torrent 的选片与生命周期 |
 | BT Range 服务 | 每次串流 | `127.0.0.1` 上的 axum Range 服务 | 选片与下载策略 |
@@ -514,8 +514,8 @@ PikPak 本地串流使用预分配临时文件，打开后立即 unlink，退出
 
 - **只支持 Wayland**：X11 没有内嵌视频 surface 路径；离屏检查只能验证 QML
   加载，不能验证真实视频输出、全屏和 HDR。
-- **单 PikPak worker**：账号与播放取链共用一条线程，令牌刷新只有一份状态；
-  代价是长时间取链会延迟同一时刻的账号命令。
+- **单 PikPak worker**：账号与播放取链共用一条线程，首次需要 PikPak 时才启动，
+  令牌刷新只有一份状态；代价是长时间取链会延迟同一时刻的账号命令。
 - **下载管理没有独立线程**：任务状态由 GUI tick 驱动，BT 本身仍在各自线程；
   这减少了共享状态，但任务很多时状态刷新会受 tick 频率影响。
 - **自动选源逐条尝试候选**：单条候选可能等待超时，但会按排序尝试到成功或

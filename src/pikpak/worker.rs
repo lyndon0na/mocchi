@@ -112,15 +112,24 @@ impl Command {
 }
 
 pub struct Service {
-    sender: Sender<Command>,
+    worker: OnceLock<Sender<Command>>,
     account_events: Arc<Mutex<Vec<Event>>>,
     playback_events: Arc<Mutex<Vec<PlaybackEvent>>>,
     generation: Arc<AtomicU64>,
 }
 
 impl Service {
+    /// 首次需要发送命令时才启动后台线程。
     pub fn sender(&self) -> Sender<Command> {
-        self.sender.clone()
+        self.worker
+            .get_or_init(|| {
+                spawn(
+                    Arc::clone(&self.account_events),
+                    Arc::clone(&self.playback_events),
+                    Arc::clone(&self.generation),
+                )
+            })
+            .clone()
     }
 
     pub fn account_events(&self) -> Arc<Mutex<Vec<Event>>> {
@@ -151,7 +160,7 @@ impl Service {
         timeout: Duration,
     ) -> Result<Vec<String>, String> {
         let (reply, receiver) = mpsc::sync_channel(1);
-        self.sender
+        self.sender()
             .send(Command::RelinkPlayback {
                 magnet: magnet.to_owned(),
                 episode,
@@ -162,25 +171,21 @@ impl Service {
             .recv_timeout(timeout)
             .map_err(|_| "刷新播放直链超时".to_owned())?
     }
+
+    pub fn shutdown(&self) {
+        if let Some(sender) = self.worker.get() {
+            let _ = sender.send(Command::Shutdown);
+        }
+    }
 }
 
 pub fn service() -> &'static Service {
     static SERVICE: OnceLock<Service> = OnceLock::new();
-    SERVICE.get_or_init(|| {
-        let account_events = Arc::new(Mutex::new(Vec::new()));
-        let playback_events = Arc::new(Mutex::new(Vec::new()));
-        let generation = Arc::new(AtomicU64::new(0));
-        let sender = spawn(
-            Arc::clone(&account_events),
-            Arc::clone(&playback_events),
-            Arc::clone(&generation),
-        );
-        Service {
-            sender,
-            account_events,
-            playback_events,
-            generation,
-        }
+    SERVICE.get_or_init(|| Service {
+        worker: OnceLock::new(),
+        account_events: Arc::new(Mutex::new(Vec::new())),
+        playback_events: Arc::new(Mutex::new(Vec::new())),
+        generation: Arc::new(AtomicU64::new(0)),
     })
 }
 

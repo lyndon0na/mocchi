@@ -1,7 +1,7 @@
 //! PikPak 账号 QML 桥接。
 
 use std::pin::Pin;
-use std::sync::{mpsc::Sender, Arc, Mutex};
+use std::sync::{Arc, Mutex};
 
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::QString;
@@ -99,7 +99,6 @@ pub struct PikPakRust {
     credentials_saved: bool,
     saved_username: QString,
     events: Arc<Mutex<Vec<Event>>>,
-    sender: Sender<Command>,
     disable_restore: bool,
 }
 
@@ -107,7 +106,6 @@ impl Default for PikPakRust {
     fn default() -> Self {
         let service = worker::service();
         let events = service.account_events();
-        let sender = service.sender();
         let disable_restore = std::env::var_os("MOCHI_PIKPAK_DISABLE_AUTH").is_some();
         Self {
             logged_in: false,
@@ -123,7 +121,6 @@ impl Default for PikPakRust {
             credentials_saved: false,
             saved_username: QString::default(),
             events,
-            sender,
             disable_restore,
         }
     }
@@ -133,7 +130,7 @@ impl PikPakRust {
     fn enqueue(&mut self, command: Command) {
         self.busy_count += 1;
         self.busy = true;
-        if self.sender.send(command).is_err() {
+        if worker::service().sender().send(command).is_err() {
             self.busy_count = self.busy_count.saturating_sub(1);
             self.busy = self.busy_count > 0;
             self.error = QString::from("PikPak 后台服务已停止");
@@ -143,7 +140,7 @@ impl PikPakRust {
     /// 本地读写钥匙串很快，不把按钮切到「连接中…」。
     fn enqueue_quiet(&mut self, command: Command) {
         self.busy_count += 1;
-        if self.sender.send(command).is_err() {
+        if worker::service().sender().send(command).is_err() {
             self.busy_count = self.busy_count.saturating_sub(1);
             self.busy = self.busy_count > 0;
             self.error = QString::from("PikPak 后台服务已停止");
@@ -384,6 +381,6 @@ impl qobject::PikPak {
     }
 
     pub fn shutdown(&self) {
-        let _ = self.sender.send(Command::Shutdown);
+        worker::service().shutdown();
     }
 }

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::pin::Pin;
-use std::sync::{mpsc::Sender, Arc, Mutex};
+use std::sync::{mpsc::Sender, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use cxx_qt::CxxQtType;
@@ -361,7 +361,7 @@ pub struct BangumiRust {
     moving_subject_id: i32,
     move_generation: u64,
     events: Arc<Mutex<Vec<Event>>>,
-    sender: Sender<Command>,
+    worker: OnceLock<Sender<Command>>,
     search_generation: u64,
     browse_generation: u64,
     explore_generation: u64,
@@ -393,7 +393,6 @@ pub struct BangumiRust {
 impl Default for BangumiRust {
     fn default() -> Self {
         let events = Arc::new(Mutex::new(Vec::new()));
-        let sender = worker::spawn(Arc::clone(&events));
         let search_history = crate::search_history::SearchHistory::new();
         let search_history_json = QString::from(search_history.json().as_str());
         let auth_available = std::env::var("MOCHI_BANGUMI_CLIENT_ID")
@@ -555,7 +554,7 @@ impl Default for BangumiRust {
             moving_subject_id: 0,
             move_generation: 0,
             events,
-            sender,
+            worker: OnceLock::new(),
             search_generation: 0,
             browse_generation: 0,
             explore_generation: 0,
@@ -585,10 +584,17 @@ impl Default for BangumiRust {
 }
 
 impl BangumiRust {
+    /// 首次需要发送命令时才启动后台线程。
+    fn sender(&self) -> Sender<Command> {
+        self.worker
+            .get_or_init(|| worker::spawn(Arc::clone(&self.events)))
+            .clone()
+    }
+
     fn enqueue(&mut self, command: Command) {
         self.busy_count = self.busy_count.saturating_add(1);
         self.busy = true;
-        if self.sender.send(command).is_err() {
+        if self.sender().send(command).is_err() {
             self.busy_count = self.busy_count.saturating_sub(1);
             self.busy = self.busy_count > 0;
             self.error = QString::from("Bangumi 后台服务已停止");
@@ -3340,6 +3346,8 @@ impl qobject::Bangumi {
     }
 
     pub fn shutdown(&self) {
-        let _ = self.sender.send(Command::Shutdown);
+        if let Some(sender) = self.worker.get() {
+            let _ = sender.send(Command::Shutdown);
+        }
     }
 }
