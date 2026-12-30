@@ -11,6 +11,8 @@ layout(std140, binding = 0) uniform buf {
     mat4 qt_Matrix;
     float qt_Opacity;
     float u_time;
+    float u_layoutWidth;
+    float u_viewportWidth;
 };
 
 void main()

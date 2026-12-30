@@ -21,10 +21,21 @@ Item {
     clip: true
     enabled: false
 
-    function syncLayoutViewport() {
+    function commitLayoutViewport() {
+        layoutViewportTimer.stop()
         if (!danmaku || width <= 0 || height <= 0)
             return
         danmaku.setLayoutViewport(width, height, topInset, bottomInset)
+    }
+
+    function syncLayoutViewport() {
+        if (!danmaku || width <= 0 || height <= 0) {
+            layoutViewportTimer.stop()
+            return
+        }
+        // 拖动或全屏过渡期间不反复重排；旧布局由渲染项按实时宽度平移，
+        // 稳定后再按最终尺寸一次性重建，保证字形仍按目标像素尺寸栅格化。
+        layoutViewportTimer.restart()
     }
 
     function renderedActiveCount() {
@@ -39,12 +50,19 @@ Item {
         renderer.debugTracking = enabled
     }
 
-    onDanmakuChanged: syncLayoutViewport()
+    Timer {
+        id: layoutViewportTimer
+        interval: 100
+        repeat: false
+        onTriggered: overlay.commitLayoutViewport()
+    }
+
+    onDanmakuChanged: commitLayoutViewport()
     onWidthChanged: syncLayoutViewport()
     onHeightChanged: syncLayoutViewport()
     onTopInsetChanged: syncLayoutViewport()
     onBottomInsetChanged: syncLayoutViewport()
-    Component.onCompleted: syncLayoutViewport()
+    Component.onCompleted: commitLayoutViewport()
 
     DanmakuItem {
         id: renderer

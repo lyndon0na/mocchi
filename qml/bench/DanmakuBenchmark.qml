@@ -18,6 +18,8 @@ Window {
     property string videoPath: argument("--bench-video", "")
     property string outputPath: argument("--bench-output", "")
     property string screenshotPath: argument("--bench-screenshot", "")
+    property string resizeMode: argument("--bench-resize-mode", "none")
+    property int resizeIntervalMs: Math.max(8, Number(argument("--bench-resize-interval", "32")))
     property real startPosition: 4.0
     readonly property bool usesCppRenderer:
         benchMode === "new" || benchMode === "text" || benchMode === "sdf"
@@ -31,6 +33,8 @@ Window {
     property int activeSampleCount: 0
     property int activeSampleSum: 0
     property int activeSampleMax: 0
+    property int resizeActionCount: 0
+    property int resizeStep: 0
 
     width: benchWidth
     height: benchHeight
@@ -98,9 +102,43 @@ Window {
         activeSampleCount = 0
         activeSampleSum = 0
         activeSampleMax = 0
+        resizeActionCount = 0
+        resizeStep = 0
+        if (resizeMode !== "none") {
+            root.visibility = Window.Windowed
+            root.width = benchWidth
+            root.height = benchHeight
+        }
         probe.reset()
         probe.running = true
         stopTimer.restart()
+    }
+
+    function resizeWindow() {
+        resizeActionCount += 1
+        if (resizeMode === "burst") {
+            resizeStep += 1
+            var compact = (resizeStep % 2) === 1
+            root.width = compact ? Math.max(640, Math.floor(benchWidth * 0.82)) : benchWidth
+            root.height = compact ? Math.max(420, Math.floor(benchHeight * 0.82)) : benchHeight
+            return
+        }
+        if (resizeMode === "size") {
+            resizeStep += 1
+            var compactSize = (resizeStep % 2) === 1
+            root.width = compactSize ? Math.max(640, Math.floor(benchWidth * 0.82)) : benchWidth
+            root.height = compactSize ? Math.max(420, Math.floor(benchHeight * 0.82)) : benchHeight
+            return
+        }
+        if (resizeMode === "fullscreen") {
+            if (root.visibility === Window.FullScreen) {
+                root.visibility = Window.Windowed
+                root.width = benchWidth
+                root.height = benchHeight
+            } else {
+                root.visibility = Window.FullScreen
+            }
+        }
     }
 
     function sampleActive() {
@@ -150,6 +188,9 @@ Window {
             "renderedActiveMean": activeSampleCount > 0
                 ? activeSampleSum / activeSampleCount : 0,
             "renderedActiveMax": activeSampleMax,
+            "resizeMode": resizeMode,
+            "resizeIntervalMs": resizeIntervalMs,
+            "resizeActionCount": resizeActionCount,
             "legacyPoolLimit": 96,
             "videoHasVideo": backend.hasVideo,
             "videoHasFrame": videoLayer.item ? videoLayer.item.hasFrame : false,
@@ -193,6 +234,13 @@ Window {
         id: stopTimer
         interval: root.benchSeconds * 1000
         onTriggered: root.finishMeasure()
+    }
+
+    Timer {
+        interval: root.resizeIntervalMs
+        repeat: true
+        running: root.measuring && root.resizeMode !== "none"
+        onTriggered: root.resizeWindow()
     }
 
     Timer {

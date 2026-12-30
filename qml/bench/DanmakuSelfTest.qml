@@ -202,14 +202,44 @@ Window {
                                                                       "before=" + previousItemCount
                                                                           + " after=" + danmaku.layoutItemCount)
 
-                                                                danmaku.loadSynthetic(0, 24.0, 0)
-                                                                schedule(250, function() {
-                                                                    var cleared = state()
-                                                                    check("empty episode clears rendered items",
-                                                                          cleared.activeCount === 0,
-                                                                          "active=" + cleared.activeCount)
-                                                                    finish()
-                                                                })
+                                                                var resizeRevision = switched.layoutRevision
+                                                                var resizeStep = 0
+                                                                function resizeBurst() {
+                                                                    if (resizeStep >= 6) {
+                                                                        root.width = 1200
+                                                                        root.height = 680
+                                                                        schedule(700, function() {
+                                                                            var resized = state()
+                                                                            check("viewport resize coalesces to one layout",
+                                                                                  resized.layoutRevision
+                                                                                      === resizeRevision + 1,
+                                                                                  "before=" + resizeRevision
+                                                                                      + " after="
+                                                                                      + resized.layoutRevision)
+                                                                            check("resized layout renders active items",
+                                                                                  resized.activeCount > 0,
+                                                                                  "active="
+                                                                                      + resized.activeCount)
+
+                                                                            danmaku.loadSynthetic(0, 24.0, 0)
+                                                                            schedule(250, function() {
+                                                                                var cleared = state()
+                                                                                check("empty episode clears rendered items",
+                                                                                      cleared.activeCount === 0,
+                                                                                      "active="
+                                                                                          + cleared.activeCount)
+                                                                                finish()
+                                                                            })
+                                                                        })
+                                                                        return
+                                                                    }
+                                                                    resizeStep += 1
+                                                                    var narrow = (resizeStep % 2) === 1
+                                                                    root.width = narrow ? 1120 : 1280
+                                                                    root.height = narrow ? 630 : 720
+                                                                    schedule(16, resizeBurst)
+                                                                }
+                                                                resizeBurst()
                                                             })
                                                         })
                                                     })

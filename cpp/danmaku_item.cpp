@@ -8,11 +8,15 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
 #include <QtCore/QHash>
 #include <QtCore/QHashFunctions>
+#include <QtCore/QRunnable>
+#include <QtCore/QThreadPool>
+#include <QtCore/QTimer>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
@@ -599,9 +603,14 @@ public:
 class DanmakuAtlasMaterial : public QSGMaterial
 {
 public:
-    DanmakuAtlasMaterial(QSGTexture *texture, float time)
+    DanmakuAtlasMaterial(QSGTexture *texture,
+                         float time,
+                         float layoutWidth,
+                         float viewportWidth)
         : m_texture(texture)
         , m_time(time)
+        , m_layoutWidth(layoutWidth)
+        , m_viewportWidth(viewportWidth)
     {
         setFlag(Blending, true);
     }
@@ -631,11 +640,16 @@ public:
 
     QSGTexture *texture() const { return m_texture; }
     float time() const { return m_time; }
+    float layoutWidth() const { return m_layoutWidth; }
+    float viewportWidth() const { return m_viewportWidth; }
     void setTime(float time) { m_time = time; }
+    void setViewportWidth(float width) { m_viewportWidth = width; }
 
 private:
     QSGTexture *m_texture = nullptr;
     float m_time = 0.0f;
+    float m_layoutWidth = 1.0f;
+    float m_viewportWidth = 1.0f;
 };
 
 bool DanmakuAtlasShader::updateUniformData(RenderState &state,
@@ -644,14 +658,16 @@ bool DanmakuAtlasShader::updateUniformData(RenderState &state,
 {
     Q_UNUSED(oldMaterial);
     QByteArray *data = state.uniformData();
-    if (!data || data->size() < 72)
+    if (!data || data->size() < 80)
         return false;
     const auto *material = static_cast<const DanmakuAtlasMaterial *>(newMaterial);
     const QMatrix4x4 matrix = state.combinedMatrix();
     std::memcpy(data->data(), matrix.constData(), sizeof(float) * 16);
-    const float parameters[2] = {
+    const float parameters[4] = {
         state.opacity(),
         material->time(),
+        material->layoutWidth(),
+        material->viewportWidth(),
     };
     std::memcpy(data->data() + 64, parameters, sizeof(parameters));
     return true;
@@ -677,6 +693,365 @@ int nextPowerOfTwo(int value)
     int result = 1;
     while (result < value && result < 16384)
         result <<= 1;
+    return result;
+}
+
+struct BatchLayoutHeader {
+    quint32 revision = 0;
+    float width = 0.0f;
+    float height = 0.0f;
+    float fontPx = 0.0f;
+    quint32 itemCount = 0;
+    quint32 textBytes = 0;
+};
+
+struct PreparedBatchPage {
+    QImage image;
+    std::vector<BatchVertex> vertices;
+    std::vector<quint32> indices;
+};
+
+struct PreparedBatchLayout {
+    std::vector<LayoutItem> items;
+    QByteArray textBlob;
+    quint32 revision = 0;
+    float layoutWidth = 0.0f;
+    float layoutHeight = 0.0f;
+    float layoutFontPx = 0.0f;
+    std::vector<PreparedBatchPage> pages;
+};
+
+bool readBatchLayoutHeader(const QByteArray &data, BatchLayoutHeader &header)
+{
+    if (data.size() < 32)
+        return false;
+    const auto *bytes = reinterpret_cast<const uchar *>(data.constData());
+    if (std::memcmp(bytes, "DMK1", 4) != 0)
+        return false;
+    const quint16 version = static_cast<quint16>(bytes[4])
+        | (static_cast<quint16>(bytes[5]) << 8);
+    if (version != 1)
+        return false;
+    header.revision = readU32(bytes + 8);
+    header.width = readF32(bytes + 12);
+    header.height = readF32(bytes + 16);
+    header.fontPx = readF32(bytes + 20);
+    header.itemCount = readU32(bytes + 24);
+    header.textBytes = readU32(bytes + 28);
+    const quint64 expected = 32ULL
+        + static_cast<quint64>(header.itemCount) * 44ULL
+        + header.textBytes;
+    return expected <= static_cast<quint64>(data.size());
+}
+
+bool batchLayoutHasItems(const QByteArray &data)
+{
+    BatchLayoutHeader header;
+    return readBatchLayoutHeader(data, header) && header.itemCount > 0;
+}
+
+bool decodeBatchLayout(const QByteArray &data, PreparedBatchLayout &result)
+{
+    BatchLayoutHeader header;
+    if (!readBatchLayoutHeader(data, header))
+        return false;
+    result.revision = header.revision;
+    result.layoutWidth = header.width;
+    result.layoutHeight = header.height;
+    result.layoutFontPx = header.fontPx;
+
+    const auto *bytes = reinterpret_cast<const uchar *>(data.constData());
+    const uchar *itemBytes = bytes + 32;
+    result.items.reserve(header.itemCount);
+    for (quint32 index = 0; index < header.itemCount; ++index) {
+        const uchar *entry = itemBytes + static_cast<size_t>(index) * 44;
+        LayoutItem item;
+        item.startMs = readU32(entry + 0);
+        item.endMs = readU32(entry + 4);
+        item.x = readF32(entry + 8);
+        item.y = readF32(entry + 12);
+        item.width = readF32(entry + 16);
+        item.fontPx = readF32(entry + 20);
+        item.speed = readF32(entry + 24);
+        item.textOffset = readU32(entry + 28);
+        item.textLength = readU32(entry + 32);
+        item.colorRgb = readU32(entry + 36);
+        item.mode = entry[40];
+        if (static_cast<quint64>(item.textOffset) + item.textLength > header.textBytes) {
+            result.items.clear();
+            return false;
+        }
+        result.items.push_back(item);
+    }
+    const char *textStart = reinterpret_cast<const char *>(
+        itemBytes + static_cast<size_t>(header.itemCount) * 44);
+    result.textBlob = QByteArray(textStart, static_cast<int>(header.textBytes));
+    return true;
+}
+
+std::shared_ptr<PreparedBatchLayout> prepareBatchLayout(
+    const QByteArray &data,
+    const QFont &baseFont,
+    float dpr,
+    const std::atomic_bool &cancelled)
+{
+    auto result = std::make_shared<PreparedBatchLayout>();
+    if (!decodeBatchLayout(data, *result) || result->items.empty())
+        return result;
+    if (cancelled.load(std::memory_order_relaxed))
+        return nullptr;
+
+    dpr = std::max(0.5f, dpr);
+    const float fontPx = std::max(1.0f, result->layoutFontPx);
+    const int pixelSize = std::max(1, qRound(fontPx));
+    const float outlinePx = std::max(1.0f, fontPx * 0.06f) * dpr;
+    const int paddingPx = int(std::ceil(outlinePx)) + 1;
+
+    QHash<BatchGlyphKey, int> glyphIds;
+    std::vector<BatchGlyphInfo> glyphs;
+    std::vector<BatchPlacement> placements;
+    placements.reserve(result->items.size() * 8);
+
+    for (const LayoutItem &item : result->items) {
+        if (cancelled.load(std::memory_order_relaxed))
+            return nullptr;
+        const QString text = QString::fromUtf8(
+            result->textBlob.constData() + item.textOffset,
+            static_cast<int>(item.textLength));
+        if (text.isEmpty())
+            continue;
+        QFont font = baseFont;
+        font.setPixelSize(pixelSize);
+        font.setWeight(QFont::Medium);
+        QTextLayout layout(text, font);
+        QTextOption option;
+        option.setWrapMode(QTextOption::NoWrap);
+        layout.setTextOption(option);
+        layout.beginLayout();
+        QTextLine line = layout.createLine();
+        if (line.isValid())
+            line.setLineWidth(1.0e9);
+        layout.endLayout();
+
+        const float start = static_cast<float>(item.startMs) * 0.001f;
+        const float end = static_cast<float>(item.endMs) * 0.001f;
+        const bool scrolling = item.mode == 0;
+        const float speed = scrolling ? item.speed : 0.0f;
+        const float baseX = scrolling
+            ? 0.0f
+            : item.x - result->layoutWidth * 0.5f;
+        const float red = float((item.colorRgb >> 16) & 0xFF) / 255.0f;
+        const float green = float((item.colorRgb >> 8) & 0xFF) / 255.0f;
+        const float blue = float(item.colorRgb & 0xFF) / 255.0f;
+
+        const QList<QGlyphRun> runs = layout.glyphRuns();
+        for (const QGlyphRun &run : runs) {
+            const QRawFont rawFont = run.rawFont();
+            if (!rawFont.isValid())
+                continue;
+            QRawFont deviceFont = rawFont;
+            const qreal devicePixelSize = rawFont.pixelSize() * dpr;
+            if (rawFont.pixelSize() > 0.0
+                && !qFuzzyCompare(deviceFont.pixelSize(), devicePixelSize)) {
+                deviceFont.setPixelSize(devicePixelSize);
+            }
+            const QList<quint32> glyphIndexes = run.glyphIndexes();
+            const QList<QPointF> positions = run.positions();
+            const int count = std::min(glyphIndexes.size(), positions.size());
+            for (int index = 0; index < count; ++index) {
+                const BatchGlyphKey key{rawFont, glyphIndexes.at(index)};
+                auto found = glyphIds.find(key);
+                int glyphId = found != glyphIds.end() ? found.value() : -2;
+                if (glyphId == -2) {
+                    BatchGlyphInfo glyph;
+                    if (buildGlyphAtlasEntry(
+                            deviceFont, key.glyph, dpr, outlinePx, paddingPx, glyph)) {
+                        glyphId = static_cast<int>(glyphs.size());
+                        glyphs.push_back(std::move(glyph));
+                    } else {
+                        glyphId = -1;
+                    }
+                    glyphIds.insert(key, glyphId);
+                }
+                if (glyphId < 0)
+                    continue;
+                const BatchGlyphInfo &glyph = glyphs[static_cast<size_t>(glyphId)];
+                const QPointF position = positions.at(index);
+                BatchPlacement placement;
+                placement.glyph = glyphId;
+                placement.x = baseX + float(position.x()) + glyph.offsetX;
+                placement.y = item.y + float(position.y()) + glyph.offsetY;
+                placement.r = red;
+                placement.g = green;
+                placement.b = blue;
+                placement.start = start;
+                placement.end = end;
+                placement.speed = speed;
+                placements.push_back(placement);
+            }
+        }
+    }
+
+    if (cancelled.load(std::memory_order_relaxed))
+        return nullptr;
+    if (glyphs.empty() || placements.empty())
+        return result;
+
+    struct PackedPage {
+        int width = 0;
+        int height = 0;
+        int usedWidth = 0;
+        int usedHeight = 0;
+        int cursorX = 1;
+        int rowY = 1;
+        int rowHeight = 0;
+        QImage image;
+    };
+
+    double totalArea = 0.0;
+    int maxCellWidth = 0;
+    for (const BatchGlyphInfo &glyph : glyphs) {
+        totalArea += double(glyph.cellWidth + 1) * double(glyph.cellHeight + 1);
+        maxCellWidth = std::max(maxCellWidth, glyph.cellWidth);
+    }
+    int targetWidth = nextPowerOfTwo(
+        std::max(64, int(std::ceil(std::sqrt(totalArea)))));
+    targetWidth = std::clamp(targetWidth, 64, 2048);
+    if (targetWidth < maxCellWidth + 2)
+        targetWidth = nextPowerOfTwo(maxCellWidth + 2);
+    const int targetHeight = std::max(64, targetWidth);
+
+    std::vector<int> order(glyphs.size());
+    for (int index = 0; index < static_cast<int>(glyphs.size()); ++index)
+        order[static_cast<size_t>(index)] = index;
+    std::sort(order.begin(), order.end(), [&](int left, int right) {
+        const BatchGlyphInfo &a = glyphs[static_cast<size_t>(left)];
+        const BatchGlyphInfo &b = glyphs[static_cast<size_t>(right)];
+        if (a.cellHeight != b.cellHeight)
+            return a.cellHeight > b.cellHeight;
+        return a.cellWidth > b.cellWidth;
+    });
+
+    std::vector<PackedPage> packedPages;
+    for (int glyphIndex : order) {
+        if (cancelled.load(std::memory_order_relaxed))
+            return nullptr;
+        BatchGlyphInfo &glyph = glyphs[static_cast<size_t>(glyphIndex)];
+        if (packedPages.empty()) {
+            PackedPage page;
+            page.width = targetWidth;
+            packedPages.push_back(page);
+        }
+        PackedPage *page = &packedPages.back();
+        if (page->cursorX + glyph.cellWidth + 1 > page->width) {
+            page->cursorX = 1;
+            page->rowY += page->rowHeight + 1;
+            page->rowHeight = 0;
+        }
+        if (page->rowY + glyph.cellHeight + 1 > targetHeight) {
+            PackedPage fresh;
+            fresh.width = targetWidth;
+            packedPages.push_back(fresh);
+            page = &packedPages.back();
+        }
+        glyph.page = static_cast<int>(packedPages.size()) - 1;
+        glyph.atlasX = page->cursorX;
+        glyph.atlasY = page->rowY;
+        page->cursorX += glyph.cellWidth + 1;
+        page->rowHeight = std::max(page->rowHeight, glyph.cellHeight);
+        page->usedWidth = std::max(page->usedWidth, page->cursorX);
+        page->usedHeight = std::max(page->usedHeight, page->rowY + glyph.cellHeight + 1);
+    }
+
+    for (PackedPage &page : packedPages) {
+        page.width = nextPowerOfTwo(std::max(page.width, page.usedWidth));
+        page.height = nextPowerOfTwo(std::max(64, page.usedHeight));
+        page.image = QImage(page.width, page.height, QImage::Format_RGBA8888);
+        page.image.fill(QColor(0, 0, 0, 255));
+    }
+    for (const BatchGlyphInfo &glyph : glyphs) {
+        PackedPage &page = packedPages[static_cast<size_t>(glyph.page)];
+        for (int y = 0; y < glyph.cellHeight; ++y) {
+            const quint8 *source = glyph.coverage.data()
+                + static_cast<size_t>(y) * glyph.cellWidth * 2;
+            uchar *destination = page.image.scanLine(glyph.atlasY + y)
+                + static_cast<size_t>(glyph.atlasX) * 4;
+            for (int x = 0; x < glyph.cellWidth; ++x) {
+                destination[x * 4 + 0] = source[x * 2 + 0];
+                destination[x * 4 + 1] = source[x * 2 + 1];
+                destination[x * 4 + 2] = 0;
+                destination[x * 4 + 3] = 255;
+            }
+        }
+    }
+
+    std::vector<int> placementCounts(packedPages.size(), 0);
+    for (const BatchPlacement &placement : placements) {
+        const BatchGlyphInfo &glyph = glyphs[static_cast<size_t>(placement.glyph)];
+        ++placementCounts[static_cast<size_t>(glyph.page)];
+    }
+    std::vector<std::vector<BatchVertex>> pageVertices(packedPages.size());
+    std::vector<std::vector<quint32>> pageIndices(packedPages.size());
+    for (size_t pageIndex = 0; pageIndex < packedPages.size(); ++pageIndex) {
+        pageVertices[pageIndex].reserve(
+            static_cast<size_t>(placementCounts[pageIndex]) * 4);
+        pageIndices[pageIndex].reserve(
+            static_cast<size_t>(placementCounts[pageIndex]) * 6);
+    }
+
+    for (const BatchPlacement &placement : placements) {
+        if (cancelled.load(std::memory_order_relaxed))
+            return nullptr;
+        const BatchGlyphInfo &glyph = glyphs[static_cast<size_t>(placement.glyph)];
+        const PackedPage &page = packedPages[static_cast<size_t>(glyph.page)];
+        const float u0 = float(glyph.atlasX) / float(page.width);
+        const float v0 = float(glyph.atlasY) / float(page.height);
+        const float u1 = float(glyph.atlasX + glyph.cellWidth) / float(page.width);
+        const float v1 = float(glyph.atlasY + glyph.cellHeight) / float(page.height);
+        const float x0 = placement.x;
+        const float y0 = placement.y;
+        const float x1 = x0 + glyph.width;
+        const float y1 = y0 + glyph.height;
+        auto &vertices = pageVertices[static_cast<size_t>(glyph.page)];
+        auto &indices = pageIndices[static_cast<size_t>(glyph.page)];
+        const quint32 base = static_cast<quint32>(vertices.size());
+        const auto vertex = [&](float x, float y, float u, float v) {
+            BatchVertex output{};
+            output.x = x;
+            output.y = y;
+            output.u = u;
+            output.v = v;
+            output.r = placement.r;
+            output.g = placement.g;
+            output.b = placement.b;
+            output.a = 1.0f;
+            output.start = placement.start;
+            output.end = placement.end;
+            output.speed = placement.speed;
+            return output;
+        };
+        vertices.push_back(vertex(x0, y0, u0, v0));
+        vertices.push_back(vertex(x1, y0, u1, v0));
+        vertices.push_back(vertex(x0, y1, u0, v1));
+        vertices.push_back(vertex(x1, y1, u1, v1));
+        indices.push_back(base + 0);
+        indices.push_back(base + 1);
+        indices.push_back(base + 2);
+        indices.push_back(base + 2);
+        indices.push_back(base + 1);
+        indices.push_back(base + 3);
+    }
+
+    result->pages.reserve(packedPages.size());
+    for (size_t pageIndex = 0; pageIndex < packedPages.size(); ++pageIndex) {
+        if (pageVertices[pageIndex].empty())
+            continue;
+        PreparedBatchPage page;
+        page.image = std::move(packedPages[pageIndex].image);
+        page.vertices = std::move(pageVertices[pageIndex]);
+        page.indices = std::move(pageIndices[pageIndex]);
+        result->pages.push_back(std::move(page));
+    }
     return result;
 }
 
@@ -706,9 +1081,10 @@ public:
         }
         pages.clear();
         lastAppliedTime = -1.0;
+        lastViewportWidth = -1.0f;
     }
 
-    void setLayout(const QByteArray &data, QQuickWindow *window, double time)
+    void clearLayout()
     {
         clearPages();
         items.clear();
@@ -722,66 +1098,40 @@ public:
         cursor = 0;
         lastTime = -1.0;
         generation = 0;
-        if (data.size() < 32)
-            return;
-        const auto *bytes = reinterpret_cast<const uchar *>(data.constData());
-        if (std::memcmp(bytes, "DMK1", 4) != 0)
-            return;
-        const quint16 version = static_cast<quint16>(bytes[4])
-            | (static_cast<quint16>(bytes[5]) << 8);
-        if (version != 1)
-            return;
-        revision = readU32(bytes + 8);
-        layoutWidth = readF32(bytes + 12);
-        layoutHeight = readF32(bytes + 16);
-        layoutFontPx = readF32(bytes + 20);
-        const quint32 itemCount = readU32(bytes + 24);
-        const quint32 textBytes = readU32(bytes + 28);
-        const quint64 expected = 32ULL + static_cast<quint64>(itemCount) * 44ULL + textBytes;
-        if (expected > static_cast<quint64>(data.size()))
-            return;
-
-        items.reserve(itemCount);
-        const uchar *itemBytes = bytes + 32;
-        for (quint32 index = 0; index < itemCount; ++index) {
-            const uchar *entry = itemBytes + static_cast<size_t>(index) * 44;
-            LayoutItem item;
-            item.startMs = readU32(entry + 0);
-            item.endMs = readU32(entry + 4);
-            item.x = readF32(entry + 8);
-            item.y = readF32(entry + 12);
-            item.width = readF32(entry + 16);
-            item.fontPx = readF32(entry + 20);
-            item.speed = readF32(entry + 24);
-            item.textOffset = readU32(entry + 28);
-            item.textLength = readU32(entry + 32);
-            item.colorRgb = readU32(entry + 36);
-            item.mode = entry[40];
-            if (static_cast<quint64>(item.textOffset) + item.textLength > textBytes) {
-                items.clear();
-                textBlob.clear();
-                return;
-            }
-            items.push_back(item);
-        }
-        const char *textStart = reinterpret_cast<const char *>(
-            itemBytes + static_cast<size_t>(itemCount) * 44);
-        textBlob = QByteArray(textStart, static_cast<int>(textBytes));
-        itemGeneration.assign(items.size(), 0);
-        if (!items.empty() && window)
-            buildPages(window, time);
     }
 
-    void updateTime(double time)
+    void setPreparedLayout(PreparedBatchLayout &prepared,
+                           QQuickWindow *window,
+                           double time,
+                           float viewportWidth)
     {
-        if (pages.empty() || time == lastAppliedTime)
+        clearLayout();
+        items = std::move(prepared.items);
+        textBlob = std::move(prepared.textBlob);
+        revision = prepared.revision;
+        layoutWidth = prepared.layoutWidth;
+        layoutHeight = prepared.layoutHeight;
+        layoutFontPx = prepared.layoutFontPx;
+        itemGeneration.assign(items.size(), 0);
+        if (!items.empty() && window)
+            applyPages(prepared.pages, window, time, viewportWidth);
+    }
+
+    void updateFrame(double time, float viewportWidth)
+    {
+        viewportWidth = std::max(1.0f, viewportWidth);
+        if (pages.empty()
+            || (time == lastAppliedTime && viewportWidth == lastViewportWidth)) {
             return;
+        }
         const float floatTime = static_cast<float>(time);
         for (Page &page : pages) {
             page.material->setTime(floatTime);
+            page.material->setViewportWidth(viewportWidth);
             page.node->markDirty(QSGNode::DirtyMaterial);
         }
         lastAppliedTime = time;
+        lastViewportWidth = viewportWidth;
     }
 
     void updateActive(double time)
@@ -817,241 +1167,11 @@ public:
     }
 
 private:
-    void buildPages(QQuickWindow *window, double time)
+    void applyPages(std::vector<PreparedBatchPage> &preparedPages,
+                    QQuickWindow *window,
+                    double time,
+                    float viewportWidth)
     {
-        const float dpr = std::max(0.5f, static_cast<float>(window->devicePixelRatio()));
-        const float fontPx = std::max(1.0f, layoutFontPx);
-        const int pixelSize = std::max(1, qRound(fontPx));
-        const float outlinePx = std::max(1.0f, fontPx * 0.06f) * dpr;
-        const int paddingPx = int(std::ceil(outlinePx)) + 1;
-
-        QHash<BatchGlyphKey, int> glyphIds;
-        std::vector<BatchGlyphInfo> glyphs;
-        std::vector<BatchPlacement> placements;
-        placements.reserve(items.size() * 8);
-
-        for (const LayoutItem &item : items) {
-            const QString text = QString::fromUtf8(
-                textBlob.constData() + item.textOffset,
-                static_cast<int>(item.textLength));
-            if (text.isEmpty())
-                continue;
-            QFont font = QGuiApplication::font();
-            font.setPixelSize(pixelSize);
-            font.setWeight(QFont::Medium);
-            QTextLayout layout(text, font);
-            QTextOption option;
-            option.setWrapMode(QTextOption::NoWrap);
-            layout.setTextOption(option);
-            layout.beginLayout();
-            QTextLine line = layout.createLine();
-            if (line.isValid())
-                line.setLineWidth(1.0e9);
-            layout.endLayout();
-
-            const float start = static_cast<float>(item.startMs) * 0.001f;
-            const float end = static_cast<float>(item.endMs) * 0.001f;
-            const bool scrolling = item.mode == 0;
-            const float speed = scrolling ? item.speed : 0.0f;
-            const float baseX = scrolling
-                ? layoutWidth + speed * start
-                : item.x;
-            const float red = float((item.colorRgb >> 16) & 0xFF) / 255.0f;
-            const float green = float((item.colorRgb >> 8) & 0xFF) / 255.0f;
-            const float blue = float(item.colorRgb & 0xFF) / 255.0f;
-
-            const QList<QGlyphRun> runs = layout.glyphRuns();
-            for (const QGlyphRun &run : runs) {
-                const QRawFont rawFont = run.rawFont();
-                if (!rawFont.isValid())
-                    continue;
-                QRawFont deviceFont = rawFont;
-                const qreal devicePixelSize = rawFont.pixelSize() * dpr;
-                if (rawFont.pixelSize() > 0.0
-                    && !qFuzzyCompare(deviceFont.pixelSize(), devicePixelSize)) {
-                    deviceFont.setPixelSize(devicePixelSize);
-                }
-                const QList<quint32> glyphIndexes = run.glyphIndexes();
-                const QList<QPointF> positions = run.positions();
-                const int count = std::min(glyphIndexes.size(), positions.size());
-                for (int index = 0; index < count; ++index) {
-                    const BatchGlyphKey key{rawFont, glyphIndexes.at(index)};
-                    auto found = glyphIds.find(key);
-                    int glyphId = found != glyphIds.end() ? found.value() : -2;
-                    if (glyphId == -2) {
-                        BatchGlyphInfo glyph;
-                        if (buildGlyphAtlasEntry(
-                                deviceFont, key.glyph, dpr, outlinePx, paddingPx, glyph)) {
-                            glyphId = static_cast<int>(glyphs.size());
-                            glyphs.push_back(std::move(glyph));
-                        } else {
-                            glyphId = -1;
-                        }
-                        glyphIds.insert(key, glyphId);
-                    }
-                    if (glyphId < 0)
-                        continue;
-                    const BatchGlyphInfo &glyph = glyphs[static_cast<size_t>(glyphId)];
-                    const QPointF position = positions.at(index);
-                    BatchPlacement placement;
-                    placement.glyph = glyphId;
-                    placement.x = baseX + float(position.x()) + glyph.offsetX;
-                    placement.y = item.y + float(position.y()) + glyph.offsetY;
-                    placement.r = red;
-                    placement.g = green;
-                    placement.b = blue;
-                    placement.start = start;
-                    placement.end = end;
-                    placement.speed = speed;
-                    placements.push_back(placement);
-                }
-            }
-        }
-
-        if (glyphs.empty() || placements.empty())
-            return;
-
-        struct PackedPage {
-            int width = 0;
-            int height = 0;
-            int usedWidth = 0;
-            int usedHeight = 0;
-            int cursorX = 1;
-            int rowY = 1;
-            int rowHeight = 0;
-            QImage image;
-        };
-
-        double totalArea = 0.0;
-        int maxCellWidth = 0;
-        for (const BatchGlyphInfo &glyph : glyphs) {
-            totalArea += double(glyph.cellWidth + 1) * double(glyph.cellHeight + 1);
-            maxCellWidth = std::max(maxCellWidth, glyph.cellWidth);
-        }
-        int targetWidth = nextPowerOfTwo(
-            std::max(64, int(std::ceil(std::sqrt(totalArea)))));
-        targetWidth = std::clamp(targetWidth, 64, 2048);
-        if (targetWidth < maxCellWidth + 2)
-            targetWidth = nextPowerOfTwo(maxCellWidth + 2);
-        const int targetHeight = std::max(64, targetWidth);
-
-        std::vector<int> order(glyphs.size());
-        for (int index = 0; index < static_cast<int>(glyphs.size()); ++index)
-            order[static_cast<size_t>(index)] = index;
-        std::sort(order.begin(), order.end(), [&](int left, int right) {
-            const BatchGlyphInfo &a = glyphs[static_cast<size_t>(left)];
-            const BatchGlyphInfo &b = glyphs[static_cast<size_t>(right)];
-            if (a.cellHeight != b.cellHeight)
-                return a.cellHeight > b.cellHeight;
-            return a.cellWidth > b.cellWidth;
-        });
-
-        std::vector<PackedPage> packedPages;
-        for (int glyphIndex : order) {
-            BatchGlyphInfo &glyph = glyphs[static_cast<size_t>(glyphIndex)];
-            if (packedPages.empty()) {
-                PackedPage page;
-                page.width = targetWidth;
-                packedPages.push_back(page);
-            }
-            PackedPage *page = &packedPages.back();
-            if (page->cursorX + glyph.cellWidth + 1 > page->width) {
-                page->cursorX = 1;
-                page->rowY += page->rowHeight + 1;
-                page->rowHeight = 0;
-            }
-            if (page->rowY + glyph.cellHeight + 1 > targetHeight) {
-                PackedPage fresh;
-                fresh.width = targetWidth;
-                packedPages.push_back(fresh);
-                page = &packedPages.back();
-            }
-            glyph.page = static_cast<int>(packedPages.size()) - 1;
-            glyph.atlasX = page->cursorX;
-            glyph.atlasY = page->rowY;
-            page->cursorX += glyph.cellWidth + 1;
-            page->rowHeight = std::max(page->rowHeight, glyph.cellHeight);
-            page->usedWidth = std::max(page->usedWidth, page->cursorX);
-            page->usedHeight = std::max(page->usedHeight, page->rowY + glyph.cellHeight + 1);
-        }
-
-        for (PackedPage &page : packedPages) {
-            page.width = nextPowerOfTwo(std::max(page.width, page.usedWidth));
-            page.height = nextPowerOfTwo(std::max(64, page.usedHeight));
-            page.image = QImage(page.width, page.height, QImage::Format_RGBA8888);
-            page.image.fill(QColor(0, 0, 0, 255));
-        }
-        for (const BatchGlyphInfo &glyph : glyphs) {
-            PackedPage &page = packedPages[static_cast<size_t>(glyph.page)];
-            for (int y = 0; y < glyph.cellHeight; ++y) {
-                const quint8 *source = glyph.coverage.data()
-                    + static_cast<size_t>(y) * glyph.cellWidth * 2;
-                uchar *destination = page.image.scanLine(glyph.atlasY + y)
-                    + static_cast<size_t>(glyph.atlasX) * 4;
-                for (int x = 0; x < glyph.cellWidth; ++x) {
-                    destination[x * 4 + 0] = source[x * 2 + 0];
-                    destination[x * 4 + 1] = source[x * 2 + 1];
-                    destination[x * 4 + 2] = 0;
-                    destination[x * 4 + 3] = 255;
-                }
-            }
-        }
-
-        std::vector<int> placementCounts(packedPages.size(), 0);
-        for (const BatchPlacement &placement : placements) {
-            const BatchGlyphInfo &glyph = glyphs[static_cast<size_t>(placement.glyph)];
-            ++placementCounts[static_cast<size_t>(glyph.page)];
-        }
-        std::vector<std::vector<BatchVertex>> pageVertices(packedPages.size());
-        std::vector<std::vector<quint32>> pageIndices(packedPages.size());
-        for (size_t pageIndex = 0; pageIndex < packedPages.size(); ++pageIndex) {
-            pageVertices[pageIndex].reserve(
-                static_cast<size_t>(placementCounts[pageIndex]) * 4);
-            pageIndices[pageIndex].reserve(
-                static_cast<size_t>(placementCounts[pageIndex]) * 6);
-        }
-
-        for (const BatchPlacement &placement : placements) {
-            const BatchGlyphInfo &glyph = glyphs[static_cast<size_t>(placement.glyph)];
-            const PackedPage &page = packedPages[static_cast<size_t>(glyph.page)];
-            const float u0 = float(glyph.atlasX) / float(page.width);
-            const float v0 = float(glyph.atlasY) / float(page.height);
-            const float u1 = float(glyph.atlasX + glyph.cellWidth) / float(page.width);
-            const float v1 = float(glyph.atlasY + glyph.cellHeight) / float(page.height);
-            const float x0 = placement.x;
-            const float y0 = placement.y;
-            const float x1 = x0 + glyph.width;
-            const float y1 = y0 + glyph.height;
-            auto &vertices = pageVertices[static_cast<size_t>(glyph.page)];
-            auto &indices = pageIndices[static_cast<size_t>(glyph.page)];
-            const quint32 base = static_cast<quint32>(vertices.size());
-            const auto vertex = [&](float x, float y, float u, float v) {
-                BatchVertex output{};
-                output.x = x;
-                output.y = y;
-                output.u = u;
-                output.v = v;
-                output.r = placement.r;
-                output.g = placement.g;
-                output.b = placement.b;
-                output.a = 1.0f;
-                output.start = placement.start;
-                output.end = placement.end;
-                output.speed = placement.speed;
-                return output;
-            };
-            vertices.push_back(vertex(x0, y0, u0, v0));
-            vertices.push_back(vertex(x1, y0, u1, v0));
-            vertices.push_back(vertex(x0, y1, u0, v1));
-            vertices.push_back(vertex(x1, y1, u1, v1));
-            indices.push_back(base + 0);
-            indices.push_back(base + 1);
-            indices.push_back(base + 2);
-            indices.push_back(base + 2);
-            indices.push_back(base + 1);
-            indices.push_back(base + 3);
-        }
-
         static const QSGGeometry::Attribute attributes[] = {
             QSGGeometry::Attribute::createWithAttributeType(
                 0, 2, QSGGeometry::FloatType, QSGGeometry::PositionAttribute),
@@ -1067,11 +1187,10 @@ private:
         };
 
         const float initialTime = static_cast<float>(time);
-        for (size_t pageIndex = 0; pageIndex < packedPages.size(); ++pageIndex) {
-            const PackedPage &packed = packedPages[pageIndex];
-            if (pageVertices[pageIndex].empty())
+        for (PreparedBatchPage &prepared : preparedPages) {
+            if (prepared.vertices.empty())
                 continue;
-            QSGTexture *texture = window->createTextureFromImage(packed.image);
+            QSGTexture *texture = window->createTextureFromImage(prepared.image);
             if (!texture)
                 continue;
             texture->setFiltering(QSGTexture::Linear);
@@ -1081,24 +1200,25 @@ private:
 
             auto *geometry = new QSGGeometry(
                 attributeSet,
-                static_cast<int>(pageVertices[pageIndex].size()),
-                static_cast<int>(pageIndices[pageIndex].size()),
+                static_cast<int>(prepared.vertices.size()),
+                static_cast<int>(prepared.indices.size()),
                 QSGGeometry::UnsignedIntType);
             geometry->setDrawingMode(QSGGeometry::DrawTriangles);
             geometry->setVertexDataPattern(QSGGeometry::StaticPattern);
             geometry->setIndexDataPattern(QSGGeometry::StaticPattern);
             std::memcpy(
                 geometry->vertexData(),
-                pageVertices[pageIndex].data(),
-                pageVertices[pageIndex].size() * sizeof(BatchVertex));
+                prepared.vertices.data(),
+                prepared.vertices.size() * sizeof(BatchVertex));
             std::memcpy(
                 geometry->indexData(),
-                pageIndices[pageIndex].data(),
-                pageIndices[pageIndex].size() * sizeof(quint32));
+                prepared.indices.data(),
+                prepared.indices.size() * sizeof(quint32));
             geometry->markVertexDataDirty();
             geometry->markIndexDataDirty();
 
-            auto *material = new DanmakuAtlasMaterial(texture, initialTime);
+            auto *material = new DanmakuAtlasMaterial(
+                texture, initialTime, layoutWidth, viewportWidth);
             auto *node = new QSGGeometryNode;
             node->setGeometry(geometry);
             node->setMaterial(material);
@@ -1108,6 +1228,7 @@ private:
             pages.push_back(Page{node, material});
         }
         lastAppliedTime = time;
+        lastViewportWidth = std::max(1.0f, viewportWidth);
     }
 
 public:
@@ -1125,9 +1246,16 @@ public:
     quint32 generation = 0;
     quint64 seenResetSequence = 0;
     double lastAppliedTime = -1.0;
+    float lastViewportWidth = -1.0f;
 };
 
 } // namespace
+
+struct DanmakuBatchPrepareState {
+    std::atomic_bool cancelled{false};
+    std::atomic_bool ready{false};
+    std::shared_ptr<PreparedBatchLayout> prepared;
+};
 
 DanmakuItem::DanmakuItem(QQuickItem *parent)
     : QQuickItem(parent)
@@ -1136,6 +1264,11 @@ DanmakuItem::DanmakuItem(QQuickItem *parent)
     setAcceptedMouseButtons(Qt::NoButton);
     setFiltersChildMouseEvents(false);
     setFlag(ItemAcceptsInputMethod, false);
+    m_batchPreparePollTimer = new QTimer(this);
+    m_batchPreparePollTimer->setInterval(8);
+    connect(
+        m_batchPreparePollTimer, &QTimer::timeout,
+        this, &DanmakuItem::onBatchPreparePoll);
     m_anchorNs = steadyNowNs();
     connect(this, &QQuickItem::windowChanged, this, [this](QQuickWindow *window) {
         attachWindow(window);
@@ -1144,6 +1277,7 @@ DanmakuItem::DanmakuItem(QQuickItem *parent)
 
 DanmakuItem::~DanmakuItem()
 {
+    cancelBatchPreparation();
     detachWindow();
     if (m_sourceConnection)
         disconnect(m_sourceConnection);
@@ -1173,6 +1307,12 @@ void DanmakuItem::attachWindow(QQuickWindow *window)
             }, Qt::QueuedConnection);
         },
         Qt::DirectConnection);
+    if (m_active.load(std::memory_order_relaxed)
+        && m_renderer.load(std::memory_order_relaxed) == 1
+        && m_layoutDirty
+        && !m_batchPrepare) {
+        startBatchPreparation();
+    }
 }
 
 void DanmakuItem::detachWindow()
@@ -1205,13 +1345,70 @@ void DanmakuItem::refreshLayoutFromSource()
     m_layoutData = m_source
         ? m_source->property("layoutData").toByteArray()
         : QByteArray();
-    m_layoutDirty = true;
-    requestFrameUpdate();
+    startBatchPreparation();
 }
 
 void DanmakuItem::onSourceLayoutChanged()
 {
     refreshLayoutFromSource();
+}
+
+void DanmakuItem::cancelBatchPreparation()
+{
+    if (m_batchPrepare) {
+        m_batchPrepare->cancelled.store(true, std::memory_order_relaxed);
+        m_batchPrepare.reset();
+    }
+    if (m_batchPreparePollTimer)
+        m_batchPreparePollTimer->stop();
+}
+
+void DanmakuItem::startBatchPreparation()
+{
+    cancelBatchPreparation();
+    m_layoutDirty = true;
+    if (m_renderer.load(std::memory_order_relaxed) != 1
+        || !m_active.load(std::memory_order_relaxed)
+        || !m_window
+        || width() <= 1.0
+        || height() <= 1.0
+        || !batchLayoutHasItems(m_layoutData)) {
+        requestFrameUpdate();
+        return;
+    }
+
+    auto state = std::make_shared<DanmakuBatchPrepareState>();
+    const QByteArray data = m_layoutData;
+    const QFont baseFont = QGuiApplication::font();
+    const float dpr = std::max(
+        0.5f, static_cast<float>(m_window->devicePixelRatio()));
+    m_batchPrepare = state;
+    QThreadPool::globalInstance()->start(
+        QRunnable::create([state, data, baseFont, dpr] {
+            auto prepared = prepareBatchLayout(
+                data, baseFont, dpr, state->cancelled);
+            if (!prepared
+                || state->cancelled.load(std::memory_order_relaxed)) {
+                return;
+            }
+            state->prepared = std::move(prepared);
+            state->ready.store(true, std::memory_order_release);
+        }));
+    m_batchPreparePollTimer->start();
+    requestFrameUpdate();
+}
+
+void DanmakuItem::onBatchPreparePoll()
+{
+    if (!m_batchPrepare) {
+        m_batchPreparePollTimer->stop();
+        return;
+    }
+    if (!m_batchPrepare->ready.load(std::memory_order_acquire))
+        return;
+    m_batchPreparePollTimer->stop();
+    if (m_window)
+        update();
 }
 
 void DanmakuItem::markClockAnchor()
@@ -1273,7 +1470,12 @@ void DanmakuItem::setActive(bool active)
     m_active.store(active, std::memory_order_relaxed);
     markClockAnchor();
     emit activeChanged();
-    requestFrameUpdate();
+    if (active) {
+        startBatchPreparation();
+    } else {
+        cancelBatchPreparation();
+        requestFrameUpdate();
+    }
 }
 
 void DanmakuItem::setDebugTracking(bool enabled)
@@ -1296,9 +1498,8 @@ void DanmakuItem::setRenderer(int renderer)
     if (m_renderer.load(std::memory_order_relaxed) == renderer)
         return;
     m_renderer.store(renderer, std::memory_order_relaxed);
-    m_layoutDirty = true;
     emit rendererChanged();
-    requestFrameUpdate();
+    startBatchPreparation();
 }
 
 int DanmakuItem::renderedActiveCount() const
@@ -1335,6 +1536,14 @@ void DanmakuItem::geometryChange(const QRectF &newGeometry, const QRectF &oldGeo
     QQuickItem::geometryChange(newGeometry, oldGeometry);
     if (!m_active.load(std::memory_order_relaxed))
         return;
+    if (m_renderer.load(std::memory_order_relaxed) == 1
+        && m_layoutDirty
+        && !m_batchPrepare
+        && width() > 1.0
+        && height() > 1.0) {
+        startBatchPreparation();
+        return;
+    }
     update();
 }
 
@@ -1437,11 +1646,26 @@ QSGNode *DanmakuItem::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
     if (!root)
         root = new DanmakuBatchRootNode;
     if (m_layoutDirty) {
-        root->setLayout(m_layoutData, window(), time);
-        m_layoutDirty = false;
-    } else {
-        root->updateTime(time);
+        if (!batchLayoutHasItems(m_layoutData)) {
+            root->clearLayout();
+            m_layoutDirty = false;
+            if (m_batchPrepare) {
+                m_batchPrepare->cancelled.store(true, std::memory_order_relaxed);
+                m_batchPrepare->prepared.reset();
+                m_batchPrepare.reset();
+            }
+        } else if (m_batchPrepare
+                   && m_batchPrepare->ready.load(std::memory_order_acquire)) {
+            auto prepared = std::move(m_batchPrepare->prepared);
+            if (prepared)
+                root->setPreparedLayout(*prepared, window(), time, width());
+            else
+                root->clearLayout();
+            m_layoutDirty = false;
+            m_batchPrepare.reset();
+        }
     }
+    root->updateFrame(time, width());
     if (root->seenResetSequence != m_resetSequence) {
         root->lastTime = -1.0;
         root->seenResetSequence = m_resetSequence;
@@ -1461,8 +1685,18 @@ extern "C" double mocchi_danmaku_measure_text(const char *text, size_t len, doub
     const int px = std::max(1, qRound(pixelSize));
     struct MetricsCache {
         std::unordered_map<int, std::unique_ptr<QFontMetricsF>> metrics;
+        std::unordered_map<std::string, double> widths;
     };
     thread_local MetricsCache cache;
+    std::string key;
+    key.resize(sizeof(px) + len);
+    std::memcpy(key.data(), &px, sizeof(px));
+    if (len > 0)
+        std::memcpy(key.data() + sizeof(px), text, len);
+    const auto cached = cache.widths.find(key);
+    if (cached != cache.widths.end())
+        return cached->second;
+
     auto it = cache.metrics.find(px);
     if (it == cache.metrics.end()) {
         QFont font = QGuiApplication::font();
@@ -1472,5 +1706,9 @@ extern "C" double mocchi_danmaku_measure_text(const char *text, size_t len, doub
         it = cache.metrics.emplace(px, std::move(metrics)).first;
     }
     const QString qtext = QString::fromUtf8(text, static_cast<int>(len));
-    return it->second->horizontalAdvance(qtext);
+    const double advance = it->second->horizontalAdvance(qtext);
+    if (cache.widths.size() >= 65536)
+        cache.widths.clear();
+    cache.widths.emplace(std::move(key), advance);
+    return advance;
 }

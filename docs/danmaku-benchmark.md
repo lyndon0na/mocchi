@@ -104,6 +104,35 @@ python3 benchmarks/danmaku/run.py \
 
 `--session host` 使用当前宿主 Wayland（默认要求 1920×1080@60，可用 `--host-width/height/hz` 覆盖）；`nested4k` 启动并清理嵌套 KWin 虚拟输出；`both` 依次运行两者。脚本要求同一输出目录为空，覆盖需显式加 `--overwrite`。
 
+视口变化回归可直接使用同一基准入口并加上 `--bench-resize-mode`：
+
+```bash
+./target/release/mocchi --danmaku-benchmark \
+  --bench-mode new --bench-content empty --bench-tier 600 \
+  --bench-width 1280 --bench-height 720 --bench-hz 60 \
+  --bench-seconds 6 --bench-warmup-ms 1500 --bench-font-size 34 \
+  --bench-fullscreen 0 --bench-resize-mode burst \
+  --bench-resize-interval 32 --bench-output /tmp/resize-burst.json
+```
+
+- `burst`：按间隔在基准尺寸与 82% 尺寸间来回变化，用于验证拖动期间不触发同步重排。
+- `size`：按较长间隔切换尺寸并留出稳定时间，用于验证最终重排与后台图集切换。
+- `fullscreen`：在窗口态与全屏之间切换；宿主 Wayland 合成器的模式切换本身会造成少量空白场景掉帧，应与 `--bench-mode new` 和 `--bench-mode blank` 的同条件结果对照。
+
+2026-12-31 在宿主 1920×1080@60、release 构建、600 档合成弹幕、字号 34 下，修改前后对照为：
+
+| 场景 | 版本 | FPS | dropped | missed | 最大帧间隔 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `burst`，32ms 连续改尺寸 | 修改前 | 5.95 | 12 | 350 | 519.8ms |
+| `burst`，32ms 连续改尺寸 | 修改后 | 60.00 | 0 | 0 | 18.6ms |
+| `size`，每 1000ms 稳定改尺寸 | 修改前 | 35.76 | 5 | 148 | 526.8ms |
+| `size`，每 1000ms 稳定改尺寸 | 修改后 | 60.01 | 0 | 0 | 18.8ms |
+| `fullscreen`，每 1200ms 切换 | 空白场景 | 57.86 | 12 | 13 | 50.6ms |
+| `fullscreen`，每 1200ms 切换 | 修改前 | 40.21 | 32 | 123 | 509.3ms |
+| `fullscreen`，每 1200ms 切换 | 修改后 | 56.39 | 19 | 22 | 56.0ms |
+
+持续改尺寸时修改前每 32ms 完整重排与重建图集，帧循环被拖到约 6fps；修改后视口变化只更新 uniform，最终尺寸稳定后才后台准备一次新快照。4K119.98 虚拟输出、空内容、600 档、字号 34 的常规播放回归为 119.98fps、0 掉帧、P99 8.94ms，与修改前基线一致。
+
 输出目录包含：
 
 - `raw/*.json`：每次运行的完整原始结果（帧统计、CPU、GPU、场景信息、命令行）；

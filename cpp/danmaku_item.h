@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -15,6 +16,8 @@
 
 class QQuickWindow;
 class QSGNode;
+class QTimer;
+struct DanmakuBatchPrepareState;
 
 // 弹幕渲染项：C++ 侧按 Qt Quick 帧循环批量绘制字形图集，
 // 并可回退到 QSGTextNode；布局数据来自 Rust 端发布的紧凑二进制快照。
@@ -86,6 +89,9 @@ private:
     void requestFrameUpdate();
     void markClockAnchor();
     void refreshLayoutFromSource();
+    void startBatchPreparation();
+    void cancelBatchPreparation();
+    void onBatchPreparePoll();
 
     QPointer<QObject> m_source;
     QMetaObject::Connection m_sourceConnection;
@@ -106,6 +112,8 @@ private:
     QQuickWindow *m_window = nullptr;
     QMetaObject::Connection m_frameSwappedConnection;
     std::atomic_bool m_updateQueued{false};
+    std::shared_ptr<DanmakuBatchPrepareState> m_batchPrepare;
+    QTimer *m_batchPreparePollTimer = nullptr;
 
     std::atomic<int> m_activeCount{0};
     mutable std::mutex m_debugMutex;
