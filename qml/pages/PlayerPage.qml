@@ -16,8 +16,11 @@ Item {
     property var playContext: null
     property var bangumi: null
     property var source: null
+    property var danmaku: null
     property bool active: false
     property bool isFullscreen: false
+    readonly property var danmakuComments: danmaku
+        ? JSON.parse(danmaku.commentsJson || "[]") : []
     // KDE Wayland 下交给窗口标题栏的配色（与播放器底幕、顶部渐变一致）。
     readonly property var titleBarPalette: ({
         background: theme.videoBackdrop,
@@ -135,6 +138,9 @@ Item {
     property bool volumeOpen: false
     property bool speedOpen: false
     property bool subStyleOpen: false
+    property bool danmakuPanelOpen: false
+    property bool danmakuTitleDialogOpen: false
+    property string lastDanmakuRequestKey: ""
     // 悬停目标与“由悬停展开”的菜单：后者在鼠标移出后自动收起；
     // 点击展开的菜单仍保持原来的常驻行为。
     property string hoverMenuTarget: ""
@@ -158,10 +164,12 @@ Item {
 
     readonly property bool menuOpen: trackMenu.opened
     readonly property bool overlayOpen: volumeOpen || speedOpen || subStyleOpen
+                                        || danmakuPanelOpen || danmakuTitleDialogOpen
                                         || menuOpen || sourceMenu.opened || moreMenu.opened
     readonly property bool chromePinned: backend === null || !backend.hasVideo
         || backend.paused || backend.ended
         || seekSlider.pressed || volumeOpen || speedOpen || subStyleOpen
+        || danmakuPanelOpen || danmakuTitleDialogOpen
         || menuOpen || sourceMenu.opened || moreMenu.opened
         || topHover.hovered || bottomHover.hovered
     /// 底栏弹出层统一底边：贴着控制按钮上沿再留 8px。
@@ -765,6 +773,7 @@ Item {
         refreshSources()
         refreshCacheRanges()
         syncEpisodeContext()
+        syncDanmakuContext()
         if (!page.speedOpen)
             page.speedPercent = Math.round(backend.speed * 100)
         if (!page.backend.hasVideo) {
@@ -791,6 +800,94 @@ Item {
             return
         page.syncedEpisodeContextId = id
         episodePage.ensureSubject(id)
+    }
+
+    // 按实际播放上下文请求弹幕。backend.context* 来自真正开播的会话；
+    // 标题与年份优先取当前详情页，取不到时由播放上下文兜底。
+    function syncDanmakuContext() {
+        if (!danmaku || backend === null)
+            return
+        var subjectId = backend.contextSubjectId || 0
+        var episodeId = backend.contextEpisodeId || 0
+        var episode = backend.contextEpisode || 0
+        var sourceEpisode = backend.contextSourceEpisode || 0
+        var episodeType = backend.contextEpisodeType || 0
+        if (subjectId <= 0 || (episode <= 0 && sourceEpisode <= 0)) {
+            if (page.lastDanmakuRequestKey.length > 0) {
+                page.lastDanmakuRequestKey = ""
+                danmaku.clear()
+            }
+            return
+        }
+
+        var subject = null
+        if (episodePage && episodePage.subjectId === subjectId)
+            subject = episodePage.subject
+        var contextMatches = playContext && playContext.subjectId === subjectId
+        var quick = subjectId + "|" + episodeId + "|" + Math.round(episode * 100)
+            + "|" + sourceEpisode + "|" + episodeType
+            + "|" + (subject ? "s" : "n") + "|" + (contextMatches ? "p" : "n")
+        if (quick === page.lastDanmakuRequestKey)
+            return
+        page.lastDanmakuRequestKey = quick
+
+        var titles = []
+        if (contextMatches && Array.isArray(playContext.titles)) {
+            for (var i = 0; i < playContext.titles.length; ++i) {
+                var playTitle = playContext.titles[i]
+                if (playTitle && titles.indexOf(String(playTitle)) < 0)
+                    titles.push(String(playTitle))
+            }
+        }
+        if (episodePage && episodePage.subjectId === subjectId
+                && typeof episodePage.subjectTitles === "function") {
+            try {
+                var extraTitles = episodePage.subjectTitles()
+                if (Array.isArray(extraTitles)) {
+                    for (var j = 0; j < extraTitles.length; ++j) {
+                        var extraTitle = extraTitles[j]
+                        if (extraTitle && titles.indexOf(String(extraTitle)) < 0)
+                            titles.push(String(extraTitle))
+                    }
+                }
+            } catch (error) {
+                // 详情页还没准备好时继续用播放上下文的标题。
+            }
+        }
+
+        var subjectTitle = ""
+        if (contextMatches && playContext.subjectTitle)
+            subjectTitle = String(playContext.subjectTitle)
+        if (subjectTitle.length === 0 && subject)
+            subjectTitle = String(subject.title || subject.name_cn || subject.name || "")
+        if (subjectTitle.length === 0 && backend.title) {
+            var split = backend.title.indexOf(" · ")
+            subjectTitle = split > 0 ? backend.title.slice(0, split) : backend.title
+        }
+        if (subjectTitle.length > 0 && titles.indexOf(subjectTitle) < 0)
+            titles.unshift(subjectTitle)
+
+        var episodeLabel = backend.contextEpisodeLabel || ""
+        if (episodeLabel.length === 0 && contextMatches && playContext.episodeLabel)
+            episodeLabel = String(playContext.episodeLabel)
+
+        var year = 0
+        if (subject && subject.date) {
+            var parsedYear = parseInt(String(subject.date).substring(0, 4), 10)
+            if (isFinite(parsedYear))
+                year = parsedYear
+        }
+        var totalEpisodes = 0
+        if (subject) {
+            if (subject.total_episodes > 0)
+                totalEpisodes = subject.total_episodes
+            else if (subject.eps > 0)
+                totalEpisodes = subject.eps
+        }
+
+        danmaku.load(subjectId, episodeId, episode, sourceEpisode, episodeType,
+                     subjectTitle, episodeLabel, JSON.stringify(titles),
+                     year, totalEpisodes)
     }
 
     function clearPlayContext() {
@@ -955,6 +1052,7 @@ Item {
             return
         speedOpen = false
         subStyleOpen = false
+        danmakuPanelOpen = false
         trackMenu.close()
         sourceMenu.close()
         moreMenu.close()
@@ -986,6 +1084,7 @@ Item {
             return
         volumeOpen = false
         subStyleOpen = false
+        danmakuPanelOpen = false
         trackMenu.close()
         sourceMenu.close()
         moreMenu.close()
@@ -1020,6 +1119,7 @@ Item {
             return
         volumeOpen = false
         subStyleOpen = false
+        danmakuPanelOpen = false
         speedOpen = false
         sourceMenu.close()
         moreMenu.close()
@@ -1038,11 +1138,45 @@ Item {
         }
         volumeOpen = false
         speedOpen = false
+        danmakuPanelOpen = false
         trackMenu.close()
         sourceMenu.close()
         moreMenu.close()
         subStyleOpen = true
         page.showChrome()
+    }
+
+    function toggleDanmakuPanel() {
+        if (!danmaku || backend === null)
+            return
+        if (danmakuPanelOpen) {
+            danmakuPanelOpen = false
+            page.showChrome()
+            return
+        }
+        volumeOpen = false
+        speedOpen = false
+        subStyleOpen = false
+        trackMenu.close()
+        sourceMenu.close()
+        moreMenu.close()
+        danmakuPanelOpen = true
+        page.showChrome()
+    }
+
+    function openDanmakuTitleDialog() {
+        if (!danmaku)
+            return
+        page.cancelHoverMenu()
+        page.danmakuTitleDialogOpen = true
+        danmakuTitleDialog.open()
+        page.showChrome()
+    }
+
+    function closeDanmakuTitleDialog() {
+        if (!page.danmakuTitleDialogOpen)
+            return
+        danmakuTitleDialog.close()
     }
 
     function showSourceMenu() {
@@ -1051,6 +1185,7 @@ Item {
         volumeOpen = false
         speedOpen = false
         subStyleOpen = false
+        danmakuPanelOpen = false
         trackMenu.close()
         moreMenu.close()
         sourceMenuAnchor = sourceButton
@@ -1064,6 +1199,7 @@ Item {
         volumeOpen = false
         speedOpen = false
         subStyleOpen = false
+        danmakuPanelOpen = false
         trackMenu.close()
         sourceMenu.close()
         moreMenu.open()
@@ -1215,8 +1351,17 @@ Item {
     }
 
     function handleEscape() {
+        if (danmakuTitleDialogOpen) {
+            page.closeDanmakuTitleDialog()
+            return
+        }
         if (trackMenu.opened || sourceMenu.opened || moreMenu.opened)
             return
+        if (danmakuPanelOpen) {
+            danmakuPanelOpen = false
+            page.showChrome()
+            return
+        }
         if (subStyleOpen) {
             subStyleOpen = false
             page.showChrome()
@@ -1236,14 +1381,19 @@ Item {
             page.toggleFullscreen()
     }
 
-    /// 点击浮层外部：先收起音量 / 倍速 / 字幕样式，不顺手暂停或切全屏。
+    /// 点击浮层外部：先收起音量 / 倍速 / 字幕样式 / 弹幕，不顺手暂停或切全屏。
     function closeFloatingPanels() {
         page.cancelHoverMenu()
-        if (!volumeOpen && !speedOpen && !subStyleOpen)
+        if (danmakuTitleDialogOpen) {
+            page.closeDanmakuTitleDialog()
+            return true
+        }
+        if (!volumeOpen && !speedOpen && !subStyleOpen && !danmakuPanelOpen)
             return false
         volumeOpen = false
         speedOpen = false
         subStyleOpen = false
+        danmakuPanelOpen = false
         page.showChrome()
         return true
     }
@@ -1634,7 +1784,7 @@ Item {
     }
     Shortcut {
         sequence: "Escape"
-        enabled: page.active
+        enabled: page.active && !page.danmakuTitleDialogOpen
         context: Qt.WindowShortcut
         onActivated: page.handleEscape()
     }
@@ -1669,6 +1819,29 @@ Item {
                 GradientStop { position: 0.38; color: page.theme.videoBackdrop }
                 GradientStop { position: 1.0; color: page.theme.topScrimFade }
             }
+        }
+
+        DanmakuOverlay {
+            id: danmakuOverlay
+
+            anchors.fill: parent
+            active: page.active && page.backend !== null && page.backend.hasVideo
+                    && !!page.danmaku && page.danmaku.enabled
+            comments: page.danmakuComments
+            position: page.backend ? page.backend.position : 0
+            playing: page.backend
+                ? (page.backend.playing && !page.backend.paused
+                   && !page.backend.buffering && !page.backend.ended)
+                : false
+            playbackRate: page.backend ? page.backend.speed : 1.0
+            offsetMs: page.danmaku ? page.danmaku.offsetMs : 0
+            fontSize: page.danmaku ? page.danmaku.fontSize : 34
+            opacityPercent: page.danmaku ? page.danmaku.opacity : 90
+            areaPercent: page.danmaku ? page.danmaku.areaPercent : 40
+            scrollSeconds: page.danmaku ? page.danmaku.scrollSeconds : 8
+            blockedWords: page.danmaku ? page.danmaku.blockedWords : ""
+            topInset: page.isFullscreen ? 8 : 64
+            bottomInset: page.isFullscreen ? 56 : 88
         }
 
         MouseArea {
@@ -2318,6 +2491,13 @@ Item {
         }
     }
 
+    Connections {
+        target: page.episodePage
+        function onSubjectChanged() {
+            page.syncDanmakuContext()
+        }
+    }
+
     Component.onCompleted: {
         refreshSources()
         refreshChapters()
@@ -2325,6 +2505,7 @@ Item {
         refreshCacheRanges()
         speedPercent = Math.round(backend.speed * 100)
         syncEpisodeContext()
+        syncDanmakuContext()
         syncLoadingCandidates()
     }
 
@@ -2338,6 +2519,7 @@ Item {
                 && page.backend.playing
             page.speedPercent = Math.round(page.backend.speed * 100)
             page.syncEpisodeContext()
+            page.syncDanmakuContext()
         } else {
             page.cancelNext()
             page.cancelHoverMenu()
@@ -2346,6 +2528,8 @@ Item {
             page.volumeOpen = false
             page.speedOpen = false
             page.subStyleOpen = false
+            page.danmakuPanelOpen = false
+            page.closeDanmakuTitleDialog()
             page.syncedEpisodeContextId = 0
             hideTimer.stop()
             trackMenu.close()
@@ -2354,6 +2538,10 @@ Item {
 
     onVolumeOpenChanged: if (!volumeOpen) page.noteMenuClosed()
     onSpeedOpenChanged: if (!speedOpen) page.noteMenuClosed()
+    onDanmakuPanelOpenChanged: {
+        if (!page.danmakuPanelOpen && page.danmakuTitleDialogOpen)
+            page.closeDanmakuTitleDialog()
+    }
     onOverlayOpenChanged: if (page.overlayOpen) page.clearSeekHover()
 
     onEpisodePageChanged: {
@@ -2787,6 +2975,53 @@ Item {
             }
 
             Rectangle {
+                id: danmakuButton
+                Layout.alignment: Qt.AlignVCenter
+
+                readonly property bool danmakuActive: !!page.danmaku
+                    && page.danmaku.enabled
+
+                implicitWidth: 36
+                implicitHeight: 30
+                radius: page.theme.radiusSmall
+                color: danmakuHover.containsMouse
+                    ? page.theme.mediaHover
+                    : (danmakuActive || page.danmakuPanelOpen
+                        ? page.theme.mediaSelected
+                        : Qt.rgba(page.theme.mediaText.r, page.theme.mediaText.g,
+                                  page.theme.mediaText.b, 0.05))
+                border.width: 1
+                border.color: danmakuActive || page.danmakuPanelOpen
+                    ? Qt.rgba(page.theme.accent.r, page.theme.accent.g,
+                              page.theme.accent.b, 0.6)
+                    : page.theme.mediaBorder
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("弹幕")
+
+                Behavior on color {
+                    ColorAnimation { duration: page.theme.motionFast }
+                }
+
+                MouseArea {
+                    id: danmakuHover
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    acceptedButtons: Qt.LeftButton
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: page.toggleDanmakuPanel()
+                }
+
+                Label {
+                    anchors.centerIn: parent
+                    text: qsTr("弹")
+                    color: page.theme.mediaText
+                    opacity: danmakuButton.danmakuActive ? 1 : 0.72
+                    font.pixelSize: page.theme.fontMeta
+                    font.weight: Font.Medium
+                }
+            }
+
+            Rectangle {
                 id: speedButton
                 Layout.alignment: Qt.AlignVCenter
                 implicitWidth: 48
@@ -3027,6 +3262,37 @@ Item {
         onCloseRequested: {
             page.subStyleOpen = false
             page.showChrome()
+        }
+    }
+
+    PlaybackDanmakuPanel {
+        id: danmakuPanel
+        theme: page.theme
+        danmaku: page.danmaku
+        open: page.danmakuPanelOpen
+        popupBottom: page.popupBottomY
+        rightInset: page.episodePanelInset
+        z: 5
+
+        onCloseRequested: {
+            page.danmakuPanelOpen = false
+            page.showChrome()
+        }
+        onTitlePickerRequested: page.openDanmakuTitleDialog()
+    }
+
+    DanmakuTitleDialog {
+        id: danmakuTitleDialog
+        theme: page.theme
+        danmaku: page.danmaku
+        hostWidth: page.width
+        hostHeight: page.height
+
+        onOpened: page.danmakuTitleDialogOpen = true
+        onClosed: {
+            page.danmakuTitleDialogOpen = false
+            if (page.active)
+                page.showChrome()
         }
     }
 

@@ -40,12 +40,13 @@ src/bangumi/, src/pikpak/, src/player/, src/session/,
 src/history.rs, src/player_prefs.rs, ...
   │  业务编排、缓存、持久化、播放会话
   ▼
-mocchi-source   mocchi-pikpak   mocchi-bt
-  搜索聚合     账号/秒传/取链   BT 选片/下载/Range 流
+mocchi-source   mocchi-pikpak   mocchi-bt   mocchi-danmaku
+  搜索聚合     账号/秒传/取链   BT 选片/    Bilibili / 巴哈
+                                 下载/Range 流  弹幕匹配、解析与缓存
 ```
 
-依赖方向是单向的：根 crate 依赖三个业务 crate 与 `mocchi-xdg`，各库不反向依赖
-界面、QML 或根 crate。`mocchi-bt` / `mocchi-pikpak` / `mocchi-source` 内部不启动 mpv，
+依赖方向是单向的：根 crate 依赖四个业务 crate 与 `mocchi-xdg`，各库不反向依赖
+界面、QML 或根 crate。`mocchi-bt` / `mocchi-pikpak` / `mocchi-source` / `mocchi-danmaku` 内部不启动 mpv，
 也不读写用户界面状态；需要落盘的目录统一经 `mocchi-xdg` 解析。
 
 ### 2.1 主要模块
@@ -62,6 +63,8 @@ mocchi-source   mocchi-pikpak   mocchi-bt
 | `src/stream_webview.rs` | 按需启动 `mocchi-sniff` 的客户端：JSON 行协议、请求关联、超时 / 取消、崩溃与非零退出处理 |
 | `src/pikpak_bridge.rs` | `PikPak` QObject：账号、验证码、保存的凭据 |
 | `src/downloads.rs` | `Downloads` QObject + 进程内任务管理器：后台 BT 下载与缓存库 |
+| `src/danmaku_bridge.rs` | `Danmaku` QObject：按来源分别请求与缓存、汇总合并去重、状态 / 错误文本、候选标题搜索 / 选择、来源开关 / 样式 / 手动匹配偏好 |
+| `src/danmaku_prefs.rs` | 弹幕偏好、按集手动匹配与按条目的手动标题选择持久化（含旧 `source` 字段迁移） |
 | `src/history.rs` | 观看历史：进度、续播来源与本地持久化 |
 | `src/media.rs` | 播放目标共享类型：Bangumi / 资源集号、来源分类、运行时播放路线、历史与下载共用的剧集元数据 |
 | `src/store.rs` | 状态目录约定与 JSON 原子写入（临时文件 + `0600` + rename） |
@@ -73,6 +76,7 @@ mocchi-source   mocchi-pikpak   mocchi-bt
 | `src/pikpak/stream.rs` | PikPak 本地多连接 Range 代理 |
 | `src/player/embed/` | 进程内 libmpv、Wayland 代理、视频帧、字幕与 Anime4K |
 | `crates/mocchi-sniff/` | 独立 QtWebEngine 嗅探 helper：在 `QGuiApplication` 前初始化 WebEngine，串行处理嗅探请求并清理页面 / profile |
+| `crates/mocchi-danmaku/` | 弹幕数据层：Bilibili WBI 搜索 / 分集 / 分段 protobuf，巴哈姆特搜索 / 分集 / JSON 弹幕，bangumi-data 站点映射、候选标题搜索、标题匹配、缓存与手动匹配解析；按来源单次获取，跨来源合并由桥接层完成 |
 | `cpp/` | Wayland presenter、视频 sub-surface、图片缓存、平台适配 |
 | `qml/` | 页面、通用控件与播放器控制层 |
 
@@ -91,6 +95,7 @@ mocchi-source   mocchi-pikpak   mocchi-bt
 | Qt GUI 线程 | 进程 | QML、桥接属性、C++ presenter、`tick` 排空事件、历史/偏好落盘 | 网络、BT、PikPak 取链 |
 | Bangumi worker | 进程 | Bangumi API、OAuth、钥匙串、缓存与快照、写回重试 | 播放与 UI |
 | Source worker | 进程 | 并行查询内置 / Kazumi 插件 / Animeko 订阅源，拉取规则与订阅，合并排序、内存缓存 | 下载与解析视频 |
+| 弹幕请求线程 | 每次来源请求 | `mocchi-danmaku` 按来源匹配、拉取与缓存，结果入队 | 界面、跨来源合并与去重 |
 | 流媒体解析线程 | 每次解析 | 按 Kazumi / 订阅源配置换取直链与请求头，必要时通过 JSON 协议请求 `mocchi-sniff` | UI、BT、PikPak |
 | `mocchi-sniff` helper | 首次嗅探按需启动，跨请求复用 | 无头 QtWebEngine 通用脚本 hook、媒体请求拦截、页面 / profile 清理 | 主界面、网络搜源、BT / PikPak |
 | PikPak worker | 进程（单例） | 账号会话、磁力解析、秒传、取链、刷新直链 | UI、BT |
@@ -349,6 +354,41 @@ demuxer 缓存限制、Anime4K、续播位置和标题，切集期间代理还�
   避免片源问题误标已看或跳集。
 - 同一集用 key 去重，防止进度轮询重复触发写回或连播。
 
+### 5.8 弹幕
+
+```text
+播放上下文 / 来源开关变化
+  → Danmaku.load / setBilibiliEnabled / setBahamutEnabled
+  → 对每个开启来源并行起后台线程，分别调用 mocchi-danmaku::Client::fetch
+  → 成功或失败结果按来源写入 outcomes
+  → 合并已返回的成功来源：跨来源完全相同的弹幕（时间 / 模式 / 颜色 / 文本）去重
+  → commentsJson / sourceLabel / status / error 回投 QML
+```
+
+- 两个来源开关默认都开启，可任意组合，也允许都关闭；都关闭时不发起请求，状态为
+  `未启用任何弹幕来源`。全局「显示弹幕」开关独立，关闭后保留来源开关与已缓存结果。
+- 当前播放上下文下按来源分别保留成功或失败结果：关闭来源立即从合并画面剔除其
+  弹幕（已无可用已加载来源时清空），重新开启复用缓存（失败也复用，需「刷新」重试）；
+  `reload` 强制重拉当前开启的全部来源。
+- 合并按 Bilibili → 巴哈姆特顺序拼接弹幕，只去除跨来源完全相同的条目；来源标签用
+  ` + ` 拼接，作品名 / 集标题用 ` / ` 拼接。多来源状态示例
+  `已加载 123 条弹幕（Bilibili 100 · 巴哈姆特 23）`，仍有来源加载时追加
+  `，正在加载其他来源…`。错误按失败来源记录，多来源时消息自身未带来源名的以
+  `Bilibili：` / `巴哈姆特：` 前缀拼接；全部失败为 `弹幕加载失败`。
+- 每个来源独立按“按集手动匹配 > 按条目的手动标题 > `bangumi-data` 站点映射 >
+  标题搜索”求值；手动匹配或手动标题变化使某来源失效时，若还有另一个已加载的开启
+  来源，立即只合并显示仍有效的来源（被失效来源的旧弹幕立刻移除），等新结果到达后
+  再合并；只有没有其他已加载开启来源时，才保留旧画面直到新结果到达（新结果失败时
+  也保留旧画面并显示错误）。
+- 手动匹配按 `subjectId:episodeId` 保存，只作用于可识别出的来源（`ss`/`md`/B 站
+  链接 → Bilibili；`baha:`/巴哈链接/纯数字视频 sn → 巴哈姆特），并只使该来源缓存
+  失效；无法识别的串让两个来源都尝试解析并报错。手动标题按 `subjectId:source`
+  保存，选择候选只影响候选所属来源，不再切换来源开关；清除手动标题只重拉此前存在
+  手动标题的来源。
+- 偏好写入 `danmaku.json`（`bilibili_enabled` / `bahamut_enabled`）；读取旧版单个
+  `source` 字段时迁移为两个开关（`auto` → 都开启，`bilibili` → 仅 B 站，
+  `bahamut` → 仅巴哈），其余偏好保持不变。
+
 ## 6. 持久化与安全边界
 
 ### 6.1 钥匙串
@@ -374,6 +414,7 @@ demuxer 缓存限制、Anime4K、续播位置和标题，切集期间代理还�
 | `stream-scores.json` | 按番剧与流媒体线路记录的平均实测码率、播放次数、失败次数与最近失败时间；v2 起样本键包含 `subject_id` |
 | `source-kazumi-plugins.json` | Kazumi 规则插件、仓库订阅、启用状态与最近错误 |
 | `source-subscriptions.json` | Animeko 订阅地址、成功快照、源开关与最近错误 |
+| `danmaku.json` | 弹幕全局开关、来源开关（`bilibili_enabled` / `bahamut_enabled`）、样式 / 偏移 / 屏蔽词、按集手动匹配与按条目的手动标题；读取旧 `source` 字段时迁移 |
 
 旧版本放在 state 目录的 `player.json`、`source-prefs.json` 与
 `source-kazumi-plugins.json` 会在首次启动时自动迁移到 config 目录；
@@ -406,6 +447,7 @@ demuxer 缓存限制、Anime4K、续播位置和标题，切集期间代理还�
 | `meta/` | `.torrent` 元数据缓存（最多 256 条） |
 | `subs/` | 外挂字幕临时文件 |
 | `shaders/anime4k-v4.0.1/` | 内置 Anime4K 着色器 |
+| `danmaku/` | 弹幕批次与播放上下文缓存（6 小时 TTL）、`bangumi-data-map.json` 站点映射缓存（7 天 TTL） |
 | `qml-network/` | Qt 网络图片磁盘缓存（上限 256 MB） |
 | `pikpak/file-ids.json` | PikPak 临时文件 id 缓存 |
 
@@ -438,6 +480,8 @@ PikPak 本地串流使用预分配临时文件，打开后立即 unlink，退出
 | 全部候选启动失败 / 超时 | 停止并保留候选，等用户手动换源 |
 | Bangumi 会话校验网络失败 | 1 / 2 / 4 秒退避重试，继续显示上次内容 |
 | Bangumi 写回失败 | 回滚乐观更新并提示 |
+| 弹幕部分来源失败 | 继续显示已成功来源的弹幕，错误行标出失败来源与原因（消息未带来源名时加 `Bilibili：` / `巴哈姆特：` 前缀） |
+| 弹幕全部来源失败 / 都关闭 | 分别显示 `弹幕加载失败` / `未启用任何弹幕来源`，不阻塞播放 |
 | 下载中退出程序 | 任务标记为已中断，下次可继续 |
 | 做种中退出程序 | 下次启动自动恢复做种，只上传本地已有分片 |
 
@@ -460,7 +504,7 @@ PikPak 本地串流使用预分配临时文件，打开后立即 unlink，退出
 - `CPP_FILES` / `CPP_HEADERS`：C++ 源文件与头文件；
 - `CxxQtBuilder::files`：cxx-qt 桥接文件（`cxxqt_object.rs`、
   `bangumi_bridge.rs`、`source_bridge.rs`、`pikpak_bridge.rs`、
-  `downloads.rs`）。
+  `downloads.rs`、`danmaku_bridge.rs`）。
 
 新增 QML、C++ 或桥接文件时必须同步这里，否则不会编译或打包。`cpp/protocol/`
 下的 Wayland 协议代码由构建脚本生成后纳入版本管理，不要手改生成头。

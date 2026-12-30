@@ -39,6 +39,24 @@
   验收。
 - QML 可以用 `QT_QPA_PLATFORM=offscreen` 加 `MOCHI_BANGUMI_DISABLE_AUTH=1` 做加载
   检查。
+- 弹幕的标题相似度、季数 / 年份判断、B 站 protobuf 分片、巴哈 JSON、缓存与
+  偏好序列化、`bangumi-data` 站点映射解析与缓存、候选标题搜索 / 别名合并 /
+  手动标题覆盖、巴哈宽泛结果过滤 / 繁体别名优先级使用合成 fixture 单测，
+  不访问真实接口；`mocchi-danmaku` 共 49 项测试通过。主程序桥接单测覆盖来源开关
+  映射、跨来源合并去重（同来源内重复保留）、手动匹配失效范围、手动标题按
+  `subjectId:source` 隔离、状态 / 错误文本以及旧来源 `source` 偏好迁移。
+  真实 Bilibili / 巴哈匹配与分段拉取可用
+  `MOCHI_DANMAKU_CACHE_DIR=/tmp/mocchi-danmaku-probe cargo run -p mocchi-danmaku --example probe -- <标题> <原名> <集> <年份> [手动匹配] [Bangumi subject id]`
+  手动冒烟（会联网，缓存写到指定临时目录；省略手动匹配时传 `""`，subject id 用于验证
+  `bangumi-data` 映射命中；命令参数不变，内部改为分别请求两个来源并打印各自结果）。
+  候选标题搜索可用
+  `MOCHI_DANMAKU_CACHE_DIR=/tmp/mocchi-danmaku-probe cargo run -p mocchi-danmaku --example probe -- --search <关键词> [auto|bilibili|bahamut] [标题1|标题2|…]`
+  手动冒烟（最后一个参数模拟当前条目的标题 / 别名，用于验证巴哈别名补充；`auto`
+  合并两个来源的候选）。
+  映射缓存首次在后台下载，下载完成后的请求才会走映射；
+  `MOCHI_DANMAKU_BANGUMI_DATA_URL` 可指向本地 fixture。真实接口、面板内的来源开关
+  与标题弹窗交互、播放器内叠加层的时间同步、seek / 暂停 / 倍速、手动匹配 /
+  手动选择标题与巴哈在大陆网络的可达性仍需在 KDE Wayland 真机手动验收。
 - `cargo build --workspace` 后，`readelf -d target/debug/mocchi | grep -i
   webengine` 应为空；`mocchi-sniff` 只在首次实际嗅探时启动，空闲主程序不映射
   WebEngine 动态库，也不启动 helper / `QtWebEngineProcess`。

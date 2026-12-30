@@ -53,6 +53,10 @@ ApplicationWindow {
         id: downloads
     }
 
+    Danmaku {
+        id: danmaku
+    }
+
     // Loader 的内联 Component 中，未限定的同名标识符会优先解析为页面自身属性，
     // 因此统一通过 root 上的别名把共享对象传进去，避免自绑定成 undefined。
     readonly property var appTheme: theme
@@ -61,6 +65,7 @@ ApplicationWindow {
     readonly property var appSource: source
     readonly property var appPikpak: pikpak
     readonly property var appDownloads: downloads
+    readonly property var appDanmaku: danmaku
 
     // 0 继续 / 1 探索 / 2 详情 / 3 播放器 / 4 设置 / 5 追番 / 6 下载
     property int route: 0
@@ -699,6 +704,7 @@ ApplicationWindow {
         PlayerPage {
             active: root.playerMode
             backend: root.appBackend
+            danmaku: root.appDanmaku
             theme: root.appTheme
             episodePage: subjectPage
             playContext: subjectPage.playContext
@@ -796,6 +802,7 @@ ApplicationWindow {
             source.tick()
             pikpak.tick()
             downloads.tick()
+            danmaku.tick()
         }
     }
 
@@ -805,6 +812,7 @@ ApplicationWindow {
         bangumi.shutdown()
         source.shutdown()
         pikpak.shutdown()
+        danmaku.shutdown()
     }
 
     Component.onCompleted: {

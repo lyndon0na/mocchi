@@ -63,7 +63,10 @@ const QML_FILES: &[&str] = &[
     "qml/player/PlaybackPopoverRow.qml",
     "qml/player/PlaybackSpeedPanel.qml",
     "qml/player/PlaybackSubtitlePanel.qml",
+    "qml/player/PlaybackDanmakuPanel.qml",
+    "qml/player/DanmakuTitleDialog.qml",
     "qml/player/PlaybackTrackMenu.qml",
+    "qml/player/DanmakuOverlay.qml",
     "qml/player/PlayerEpisodePanel.qml",
     "qml/player/PlayerEpisodeTheme.qml",
     "qml/player/PlayerIconButton.qml",
@@ -155,6 +158,7 @@ fn main() {
         )
         .files([
             "src/cxxqt_object.rs",
+            "src/danmaku_bridge.rs",
             "src/bangumi_bridge.rs",
             "src/source_bridge.rs",
             "src/pikpak_bridge.rs",

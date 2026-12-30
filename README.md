@@ -29,6 +29,7 @@ Mocchi 是一款仅面向 Linux + Wayland 的 Bangumi 追番客户端。界面�
 
 - **Bangumi**：探索、搜索、收藏、详情、剧集进度、评分与短评回写；放送日历与观看历史共同生成待看列表。
 - **多源与播放**：聚合 AniBT、AnimeGarden、Mikan、动漫花园、Nyaa，并支持 Kazumi 规则与 Animeko 订阅；磁力优先 PikPak 秒传，失败回退 BT；流媒体线路按实测码率与失败记录动态评分，播放使用内嵌 libmpv 与 Anime4K。
+- **弹幕**：直连 Bilibili 与巴哈姆特動畫瘋，按 Bangumi 条目与集数自动匹配（优先 `bangumi-data` 站点映射）；两个来源可独立开关，同时开启时并行请求、汇总显示并去重；支持按集手动匹配、搜索并手动选择作品标题（按条目记忆）、时间偏移、样式、屏蔽词与本地缓存，不依赖弹弹play开放平台 AppId。详见 [`docs/danmaku.md`](docs/danmaku.md)。
 - **下载与缓存**：BT 按需下载当前集，退出播放器后继续后台下载、续传和做种；支持带宽限制与 peer 黑名单。
 - **桌面体验**：KDE Wayland 标题栏跟随封面或视频氛围色，系统浅色 / 深色即时切换，登录凭据保存在系统钥匙串。
 
@@ -68,7 +69,7 @@ toolbox run -c <项目容器名> -- ./target/debug/mocchi
 
 ## 文档
 
-- 使用：[功能清单](docs/features.md) · [播放与超分](docs/playback.md) · [资源搜索](docs/resources.md) · [BT](docs/bt.md) · [PikPak](docs/pikpak.md) · [Bangumi](docs/bangumi.md)
+- 使用：[功能清单](docs/features.md) · [播放与超分](docs/playback.md) · [弹幕](docs/danmaku.md) · [资源搜索](docs/resources.md) · [BT](docs/bt.md) · [PikPak](docs/pikpak.md) · [Bangumi](docs/bangumi.md)
 - 开发：[构建与运行](docs/configuration.md) · [架构](docs/architecture.md) · [验证](docs/verification.md) · [Flatpak](docs/flatpak.md) · [路线图](docs/roadmap.md)
 
 ## 项目结构
@@ -76,7 +77,7 @@ toolbox run -c <项目容器名> -- ./target/debug/mocchi
 ```text
 src/、qml/    Rust 业务层与 QML 界面
 cpp/          Wayland subsurface、libmpv 嵌入与平台集成
-crates/       mocchi-{bt,pikpak,source,xdg,sniff}
+crates/       mocchi-{bt,danmaku,pikpak,source,xdg,sniff}
 third_party/  librqbit 9.1.0 + PeerFilter 补丁
 ```
 
@@ -95,6 +96,7 @@ toolbox run -c <项目容器名> -- cargo test --workspace
 - 仅支持 Linux + Wayland，当前在 KDE Plasma Wayland（KWin）验证；X11 未实现。
 - 内嵌视频依赖 `linux-dmabuf` / `viewporter`，缺失时回退到 shm。
 - PikPak 需要用户自己的账号；Kazumi 规则与 Animeko 订阅由用户提供，需要人工验证码的页面可能无法播放。
+- 弹幕直接连接 Bilibili / 巴哈姆特動畫瘋的非官方公开接口，可能受风控、地区网络或字段变化影响；特别篇与部分台译标题需要手动匹配或手动选择标题，巴哈接口在大陆网络可能无法直连。
 
 ## 许可
 

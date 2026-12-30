@@ -7,6 +7,7 @@ license = "GPL-3.0-or-later"
 
 [dependencies]
 mocchi-bt = { path = "crates/mocchi-bt" }
+mocchi-danmaku = { path = "crates/mocchi-danmaku" }
 mocchi-pikpak = { path = "crates/mocchi-pikpak" }
 mocchi-source = { path = "crates/mocchi-source" }
 mocchi-xdg = { path = "crates/mocchi-xdg" }
@@ -50,6 +51,7 @@ cxx-qt-build = "0.10"
 [workspace]
 members = [
     "crates/mocchi-bt",
+    "crates/mocchi-danmaku",
     "crates/mocchi-pikpak",
     "crates/mocchi-sniff",
     "crates/mocchi-source",

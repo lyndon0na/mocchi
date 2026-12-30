@@ -123,6 +123,12 @@ cargo test -p mocchi-bt
   [`crates/mocchi-pikpak/README.md`](../crates/mocchi-pikpak/README.md)
 - `MOCHI_CACHE_DIR`：覆盖 Bangumi API / 会话快照 / AniList 缓存根目录（默认
   `$XDG_CACHE_HOME/mocchi/bangumi/v1`）
+- `MOCHI_DANMAKU_CACHE_DIR`：覆盖弹幕缓存目录（默认
+  `$XDG_CACHE_HOME/mocchi/danmaku`）
+- `MOCHI_DANMAKU_PREFS_FILE`：覆盖弹幕偏好、手动匹配与手动标题选择文件（默认
+  `$XDG_CONFIG_HOME/mocchi/danmaku.json`）
+- `MOCHI_DANMAKU_BILIBILI_BASE` / `MOCHI_DANMAKU_BAHAMUT_BASE`：覆盖弹幕服务基地址（测试 / 调试）
+- `MOCHI_DANMAKU_BANGUMI_DATA_URL`：覆盖 `bangumi-data` 站点映射数据源地址（默认使用社区增强版 `@wan0ge/bangumi-data`，7 天刷新）
 - `MOCHI_BT_CACHE_DIR`：BT 与字幕缓存根目录（默认 `$XDG_CACHE_HOME/mocchi`）
 - `MOCHI_BT_DOWNLOAD_DIR`：BT 下载内容落盘目录（默认 `<cache>/bt`）
 - `MOCHI_SUB_LANG`：外挂字幕语言偏好，逗号分隔（默认中文优先；设置页的语言偏好

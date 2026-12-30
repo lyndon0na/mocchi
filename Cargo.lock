@@ -2778,6 +2778,7 @@ dependencies = [
  "libmpv2",
  "libmpv2-sys",
  "mocchi-bt",
+ "mocchi-danmaku",
  "mocchi-pikpak",
  "mocchi-source",
  "mocchi-xdg",
@@ -2803,6 +2804,20 @@ dependencies = [
  "regex",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "mocchi-danmaku"
+version = "0.1.0"
+dependencies = [
+ "httpmock",
+ "md-5",
+ "mocchi-xdg",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ureq",
 ]
 
 [[package]]

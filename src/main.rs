@@ -4,6 +4,9 @@ mod bangumi_bridge;
 mod cache_scan;
 #[allow(clippy::drop_non_drop, clippy::too_many_arguments)]
 mod cxxqt_object;
+#[allow(clippy::drop_non_drop, clippy::too_many_arguments)]
+mod danmaku_bridge;
+mod danmaku_prefs;
 #[allow(clippy::too_many_arguments)]
 mod downloads;
 mod history;

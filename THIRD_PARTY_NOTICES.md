@@ -14,9 +14,14 @@ kichi 自身以 `GPL-3.0-or-later` 发布，完整文本见 `LICENSE`。本文�
 | [Bangumi frontend](https://github.com/bangumi/frontend) | BSD-3-Clause | `assets/bangumi-mark.svg`，取自登录页品牌图形，仅用于 Bangumi 登录入口标识 |
 | [Anime4K](https://github.com/bloc97/Anime4K) v4.0.1 | MIT | `assets/anime4k/` 下随程序分发的 GLSL 画质增强着色器；文件内容未修改 |
 | [wayland-protocols](https://gitlab.freedesktop.org/wayland/wayland-protocols) | MIT | `kichi/cpp/protocol/` 下由 `wayland-scanner` 生成的 linux-dmabuf / viewporter / color-management / presentation-time / content-type 客户端协议代码；版权归 Collabora、Intel 等各协议作者 |
+| [bangumi-data](https://github.com/bangumi-data/bangumi-data) / [@wan0ge/bangumi-data](https://github.com/wan0ge/bangumi-data) | CC-BY-4.0 | 运行期下载的 Bangumi 条目 → 巴哈 `video_sn` / Bilibili `season_id` 站点映射（不随包分发，缓存于用户缓存目录） |
 
 内嵌播放器的「libmpv + Wayland 代理截帧」思路参考了 Mutsumi（MIT）；未复制其代码，
 因此不随本项目分发其源码或二进制。
+
+`bangumi-data` 数据以 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 提供；
+`@wan0ge/bangumi-data` 在其基础上补充巴哈 / B 站站点字段。本项目只在运行时按需下载并
+缓存这些数据，以 Bangumi 条目匹配弹幕来源，并在文档与代码中保留来源说明。
 
 上述 MIT 内容使用以下许可文本：
 
