@@ -44,7 +44,7 @@
   手动标题覆盖、巴哈宽泛结果过滤 / 繁体别名优先级使用合成 fixture 单测，
   不访问真实接口；巴哈短噪声列表不会仅凭搜索排名或季数标记入选，跨语言查询、
   简繁 / 日文写法差异、单字误重合、提前停止与裸数字续作也有回归单测；
-  `mocchi-danmaku` 共 58 项测试通过。主程序桥接单测覆盖来源开关
+  `mocchi-danmaku` 共 65 项测试通过。主程序桥接单测覆盖来源开关
   映射、跨来源合并去重（同来源内重复保留）、手动匹配失效范围、手动标题按
   `subjectId:source` 隔离、状态 / 错误过滤（自动未命中不显示、手动错误和真实失败
   保留）、来源数量角标以及旧来源 `source` 偏好迁移。
@@ -56,7 +56,15 @@
   `MOCHI_DANMAKU_CACHE_DIR=/tmp/mocchi-danmaku-probe cargo run -p mocchi-danmaku --example probe -- --search <关键词> [auto|bilibili|bahamut] [标题1|标题2|…]`
   手动冒烟（最后一个参数模拟当前条目的标题 / 别名，用于验证巴哈别名补充；`auto`
   合并两个来源的候选）。
-  映射缓存首次在后台下载，下载完成后的请求才会走映射；
+  映射缓存首次在后台下载，下载完成后的请求才会走映射；Rust 布局快照与
+  C++ 渲染项的自检可用
+  `./target/release/mocchi --danmaku-selftest --danmaku-renderer 0|1` 运行，
+  覆盖播放推进、暂停、seek、倍速、偏移、屏蔽词、切集与清空（两种渲染路径
+  各 17 项检查）；合成弹幕性能基线用
+  `python3 benchmarks/danmaku/run.py` 运行，方法、虚拟 4K120 限制与原始结果
+  见 [`danmaku-benchmark.md`](danmaku-benchmark.md)。字形清晰度可用
+  `--bench-screenshot` 在 16/34px 与 1×/2× DPR 下与 `--bench-mode text`
+  的原生 `QSGTextNode` 截图对照。
   `MOCHI_DANMAKU_BANGUMI_DATA_URL` 可指向本地 fixture。真实接口、面板内的来源开关
   与标题弹窗交互、播放器内叠加层的时间同步、seek / 暂停 / 倍速、手动匹配 /
   手动选择标题与巴哈在大陆网络的可达性仍需在 KDE Wayland 真机手动验收。

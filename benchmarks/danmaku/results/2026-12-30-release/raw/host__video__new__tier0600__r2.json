@@ -1,0 +1,109 @@
+{
+  "scenario": {
+    "mode": "new",
+    "rendererMode": 1,
+    "content": "video",
+    "requestedWidth": 1920,
+    "requestedHeight": 1080,
+    "windowWidth": 1920,
+    "windowHeight": 1080,
+    "targetHz": 60,
+    "measureSeconds": 4,
+    "warmupMs": 2000,
+    "tier": 600,
+    "startPosition": 4,
+    "stressStyle": {
+      "fontSize": 16,
+      "areaPercent": 100,
+      "scrollSeconds": 3,
+      "topInset": 8,
+      "bottomInset": 56
+    },
+    "layoutItemCount": 2540,
+    "layoutMaxActive": 597,
+    "renderedActiveAtEnd": 580,
+    "renderedActiveSampleCount": 39,
+    "renderedActiveMean": 585.7435897435897,
+    "renderedActiveMax": 595,
+    "legacyPoolLimit": 96,
+    "videoHasVideo": true,
+    "videoHasFrame": true,
+    "videoReadyAtWarmup": true
+  },
+  "metrics": {
+    "cpuPercent": 24.79840868844066,
+    "cpuSysMs": 266.905,
+    "cpuUserMs": 725.266,
+    "droppedFrames": 0,
+    "durationMs": 3981.80984,
+    "fps": 60.022956796952414,
+    "frameCount": 240,
+    "gpuBusyPercent": {
+      "max": 42,
+      "mean": 37.90416666666667,
+      "min": 34,
+      "p50": 38,
+      "p95": 41,
+      "p99": 42
+    },
+    "intervalsMs": {
+      "max": 17.959839,
+      "mean": 16.660292217573218,
+      "min": 15.214973,
+      "p50": 16.713157,
+      "p95": 17.436784199999998,
+      "p99": 17.805522879999998
+    },
+    "missedFrames": 0,
+    "swapMs": {
+      "max": 17.120476,
+      "mean": 15.741606686192476,
+      "min": 14.384829,
+      "p50": 15.72496,
+      "p95": 16.5862884,
+      "p99": 16.913002380000002
+    },
+    "syncRenderMs": {
+      "max": 0.346068,
+      "mean": 0.09157447280334735,
+      "min": 0.038902,
+      "p50": 0.085277,
+      "p95": 0.1387976,
+      "p99": 0.16206368000000002
+    },
+    "targetHz": 60,
+    "wallMs": 4000.94624
+  },
+  "runContext": {
+    "name": "host__video__new__tier0600__r2",
+    "repeat": 2,
+    "environment": "host",
+    "command": [
+      "/home/nemu/Projects/ani-qt/target/release/mocchi",
+      "--danmaku-benchmark",
+      "--bench-mode",
+      "new",
+      "--bench-content",
+      "video",
+      "--bench-tier",
+      "600",
+      "--bench-width",
+      "1920",
+      "--bench-height",
+      "1080",
+      "--bench-hz",
+      "60",
+      "--bench-seconds",
+      "4.0",
+      "--bench-warmup-ms",
+      "2000",
+      "--bench-fullscreen",
+      "1",
+      "--bench-output",
+      "/tmp/mocchi-bench-app-rvp8zpkw/result.json",
+      "--bench-video",
+      "/tmp/mocchi-danmaku-benchmark-1080p24-video-only.mp4"
+    ],
+    "capturedAt": "2026-12-30T23:48:38+0800"
+  }
+}

@@ -1,4 +1,5 @@
 use cxx_qt_build::{CxxQtBuilder, QResource, QResources, QmlModule};
+use qt_build_utils::QResourceFile;
 
 const QML_FILES: &[&str] = &[
     "qml/main.qml",
@@ -67,6 +68,9 @@ const QML_FILES: &[&str] = &[
     "qml/player/DanmakuTitleDialog.qml",
     "qml/player/PlaybackTrackMenu.qml",
     "qml/player/DanmakuOverlay.qml",
+    "qml/bench/LegacyDanmakuOverlay.qml",
+    "qml/bench/DanmakuBenchmark.qml",
+    "qml/bench/DanmakuSelfTest.qml",
     "qml/player/PlayerEpisodePanel.qml",
     "qml/player/PlayerEpisodeTheme.qml",
     "qml/player/PlayerIconButton.qml",
@@ -93,6 +97,10 @@ const CPP_FILES: &[&str] = &[
     "cpp/window_palette.cpp",
     "cpp/mpv_video_item.h",
     "cpp/mpv_video_item.cpp",
+    "cpp/danmaku_item.h",
+    "cpp/danmaku_item.cpp",
+    "cpp/frame_probe.h",
+    "cpp/frame_probe.cpp",
     "cpp/wayland_video_surface.h",
     "cpp/wayland_video_surface.cpp",
     "cpp/app_platform.h",
@@ -129,6 +137,25 @@ fn require_libmpv() {
     );
 }
 
+fn compile_shader(input: &str, output: &std::path::Path) {
+    let compiler = ["qsb-qt6", "qsb"]
+        .into_iter()
+        .find(|candidate| {
+            std::process::Command::new(candidate)
+                .arg("--version")
+                .output()
+                .is_ok_and(|result| result.status.success())
+        })
+        .expect("未找到 qsb-qt6/qsb。请安装 Qt Shader Tools");
+    let status = std::process::Command::new(compiler)
+        .args(["--qt6", "-o"])
+        .arg(output)
+        .arg(input)
+        .status()
+        .unwrap_or_else(|error| panic!("无法运行 {compiler}: {error}"));
+    assert!(status.success(), "{compiler} 编译 {input} 失败");
+}
+
 fn main() {
     require_libmpv();
     println!("cargo:rustc-link-lib=wayland-client");
@@ -141,6 +168,16 @@ fn main() {
         println!("cargo:rerun-if-changed={file}");
     }
     println!("cargo:rerun-if-changed=assets/bangumi-mark.svg");
+    println!("cargo:rerun-if-changed=shaders/danmaku_atlas.vert");
+    println!("cargo:rerun-if-changed=shaders/danmaku_atlas.frag");
+
+    let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    let shader_dir = out_dir.join("shaders");
+    std::fs::create_dir_all(&shader_dir).expect("创建 shader 输出目录失败");
+    let vertex_shader = shader_dir.join("danmaku_atlas.vert.qsb");
+    let fragment_shader = shader_dir.join("danmaku_atlas.frag.qsb");
+    compile_shader("shaders/danmaku_atlas.vert", &vertex_shader);
+    compile_shader("shaders/danmaku_atlas.frag", &fragment_shader);
 
     let mut module = QmlModule::new("io.mocchi")
         .depend("QtQuick")
@@ -149,24 +186,31 @@ fn main() {
         module = module.qml_file(*file);
     }
 
-    let mut builder = CxxQtBuilder::new_qml_module(module)
-        .crate_include_root(None)
-        .qrc_resources(
-            QResources::new()
-                .resource(QResource::new().prefix("/").file("assets/icon.svg"))
-                .resource(QResource::new().prefix("/").file("assets/bangumi-mark.svg")),
-        )
-        .files([
-            "src/cxxqt_object.rs",
-            "src/danmaku_bridge.rs",
-            "src/bangumi_bridge.rs",
-            "src/source_bridge.rs",
-            "src/pikpak_bridge.rs",
-            "src/downloads.rs",
-        ])
-        .qt_module("Quick")
-        .qt_module("Qml")
-        .qt_module("Network");
+    let mut builder =
+        CxxQtBuilder::new_qml_module(module)
+            .crate_include_root(None)
+            .qrc_resources(
+                QResources::new()
+                    .resource(QResource::new().prefix("/").file("assets/icon.svg"))
+                    .resource(QResource::new().prefix("/").file("assets/bangumi-mark.svg"))
+                    .resource(QResource::new().prefix("/").file(
+                        QResourceFile::new(&vertex_shader).alias("shaders/danmaku_atlas.vert.qsb"),
+                    ))
+                    .resource(QResource::new().prefix("/").file(
+                        QResourceFile::new(&fragment_shader).alias("shaders/danmaku_atlas.frag.qsb"),
+                    )),
+            )
+            .files([
+                "src/cxxqt_object.rs",
+                "src/danmaku_bridge.rs",
+                "src/bangumi_bridge.rs",
+                "src/source_bridge.rs",
+                "src/pikpak_bridge.rs",
+                "src/downloads.rs",
+            ])
+            .qt_module("Quick")
+            .qt_module("Qml")
+            .qt_module("Network");
     for file in CPP_FILES {
         builder = builder.cpp_file(*file);
     }

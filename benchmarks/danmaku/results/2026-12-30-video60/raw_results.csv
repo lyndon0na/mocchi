@@ -1,0 +1,5 @@
+run,environment,content,mode,tier,fps,interval_p50_ms,interval_p95_ms,interval_p99_ms,dropped_frames,missed_frames,cpu_percent,gpu_busy_mean,gpu_busy_max,sync_render_p50_ms,sync_render_p99_ms,swap_p50_ms,swap_p99_ms,layout_items,layout_peak_active,rendered_active_mean,rendered_active_max,video_has_frame
+host__video__blank__tier0000__r1,host,video,blank,0,60.018010,16.692762,17.651514,17.834626,0,0,46.988427,80.870833,83.000000,0.050007,0.106443,15.666118,17.137632,0,0,0.000000,0,True
+host__video__new__tier0600__r1,host,video,new,600,60.003869,16.664267,17.981232,19.100802,0,0,51.612856,81.133333,85.000000,0.131932,0.257034,15.447058,17.949224,2540,597,584.725000,595,True
+host__video__new__tier0600__r2,host,video,new,600,59.744018,16.679353,17.846509,18.550255,1,1,47.156252,81.535565,84.000000,0.107312,0.186935,15.645899,17.848390,2540,597,584.700000,595,True
+host__video__blank__tier0000__r2,host,video,blank,0,60.004134,16.675022,17.963638,18.623672,0,0,45.134467,81.504167,84.000000,0.039286,0.081162,15.710258,17.498407,0,0,0.000000,0,True

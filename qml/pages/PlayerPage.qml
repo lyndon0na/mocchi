@@ -19,8 +19,6 @@ Item {
     property var danmaku: null
     property bool active: false
     property bool isFullscreen: false
-    readonly property var danmakuComments: danmaku
-        ? JSON.parse(danmaku.commentsJson || "[]") : []
     // KDE Wayland 下交给窗口标题栏的配色（与播放器底幕、顶部渐变一致）。
     readonly property var titleBarPalette: ({
         background: theme.videoBackdrop,
@@ -1666,9 +1664,9 @@ Item {
             id: danmakuOverlay
 
             anchors.fill: parent
+            danmaku: page.danmaku
             active: page.active && page.backend !== null && page.backend.hasVideo
                     && !!page.danmaku && page.danmaku.enabled
-            comments: page.danmakuComments
             position: page.backend ? page.backend.position : 0
             playing: page.backend
                 ? (page.backend.playing && !page.backend.paused
@@ -1676,11 +1674,7 @@ Item {
                 : false
             playbackRate: page.backend ? page.backend.speed : 1.0
             offsetMs: page.danmaku ? page.danmaku.offsetMs : 0
-            fontSize: page.danmaku ? page.danmaku.fontSize : 34
             opacityPercent: page.danmaku ? page.danmaku.opacity : 90
-            areaPercent: page.danmaku ? page.danmaku.areaPercent : 40
-            scrollSeconds: page.danmaku ? page.danmaku.scrollSeconds : 8
-            blockedWords: page.danmaku ? page.danmaku.blockedWords : ""
             topInset: page.isFullscreen ? 8 : 64
             bottomInset: page.isFullscreen ? 56 : 88
         }

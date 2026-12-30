@@ -1,6 +1,6 @@
 # 弹幕
 
-Mocchi 的弹幕直接连接 **Bilibili** 与 **巴哈姆特動畫瘋（Bahamut）**，不需要申请弹弹play开放平台的 `AppId` 或 `AppSecret`。两个来源可在弹幕面板中独立开关，默认都开启；同时开启时会并行请求、汇总显示并去除跨来源重复弹幕。按当前实际播放的 Bangumi 条目与集数按需匹配、拉取并缓存在本机，由 QML 播放器层渲染。
+Mocchi 的弹幕直接连接 **Bilibili** 与 **巴哈姆特動畫瘋（Bahamut）**，不需要申请弹弹play开放平台的 `AppId` 或 `AppSecret`。两个来源可在弹幕面板中独立开关，默认都开启；同时开启时会并行请求、汇总显示并去除跨来源重复弹幕。按当前实际播放的 Bangumi 条目与集数按需匹配、拉取并缓存在本机，由 Rust 完成预处理和轨道布局，再交给 C++ 场景图渲染项绘制。
 
 ## 数据源与匹配
 
@@ -40,10 +40,14 @@ Mocchi 的弹幕直接连接 **Bilibili** 与 **巴哈姆特動畫瘋（Bahamut�
 
 ## 渲染与播放同步
 
-- 叠加层：`qml/player/DanmakuOverlay.qml` 位于播放器 `videoArea` 内、控制层之下。Mocchi 的窗口本身透明、视频是下面的 Wayland subsurface，因此 QML 弹幕自然画在视频上层且不拦截鼠标。
-- 时间：以 `backend.position` 为锚点，叠加层用 16ms 时钟在两次 100ms 状态更新之间插值；暂停冻结，seek 后重建当前时刻的活跃弹幕，倍速按 `backend.speed` 缩放。
-- 轨道：滚动、顶部、底部；按估算文本宽度分配轨道并避让。渲染使用 96 个 `Text` 对象池，只显示当前时间窗内的弹幕；轨道满时丢弃溢出弹幕。
-- 样式：字号按窗口高度与 1080p 基准缩放；默认预留顶部标题区（非全屏 64px）与底部控制/字幕区（非全屏 88px）。
+- 叠加层：`qml/player/DanmakuOverlay.qml` 只是薄包装，位于播放器 `videoArea` 内、控制层之下，向 `DanmakuItem` 转发播放位置、播放状态、倍速、时间偏移和上下安全区。Mocchi 的窗口本身透明、视频仍由 `cpp/mpv_video_item.*` 通过 Wayland `wl_subsurface` 零拷贝呈现，不进入 Qt 场景图；弹幕绘制在 Qt 主 surface 上，叠加层禁用输入且 `DanmakuItem` 不接受鼠标按键，不拦截播放器操作。
+- 预处理与布局：`crates/mocchi-danmaku/src/layout.rs` 保留原有滚动、顶部、底部弹幕语义，完成稳定排序、去空白、UTF-16 120 code unit 截断、颜色校验、屏蔽词、字号缩放、显示区域与滚动时长计算，并通过真实字体度量回调（Qt `QFontMetricsF`）估算文本宽度和分配轨道。布局结果编码为固定小端 `DMK1` 紧凑快照（32 B 头 + 每项 44 B + UTF-8 文本区），通过 `Danmaku.layoutData` 发布；播放器不再解析 `commentsJson`，也不在 QML 对象池中保存逐条弹幕。
+- 时间驱动：`cpp/danmaku_item.h/.cpp` 的 `DanmakuItem` 是 `QQuickItem`，由 `QQuickWindow::frameSwapped` 触发下一帧 `update()`，没有固定 16ms QML `Timer`。`backend.position` 更新、暂停、恢复、seek 和倍速变化时重置单调时钟锚点；两次 100ms 后端状态更新之间按 `steady_clock` 与 `backend.speed` 平滑推进，暂停时冻结。时间偏移继续按“正数延后”语义从渲染时间中扣除。
+- 默认渲染路径（`renderer: 1`）：原生字形覆盖图集批处理。C++ 用 `QTextLayout -> QGlyphRun -> QRawFont::alphaMapForGlyph(PixelAntialiasing)` 获取按设备像素比栅格化、保留 hinting 与抗锯齿的字形覆盖，同时为每个唯一字形生成 80% 黑色描边覆盖，将填充/描边写入 RG 通道后 shelf-pack 到按需大小的字形图集。每页对应一个 `QSGGeometryNode` 和自定义 `DanmakuAtlasMaterial`；字形四边形顶点只上传一次，顶点着色器用时间 uniform 推进滚动位置并按起止时间裁剪，片元着色器合成填充与描边并以预乘 alpha 输出。高密度播放期间不重建顶点、不逐帧改节点矩阵。此前路径化字形加 1× SDF 在 16–34px 常用字号下会丢失 hinting 并在 1:1 采样时发糊，因此不作为默认路径。
+- 对照/回退路径（`renderer: 0`）：每个活跃弹幕复用 `QSGTextNode`（`QtRendering` + `Outline`），随帧循环更新平移矩阵。该路径用于基准对照，也可在排障时通过 `rendererMode: 0` 切换；默认生产路径为原生字形覆盖图集批处理。
+- 轨道与样式：滚动、顶部、底部；滚动轨道按间隔避让，顶部/底部静态轨道显示 4.5 秒，轨道满时丢弃溢出弹幕。字号按窗口高度与 1080p 基准缩放；默认预留顶部标题区（非全屏 64px）与底部控制/字幕区（非全屏 88px）。颜色、不透明度、字号、显示区域、滚动时长、屏蔽词与时间偏移均继续由设置面板控制，设置变化后重建紧凑布局快照。
+- 切集与清空：切换条目/剧集或清空数据时 Rust 发布空快照或新修订号，`DanmakuItem` 丢弃旧节点并按新快照重建，不会残留上一集弹幕。
+- 性能基准：可复现方法、覆盖场景与实测结果见 [`danmaku-benchmark.md`](danmaku-benchmark.md)。
 - 面板：播放器底栏的「弹」按钮打开弹幕设置面板；「显示弹幕」行右侧以灰色小字显示已加载条数（没有可用弹幕时开关置灰），用「来源」下方两个来源按钮分别开关 Bilibili 与巴哈姆特動畫瘋（按钮右上角显示来源数量角标，0 为中性灰，大于 0 才高亮），在「来源」右侧点搜索图标打开独立的候选弹窗搜索并点选作品标题，在面板下方填写按集手动匹配，并调整字号、不透明度、滚动区域、滚动时长、屏蔽词与时间偏移。偏移正数表示**延后**弹幕。
 
 ## 缓存与持久化

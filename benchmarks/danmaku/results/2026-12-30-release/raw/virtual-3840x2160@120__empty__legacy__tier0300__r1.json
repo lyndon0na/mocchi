@@ -1,0 +1,107 @@
+{
+  "scenario": {
+    "mode": "legacy",
+    "rendererMode": 1,
+    "content": "empty",
+    "requestedWidth": 3840,
+    "requestedHeight": 2160,
+    "windowWidth": 3840,
+    "windowHeight": 2160,
+    "targetHz": 120,
+    "measureSeconds": 4,
+    "warmupMs": 2000,
+    "tier": 300,
+    "startPosition": 4,
+    "stressStyle": {
+      "fontSize": 16,
+      "areaPercent": 100,
+      "scrollSeconds": 3,
+      "topInset": 8,
+      "bottomInset": 56
+    },
+    "layoutItemCount": 1269,
+    "layoutMaxActive": 302,
+    "renderedActiveAtEnd": 96,
+    "renderedActiveSampleCount": 40,
+    "renderedActiveMean": 96,
+    "renderedActiveMax": 96,
+    "legacyPoolLimit": 96,
+    "videoHasVideo": false,
+    "videoHasFrame": false,
+    "videoReadyAtWarmup": false
+  },
+  "metrics": {
+    "cpuPercent": 39.31444574679748,
+    "cpuSysMs": 209.761,
+    "cpuUserMs": 1362.841,
+    "droppedFrames": 245,
+    "durationMs": 3986.078872,
+    "fps": 62.4674041823626,
+    "frameCount": 250,
+    "gpuBusyPercent": {
+      "max": 34,
+      "mean": 30.692,
+      "min": 28,
+      "p50": 30,
+      "p95": 34,
+      "p99": 34
+    },
+    "intervalsMs": {
+      "max": 20.71588,
+      "mean": 16.008348883534143,
+      "min": 12.113283,
+      "p50": 15.956975,
+      "p95": 18.9923994,
+      "p99": 20.452566600000004
+    },
+    "missedFrames": 245,
+    "swapMs": {
+      "max": 2.698142,
+      "mean": 0.7335238559999998,
+      "min": 0.435047,
+      "p50": 0.656551,
+      "p95": 1.1341424999999998,
+      "p99": 1.5304286699999998
+    },
+    "syncRenderMs": {
+      "max": 3.064813,
+      "mean": 1.5293374559999997,
+      "min": 0.372538,
+      "p50": 1.692764,
+      "p95": 2.2243469499999997,
+      "p99": 2.4648980799999998
+    },
+    "targetHz": 120,
+    "wallMs": 4000.061479
+  },
+  "runContext": {
+    "name": "virtual-3840x2160@120__empty__legacy__tier0300__r1",
+    "repeat": 1,
+    "environment": "virtual-3840x2160@120",
+    "command": [
+      "/home/nemu/Projects/ani-qt/target/release/mocchi",
+      "--danmaku-benchmark",
+      "--bench-mode",
+      "legacy",
+      "--bench-content",
+      "empty",
+      "--bench-tier",
+      "300",
+      "--bench-width",
+      "3840",
+      "--bench-height",
+      "2160",
+      "--bench-hz",
+      "120",
+      "--bench-seconds",
+      "4.0",
+      "--bench-warmup-ms",
+      "2000",
+      "--bench-fullscreen",
+      "1",
+      "--bench-output",
+      "/tmp/mocchi-bench-app-mbvt9skj/result.json"
+    ],
+    "capturedAt": "2026-12-30T23:51:46+0800"
+  }
+}

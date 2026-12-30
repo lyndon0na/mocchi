@@ -8,6 +8,7 @@ mod bahamut;
 mod bilibili;
 mod cache;
 mod error;
+mod layout;
 mod mapping;
 mod model;
 mod text;
@@ -17,6 +18,7 @@ use std::path::PathBuf;
 
 pub use cache::default_cache_dir;
 pub use error::DanmakuError;
+pub use layout::{build_layout, encode_layout_snapshot, DanmakuLayout, LayoutConfig, LayoutItem};
 pub use mapping::{MappingStore, SiteMapping};
 pub use model::*;
 

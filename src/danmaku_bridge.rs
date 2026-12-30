@@ -4,25 +4,90 @@
 //! 同时开启的来源会合并显示；关闭来源立即剔除，重新开启或关闭再打开弹幕时优先复用
 //! 已获取的弹幕，只有未获取过的来源才发起请求。
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use cxx_qt::CxxQtType;
-use cxx_qt_lib::QString;
+use cxx_qt_lib::{QByteArray, QString};
 
 use mocchi_danmaku::{
-    detect_manual_source, DanmakuBatch, DanmakuComment, DanmakuError, DanmakuMode, DanmakuSource,
-    DanmakuTitleCandidate, MappingStore, MatchContext, SourcePreference,
+    build_layout, detect_manual_source, encode_layout_snapshot, DanmakuBatch, DanmakuComment,
+    DanmakuError, DanmakuLayout, DanmakuMode, DanmakuSource, DanmakuTitleCandidate, LayoutConfig,
+    MappingStore, MatchContext, SourcePreference,
 };
 
 use crate::danmaku_prefs::{DanmakuPrefs, DanmakuPrefsStore, TitleMatch};
+
+const SYNTHETIC_TEXTS: &[&str] = &[
+    "好耶",
+    "233333",
+    "前方高能",
+    "这一幕太美了",
+    "泪目",
+    "这个 BGM 太燃了",
+    "啊？",
+    "名场面",
+    "打卡",
+    "笑死我了",
+    "下次一定",
+    "制作组辛苦了",
+    "这也太离谱了吧",
+    "233",
+    "awsl",
+    "经费用在刀刃上",
+    "终于等到了",
+    "真的假的",
+    "太强了",
+    "全体起立",
+    "爷青回",
+    "这集封神",
+    "来晚了",
+    "有人吗",
+    "草",
+    "哈哈哈哈哈哈哈哈",
+    "这波操作可以",
+    "暂停成功",
+    "二刷打卡",
+];
+
+const SYNTHETIC_COLORS: &[&str] = &[
+    "#FF6B6B", "#FFD93D", "#6BCB77", "#4D96FF", "#FF9F1C", "#C77DFF",
+];
+
+struct SyntheticRng(u64);
+
+impl SyntheticRng {
+    fn new(seed: u32) -> Self {
+        Self((seed as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
+
+    fn next_u32(&mut self) -> u32 {
+        let mut value = self.0;
+        value ^= value << 13;
+        value ^= value >> 7;
+        value ^= value << 17;
+        self.0 = value;
+        (value >> 16) as u32
+    }
+
+    fn next_f64(&mut self) -> f64 {
+        self.next_u32() as f64 / u32::MAX as f64
+    }
+}
+
+unsafe extern "C" {
+    fn mocchi_danmaku_measure_text(text: *const u8, len: usize, pixel_size: f64) -> f64;
+}
 
 #[cxx_qt::bridge]
 pub mod qobject {
     unsafe extern "C++" {
         include!("cxx-qt-lib/qstring.h");
         type QString = cxx_qt_lib::QString;
+
+        include!("cxx-qt-lib/qbytearray.h");
+        type QByteArray = cxx_qt_lib::QByteArray;
     }
 
     extern "RustQt" {
@@ -41,6 +106,9 @@ pub mod qobject {
         #[qproperty(i32, scroll_seconds, cxx_name = "scrollSeconds", READ, NOTIFY = changed)]
         #[qproperty(QString, blocked_words, cxx_name = "blockedWords", READ, NOTIFY = changed)]
         #[qproperty(QString, comments_json, cxx_name = "commentsJson", READ, NOTIFY = changed)]
+        #[qproperty(QByteArray, layout_data, cxx_name = "layoutData", READ, NOTIFY = layout_data_changed)]
+        #[qproperty(i32, layout_item_count, cxx_name = "layoutItemCount", READ, NOTIFY = layout_data_changed)]
+        #[qproperty(i32, layout_max_active, cxx_name = "layoutMaxActive", READ, NOTIFY = layout_data_changed)]
         #[qproperty(QString, status, READ, NOTIFY = changed)]
         #[qproperty(QString, error, READ, NOTIFY = changed)]
         #[qproperty(QString, source_label, cxx_name = "sourceLabel", READ, NOTIFY = changed)]
@@ -58,6 +126,10 @@ pub mod qobject {
 
         #[qsignal]
         fn changed(self: Pin<&mut Self>);
+
+        #[qsignal]
+        #[cxx_name = "layoutDataChanged"]
+        fn layout_data_changed(self: Pin<&mut Self>);
 
         /// 播放上下文变化时调用；相同上下文会去重。
         #[qinvokable]
@@ -119,6 +191,17 @@ pub mod qobject {
         #[cxx_name = "setBlockedWords"]
         fn set_blocked_words(self: Pin<&mut Self>, value: QString);
 
+        /// 由弹幕渲染项在尺寸 / 安全区变化时调用；Rust 据此重新布局并发布紧凑快照。
+        #[qinvokable]
+        #[cxx_name = "setLayoutViewport"]
+        fn set_layout_viewport(
+            self: Pin<&mut Self>,
+            width: f64,
+            height: f64,
+            top_inset: f64,
+            bottom_inset: f64,
+        );
+
         #[qinvokable]
         #[cxx_name = "setManualRef"]
         fn set_manual_ref(self: Pin<&mut Self>, value: QString);
@@ -137,6 +220,11 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "clearTitleMatch"]
         fn clear_title_match(self: Pin<&mut Self>);
+
+        /// 基准测试专用：绕过网络，按目标同时活跃数生成确定性弹幕并重建布局。
+        #[qinvokable]
+        #[cxx_name = "loadSynthetic"]
+        fn load_synthetic(self: Pin<&mut Self>, target_active: i32, span_seconds: f64, seed: i32);
 
         /// 由 QML 定时器调用，排空后台线程结果。
         #[qinvokable]
@@ -265,6 +353,15 @@ pub struct DanmakuRust {
     scroll_seconds: i32,
     blocked_words: QString,
     comments_json: QString,
+    layout_data: QByteArray,
+    layout_item_count: i32,
+    layout_max_active: i32,
+    layout_revision: u32,
+    layout_width: f64,
+    layout_height: f64,
+    layout_top_inset: f64,
+    layout_bottom_inset: f64,
+    rendered_comments: Vec<DanmakuComment>,
     status: QString,
     error: QString,
     source_label: QString,
@@ -315,6 +412,15 @@ impl Default for DanmakuRust {
             scroll_seconds: prefs.scroll_seconds,
             blocked_words: QString::from(prefs.blocked_words.as_str()),
             comments_json: QString::from("[]"),
+            layout_data: QByteArray::default(),
+            layout_item_count: 0,
+            layout_max_active: 0,
+            layout_revision: 0,
+            layout_width: 0.0,
+            layout_height: 0.0,
+            layout_top_inset: 0.0,
+            layout_bottom_inset: 0.0,
+            rendered_comments: Vec::new(),
             status: QString::default(),
             error: QString::default(),
             source_label: QString::default(),
@@ -347,6 +453,149 @@ impl Default for DanmakuRust {
 }
 
 impl DanmakuRust {
+    fn rebuild_layout(&mut self) {
+        self.layout_revision = self.layout_revision.wrapping_add(1);
+        let font_px = if self.layout_height > 0.0 {
+            ((self.font_size as f64 * self.layout_height / 1080.0).round()).max(12.0) as f32
+        } else {
+            0.0
+        };
+        let layout = if self.layout_width <= 1.0
+            || self.layout_height <= 1.0
+            || self.rendered_comments.is_empty()
+        {
+            DanmakuLayout {
+                width: self.layout_width as f32,
+                height: self.layout_height as f32,
+                font_px,
+                items: Vec::new(),
+            }
+        } else {
+            let config = LayoutConfig {
+                width: self.layout_width as f32,
+                height: self.layout_height as f32,
+                font_size: self.font_size,
+                area_percent: self.area_percent,
+                scroll_seconds: self.scroll_seconds,
+                top_inset: self.layout_top_inset as f32,
+                bottom_inset: self.layout_bottom_inset as f32,
+                blocked_words: self.blocked_words.to_string(),
+            };
+            let mut measure = |text: &str, px: f32| unsafe {
+                mocchi_danmaku_measure_text(text.as_ptr(), text.len(), px as f64) as f32
+            };
+            build_layout(&self.rendered_comments, &config, &mut measure)
+        };
+        self.layout_item_count = i32::try_from(layout.items.len()).unwrap_or(i32::MAX);
+        self.layout_max_active = max_active_items(&layout);
+        let snapshot = encode_layout_snapshot(&layout, self.layout_revision);
+        self.layout_data = QByteArray::from(snapshot.as_slice());
+    }
+
+    fn synthetic_comments(
+        &self,
+        target_active: i32,
+        span_seconds: f64,
+        seed: u32,
+    ) -> Vec<DanmakuComment> {
+        let target = target_active.clamp(1, 5_000) as usize;
+        let span = if span_seconds.is_finite() {
+            span_seconds.clamp(2.0, 180.0)
+        } else {
+            12.0
+        };
+        let generate = |rate: f64| -> Vec<DanmakuComment> {
+            let rate = rate.max(0.01);
+            let count = ((rate * span).ceil() as usize).clamp(1, 200_000);
+            let mut rng = SyntheticRng::new(seed);
+            let mut comments = Vec::with_capacity(count);
+            for index in 0..count {
+                let jitter = (rng.next_f64() - 0.5) * 0.30;
+                let timestamp = ((index as f64 + jitter) / rate).max(0.0);
+                if timestamp > span {
+                    continue;
+                }
+                let text = SYNTHETIC_TEXTS[(rng.next_u32() as usize) % SYNTHETIC_TEXTS.len()];
+                let mode_roll = rng.next_u32() % 100;
+                let mode = if mode_roll < 8 {
+                    DanmakuMode::Top
+                } else if mode_roll < 15 {
+                    DanmakuMode::Bottom
+                } else {
+                    DanmakuMode::Scroll
+                };
+                let color = if rng.next_u32() % 10 < 7 {
+                    "#FFFFFF"
+                } else {
+                    SYNTHETIC_COLORS[(rng.next_u32() as usize) % SYNTHETIC_COLORS.len()]
+                };
+                comments.push(DanmakuComment {
+                    time_ms: (timestamp * 1000.0).round() as u32,
+                    mode,
+                    color: color.to_owned(),
+                    text: text.to_owned(),
+                });
+            }
+            comments
+        };
+
+        if self.layout_width <= 1.0 || self.layout_height <= 1.0 {
+            return generate(target as f64 / 3.0);
+        }
+
+        let config = LayoutConfig {
+            width: self.layout_width as f32,
+            height: self.layout_height as f32,
+            font_size: self.font_size,
+            area_percent: self.area_percent,
+            scroll_seconds: self.scroll_seconds,
+            top_inset: self.layout_top_inset as f32,
+            bottom_inset: self.layout_bottom_inset as f32,
+            blocked_words: self.blocked_words.to_string(),
+        };
+        let base_px = ((self.font_size as f64 * self.layout_height / 1080.0).round()).max(12.0);
+        let mut width_cache: HashMap<String, f32> = HashMap::new();
+        let mut measure = |text: &str, px: f32| -> f32 {
+            if let Some(width) = width_cache.get(text) {
+                return *width;
+            }
+            let width =
+                unsafe { mocchi_danmaku_measure_text(text.as_ptr(), text.len(), px as f64) as f32 };
+            width_cache.insert(text.to_owned(), width);
+            width
+        };
+        let avg_width = SYNTHETIC_TEXTS
+            .iter()
+            .map(|text| measure(text, base_px as f32) as f64)
+            .sum::<f64>()
+            / SYNTHETIC_TEXTS.len() as f64;
+        let width = self.layout_width.max(80.0);
+        let speed = width / self.scroll_seconds.max(3) as f64;
+        let lifetime = ((width + avg_width) / speed).max(1.0);
+        let mut rate = target as f64 / lifetime;
+        let mut best_rate = rate;
+        let mut best_difference = i32::MAX;
+        for _ in 0..8 {
+            let comments = generate(rate);
+            let layout = build_layout(&comments, &config, &mut measure);
+            let peak = max_active_items(&layout);
+            let difference = (peak - target as i32).abs();
+            if difference < best_difference {
+                best_difference = difference;
+                best_rate = rate;
+            }
+            if peak == 0 {
+                rate = (rate * 2.0).min(5_000.0);
+                continue;
+            }
+            if difference <= (target as i32 / 30).max(2) {
+                break;
+            }
+            rate = (rate * target as f64 / peak as f64).clamp(0.05, 5_000.0);
+        }
+        generate(best_rate)
+    }
+
     fn persist(&mut self) {
         let prefs = DanmakuPrefs {
             enabled: self.enabled,
@@ -468,6 +717,8 @@ impl DanmakuRust {
 
     fn clear_rendered_comment(&mut self) {
         self.comments_json = QString::from("[]");
+        self.rendered_comments.clear();
+        self.rebuild_layout();
         self.comment_count = 0;
         self.bilibili_count = 0;
         self.bahamut_count = 0;
@@ -568,9 +819,7 @@ impl DanmakuRust {
             .collect();
 
         self.loading = pending;
-        self.error = QString::from(
-            format_visible_source_errors(&failures, enabled.len()).as_str(),
-        );
+        self.error = QString::from(format_visible_source_errors(&failures, enabled.len()).as_str());
 
         if loaded.is_empty() {
             if enabled.is_empty() || clear_if_empty {
@@ -584,7 +833,9 @@ impl DanmakuRust {
         let merged = merge_batches(&batches);
         let (bilibili_count, bahamut_count) = source_counts(&merged.counts);
         let json = serde_json::to_string(&merged.comments).unwrap_or_else(|_| "[]".to_owned());
+        self.rendered_comments = merged.comments.clone();
         self.comments_json = QString::from(json.as_str());
+        self.rebuild_layout();
         self.comment_count = merged.comments.len() as i32;
         self.bilibili_count = bilibili_count;
         self.bahamut_count = bahamut_count;
@@ -662,6 +913,25 @@ impl DanmakuRust {
 
 fn manual_source(value: &str) -> Option<DanmakuSource> {
     detect_manual_source(value)
+}
+
+fn max_active_items(layout: &DanmakuLayout) -> i32 {
+    let mut events = Vec::with_capacity(layout.items.len().saturating_mul(2));
+    for item in &layout.items {
+        if item.end_ms <= item.start_ms {
+            continue;
+        }
+        events.push((item.start_ms, 1));
+        events.push((item.end_ms, -1));
+    }
+    events.sort_unstable_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
+    let mut active = 0i32;
+    let mut peak = 0i32;
+    for (_, delta) in events {
+        active += delta;
+        peak = peak.max(active);
+    }
+    peak
 }
 
 /// 手动匹配串只作用于它对应的来源；其他已开启来源继续自动匹配。
@@ -867,6 +1137,12 @@ impl qobject::Danmaku {
         self.as_mut().changed();
     }
 
+    fn notify_layout_if_changed(mut self: Pin<&mut Self>, revision: u32) {
+        if self.as_ref().rust().layout_revision != revision {
+            self.as_mut().layout_data_changed();
+        }
+    }
+
     pub fn load(
         mut self: Pin<&mut Self>,
         subject_id: i32,
@@ -901,6 +1177,7 @@ impl qobject::Danmaku {
         };
         let key = spec.key();
         let manual_key = spec.manual_key();
+        let layout_revision = self.as_ref().rust().layout_revision;
         let changed = {
             let mut rust = self.as_mut().rust_mut();
             if rust.context_key == key && rust.context.is_some() {
@@ -931,10 +1208,12 @@ impl qobject::Danmaku {
         };
         if changed {
             self.as_mut().notify();
+            self.as_mut().notify_layout_if_changed(layout_revision);
         }
     }
 
     pub fn reload(mut self: Pin<&mut Self>) {
+        let layout_revision = self.as_ref().rust().layout_revision;
         {
             let mut rust = self.as_mut().rust_mut();
             if rust.context.is_none() || !rust.enabled {
@@ -954,9 +1233,11 @@ impl qobject::Danmaku {
             }
         }
         self.as_mut().notify();
+        self.as_mut().notify_layout_if_changed(layout_revision);
     }
 
     pub fn clear(mut self: Pin<&mut Self>) {
+        let layout_revision = self.as_ref().rust().layout_revision;
         {
             let mut rust = self.as_mut().rust_mut();
             rust.context = None;
@@ -972,9 +1253,11 @@ impl qobject::Danmaku {
             rust.title_match_label = QString::default();
         }
         self.as_mut().notify();
+        self.as_mut().notify_layout_if_changed(layout_revision);
     }
 
     pub fn set_enabled(mut self: Pin<&mut Self>, enabled: bool) {
+        let layout_revision = self.as_ref().rust().layout_revision;
         {
             let mut rust = self.as_mut().rust_mut();
             if rust.enabled == enabled {
@@ -995,22 +1278,27 @@ impl qobject::Danmaku {
             }
         }
         self.as_mut().notify();
+        self.as_mut().notify_layout_if_changed(layout_revision);
     }
 
     pub fn set_bilibili_enabled(mut self: Pin<&mut Self>, enabled: bool) {
+        let layout_revision = self.as_ref().rust().layout_revision;
         {
             let mut rust = self.as_mut().rust_mut();
             rust.set_source_enabled(DanmakuSource::Bilibili, enabled);
         }
         self.as_mut().notify();
+        self.as_mut().notify_layout_if_changed(layout_revision);
     }
 
     pub fn set_bahamut_enabled(mut self: Pin<&mut Self>, enabled: bool) {
+        let layout_revision = self.as_ref().rust().layout_revision;
         {
             let mut rust = self.as_mut().rust_mut();
             rust.set_source_enabled(DanmakuSource::Bahamut, enabled);
         }
         self.as_mut().notify();
+        self.as_mut().notify_layout_if_changed(layout_revision);
     }
 
     pub fn set_offset_ms(mut self: Pin<&mut Self>, value: i32) {
@@ -1027,6 +1315,7 @@ impl qobject::Danmaku {
     }
 
     pub fn set_font_size(mut self: Pin<&mut Self>, value: i32) {
+        let layout_revision = self.as_ref().rust().layout_revision;
         {
             let mut rust = self.as_mut().rust_mut();
             let value = value.clamp(16, 64);
@@ -1035,8 +1324,10 @@ impl qobject::Danmaku {
             }
             rust.font_size = value;
             rust.persist();
+            rust.rebuild_layout();
         }
         self.as_mut().notify();
+        self.as_mut().notify_layout_if_changed(layout_revision);
     }
 
     pub fn set_opacity(mut self: Pin<&mut Self>, value: i32) {
@@ -1053,6 +1344,7 @@ impl qobject::Danmaku {
     }
 
     pub fn set_area_percent(mut self: Pin<&mut Self>, value: i32) {
+        let layout_revision = self.as_ref().rust().layout_revision;
         {
             let mut rust = self.as_mut().rust_mut();
             let value = value.clamp(10, 100);
@@ -1061,11 +1353,14 @@ impl qobject::Danmaku {
             }
             rust.area_percent = value;
             rust.persist();
+            rust.rebuild_layout();
         }
         self.as_mut().notify();
+        self.as_mut().notify_layout_if_changed(layout_revision);
     }
 
     pub fn set_scroll_seconds(mut self: Pin<&mut Self>, value: i32) {
+        let layout_revision = self.as_ref().rust().layout_revision;
         {
             let mut rust = self.as_mut().rust_mut();
             let value = value.clamp(3, 20);
@@ -1074,12 +1369,15 @@ impl qobject::Danmaku {
             }
             rust.scroll_seconds = value;
             rust.persist();
+            rust.rebuild_layout();
         }
         self.as_mut().notify();
+        self.as_mut().notify_layout_if_changed(layout_revision);
     }
 
     pub fn set_blocked_words(mut self: Pin<&mut Self>, value: QString) {
         let text: String = value.to_string().chars().take(2000).collect();
+        let layout_revision = self.as_ref().rust().layout_revision;
         {
             let mut rust = self.as_mut().rust_mut();
             if rust.blocked_words.to_string() == text {
@@ -1087,12 +1385,61 @@ impl qobject::Danmaku {
             }
             rust.blocked_words = QString::from(text.as_str());
             rust.persist();
+            rust.rebuild_layout();
         }
         self.as_mut().notify();
+        self.as_mut().notify_layout_if_changed(layout_revision);
+    }
+
+    pub fn set_layout_viewport(
+        mut self: Pin<&mut Self>,
+        width: f64,
+        height: f64,
+        top_inset: f64,
+        bottom_inset: f64,
+    ) {
+        let width = if width.is_finite() {
+            width.max(0.0)
+        } else {
+            0.0
+        };
+        let height = if height.is_finite() {
+            height.max(0.0)
+        } else {
+            0.0
+        };
+        let top_inset = if top_inset.is_finite() {
+            top_inset.max(0.0)
+        } else {
+            0.0
+        };
+        let bottom_inset = if bottom_inset.is_finite() {
+            bottom_inset.max(0.0)
+        } else {
+            0.0
+        };
+        let layout_revision = self.as_ref().rust().layout_revision;
+        {
+            let mut rust = self.as_mut().rust_mut();
+            if (rust.layout_width - width).abs() < 0.01
+                && (rust.layout_height - height).abs() < 0.01
+                && (rust.layout_top_inset - top_inset).abs() < 0.01
+                && (rust.layout_bottom_inset - bottom_inset).abs() < 0.01
+            {
+                return;
+            }
+            rust.layout_width = width;
+            rust.layout_height = height;
+            rust.layout_top_inset = top_inset;
+            rust.layout_bottom_inset = bottom_inset;
+            rust.rebuild_layout();
+        }
+        self.as_mut().notify_layout_if_changed(layout_revision);
     }
 
     pub fn set_manual_ref(mut self: Pin<&mut Self>, value: QString) {
         let text: String = value.to_string().trim().chars().take(500).collect();
+        let layout_revision = self.as_ref().rust().layout_revision;
         {
             let mut rust = self.as_mut().rust_mut();
             let old_text = rust.manual_ref.to_string();
@@ -1136,6 +1483,7 @@ impl qobject::Danmaku {
             }
         }
         self.as_mut().notify();
+        self.as_mut().notify_layout_if_changed(layout_revision);
     }
 
     pub fn search_titles(mut self: Pin<&mut Self>, query: QString) {
@@ -1211,6 +1559,7 @@ impl qobject::Danmaku {
             return;
         }
         let title: String = title.to_string().trim().chars().take(200).collect();
+        let layout_revision = self.as_ref().rust().layout_revision;
         {
             let mut rust = self.as_mut().rust_mut();
             let Some(spec) = rust.context.clone() else {
@@ -1254,9 +1603,11 @@ impl qobject::Danmaku {
             }
         }
         self.as_mut().notify();
+        self.as_mut().notify_layout_if_changed(layout_revision);
     }
 
     pub fn clear_title_match(mut self: Pin<&mut Self>) {
+        let layout_revision = self.as_ref().rust().layout_revision;
         {
             let mut rust = self.as_mut().rust_mut();
             let Some(spec) = rust.context.clone() else {
@@ -1285,6 +1636,36 @@ impl qobject::Danmaku {
             }
         }
         self.as_mut().notify();
+        self.as_mut().notify_layout_if_changed(layout_revision);
+    }
+
+    pub fn load_synthetic(
+        mut self: Pin<&mut Self>,
+        target_active: i32,
+        span_seconds: f64,
+        seed: i32,
+    ) {
+        let layout_revision = self.as_ref().rust().layout_revision;
+        {
+            let mut rust = self.as_mut().rust_mut();
+            let comments = if target_active <= 0 {
+                Vec::new()
+            } else {
+                rust.synthetic_comments(target_active, span_seconds, seed as u32)
+            };
+            let json = serde_json::to_string(&comments).unwrap_or_else(|_| "[]".to_owned());
+            rust.comments_json = QString::from(json.as_str());
+            rust.comment_count = comments.len() as i32;
+            rust.bilibili_count = rust.comment_count;
+            rust.bahamut_count = 0;
+            rust.rendered_comments = comments;
+            rust.status = QString::from("合成弹幕基准数据");
+            rust.error = QString::default();
+            rust.loading = false;
+            rust.rebuild_layout();
+        }
+        self.as_mut().notify();
+        self.as_mut().notify_layout_if_changed(layout_revision);
     }
 
     pub fn tick(mut self: Pin<&mut Self>) {
@@ -1306,6 +1687,7 @@ impl qobject::Danmaku {
         if events.is_empty() && title_events.is_empty() {
             return;
         }
+        let layout_revision = self.as_ref().rust().layout_revision;
         let mut changed = false;
         {
             let mut rust = self.as_mut().rust_mut();
@@ -1318,6 +1700,7 @@ impl qobject::Danmaku {
         }
         if changed {
             self.as_mut().notify();
+            self.as_mut().notify_layout_if_changed(layout_revision);
         }
     }
 
@@ -1478,16 +1861,10 @@ mod tests {
     #[test]
     fn source_counts_map_retained_comments_to_sources() {
         assert_eq!(
-            source_counts(&[
-                (DanmakuSource::Bilibili, 3),
-                (DanmakuSource::Bahamut, 0)
-            ]),
+            source_counts(&[(DanmakuSource::Bilibili, 3), (DanmakuSource::Bahamut, 0)]),
             (3, 0)
         );
-        assert_eq!(
-            source_counts(&[(DanmakuSource::Bahamut, 57)]),
-            (0, 57)
-        );
+        assert_eq!(source_counts(&[(DanmakuSource::Bahamut, 57)]), (0, 57));
         assert_eq!(source_counts(&[]), (0, 0));
     }
 
@@ -1505,10 +1882,7 @@ mod tests {
             DanmakuError::NotFound("无法识别 B 站匹配内容".to_owned()),
             false,
         );
-        let network = SourceFailure::from_error(
-            DanmakuError::Network("timeout".to_owned()),
-            true,
-        );
+        let network = SourceFailure::from_error(DanmakuError::Network("timeout".to_owned()), true);
 
         assert!(suppressed.suppressed);
         assert!(empty.suppressed);

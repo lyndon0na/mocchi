@@ -1,0 +1,107 @@
+{
+  "scenario": {
+    "mode": "text",
+    "rendererMode": 0,
+    "content": "empty",
+    "requestedWidth": 1920,
+    "requestedHeight": 1080,
+    "windowWidth": 1920,
+    "windowHeight": 1080,
+    "targetHz": 60,
+    "measureSeconds": 4,
+    "warmupMs": 2000,
+    "tier": 100,
+    "startPosition": 4,
+    "stressStyle": {
+      "fontSize": 16,
+      "areaPercent": 100,
+      "scrollSeconds": 3,
+      "topInset": 8,
+      "bottomInset": 56
+    },
+    "layoutItemCount": 399,
+    "layoutMaxActive": 101,
+    "renderedActiveAtEnd": 93,
+    "renderedActiveSampleCount": 40,
+    "renderedActiveMean": 95.925,
+    "renderedActiveMax": 101,
+    "legacyPoolLimit": 96,
+    "videoHasVideo": false,
+    "videoHasFrame": false,
+    "videoReadyAtWarmup": false
+  },
+  "metrics": {
+    "cpuPercent": 23.99294514523655,
+    "cpuSysMs": 226.004,
+    "cpuUserMs": 733.93,
+    "droppedFrames": 0,
+    "durationMs": 3982.92167,
+    "fps": 60.006201427506355,
+    "frameCount": 240,
+    "gpuBusyPercent": {
+      "max": 50,
+      "mean": 47.31666666666667,
+      "min": 45,
+      "p50": 47,
+      "p95": 49.04999999999998,
+      "p99": 50
+    },
+    "intervalsMs": {
+      "max": 18.083888,
+      "mean": 16.664944225941422,
+      "min": 15.016139,
+      "p50": 16.640948,
+      "p95": 17.4804092,
+      "p99": 17.81887962
+    },
+    "missedFrames": 0,
+    "swapMs": {
+      "max": 16.313807,
+      "mean": 14.51015680753139,
+      "min": 12.433515,
+      "p50": 14.504546,
+      "p95": 15.569946199999999,
+      "p99": 15.96052326
+    },
+    "syncRenderMs": {
+      "max": 2.079132,
+      "mean": 1.1475003347280335,
+      "min": 0.586604,
+      "p50": 1.127043,
+      "p95": 1.6407049,
+      "p99": 1.88287582
+    },
+    "targetHz": 60,
+    "wallMs": 4000.901074
+  },
+  "runContext": {
+    "name": "host__empty__text__tier0100__r1",
+    "repeat": 1,
+    "environment": "host",
+    "command": [
+      "/home/nemu/Projects/ani-qt/target/debug/mocchi",
+      "--danmaku-benchmark",
+      "--bench-mode",
+      "text",
+      "--bench-content",
+      "empty",
+      "--bench-tier",
+      "100",
+      "--bench-width",
+      "1920",
+      "--bench-height",
+      "1080",
+      "--bench-hz",
+      "60",
+      "--bench-seconds",
+      "4.0",
+      "--bench-warmup-ms",
+      "2000",
+      "--bench-fullscreen",
+      "1",
+      "--bench-output",
+      "/tmp/mocchi-bench-app-w975uysm/result.json"
+    ],
+    "capturedAt": "2026-12-30T23:22:26+0800"
+  }
+}

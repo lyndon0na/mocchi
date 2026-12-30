@@ -62,7 +62,16 @@ fn main() {
     unsafe { mocchi_install_cover_palette(engine.as_ptr() as *mut std::ffi::c_void) };
     unsafe { mocchi_install_window_palette(engine.as_ptr() as *mut std::ffi::c_void) };
     if let Some(engine) = engine.as_mut() {
-        engine.load(&QUrl::from("qrc:/qt/qml/io/mocchi/qml/main.qml"));
+        let benchmark = std::env::args().any(|arg| arg == "--danmaku-benchmark");
+        let self_test = std::env::args().any(|arg| arg == "--danmaku-selftest");
+        let entry = if benchmark {
+            "qrc:/qt/qml/io/mocchi/qml/bench/DanmakuBenchmark.qml"
+        } else if self_test {
+            "qrc:/qt/qml/io/mocchi/qml/bench/DanmakuSelfTest.qml"
+        } else {
+            "qrc:/qt/qml/io/mocchi/qml/main.qml"
+        };
+        engine.load(&QUrl::from(entry));
     }
 
     if let Some(app) = app.as_mut() {

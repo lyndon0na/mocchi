@@ -2782,6 +2782,7 @@ dependencies = [
  "mocchi-pikpak",
  "mocchi-source",
  "mocchi-xdg",
+ "qt-build-utils",
  "regex",
  "serde",
  "serde_json",

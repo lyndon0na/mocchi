@@ -1,0 +1,63 @@
+{
+  "machine": {
+    "platform": "Linux-7.3.11-300.fc45.x86_64-x86_64-with-glibc2.44",
+    "kernel": "7.3.11-300.fc45.x86_64",
+    "cpuModel": "AMD Ryzen 7 4800U with Radeon Graphics",
+    "logicalCpus": 16,
+    "gpuPciDevices": [],
+    "versions": {
+      "kwin_wayland": "kwin 6.8.4",
+      "ffmpeg": "ffmpeg version 9.0.3 Copyright (c) 2000-2026 the FFmpeg developers",
+      "qsb": "qsb-qt6 6.12.1"
+    },
+    "gitHead": "09ff4cf5d7021f146547edeace4ca0e745b93f85",
+    "worktreeDirty": true
+  },
+  "binary": "/home/nemu/Projects/ani-qt/target/release/mocchi",
+  "profile": "release",
+  "video": {
+    "path": "/tmp/mocchi-danmaku-benchmark-1080p60-video-only.mp4",
+    "bytes": 55841,
+    "codec": "h264",
+    "width": 1920,
+    "height": 1080,
+    "frameRate": "60/1",
+    "duration": 15.0
+  },
+  "measurement": {
+    "seconds": 4.0,
+    "warmupMs": 2000,
+    "repeat": 2,
+    "scenarios": [
+      {
+        "mode": "blank",
+        "content": "video",
+        "tier": 0
+      },
+      {
+        "mode": "new",
+        "content": "video",
+        "tier": 600
+      }
+    ]
+  },
+  "sessions": [
+    {
+      "id": "host",
+      "virtual": false,
+      "compositor": "KDE",
+      "requested": {
+        "width": 1920,
+        "height": 1080,
+        "refreshHz": 60
+      },
+      "actual": {
+        "output": "eDP-1",
+        "width": 1920,
+        "height": 1080,
+        "refreshRate": 60.00299835205078,
+        "modeName": "1920x1080@60"
+      }
+    }
+  ]
+}

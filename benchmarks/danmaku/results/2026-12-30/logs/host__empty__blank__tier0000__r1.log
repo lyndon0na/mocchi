@@ -1,0 +1,3 @@
+$ /home/nemu/Projects/ani-qt/target/debug/mocchi --danmaku-benchmark --bench-mode blank --bench-content empty --bench-tier 0 --bench-width 1920 --bench-height 1080 --bench-hz 60 --bench-seconds 4.0 --bench-warmup-ms 2000 --bench-fullscreen 1 --bench-output /tmp/mocchi-bench-app-18cj7_78/result.json
+returncode=0
+[mocchi] PikPak 后台线程已启动

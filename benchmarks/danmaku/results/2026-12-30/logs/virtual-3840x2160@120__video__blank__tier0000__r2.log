@@ -1,0 +1,11 @@
+$ /home/nemu/Projects/ani-qt/target/debug/mocchi --danmaku-benchmark --bench-mode blank --bench-content video --bench-tier 0 --bench-width 3840 --bench-height 2160 --bench-hz 120 --bench-seconds 4.0 --bench-warmup-ms 2000 --bench-fullscreen 1 --bench-output /tmp/mocchi-bench-app-t6q9eswm/result.json --bench-video /tmp/mocchi-danmaku-benchmark-1080p24-video-only.mp4
+returncode=0
+[mocchi] PikPak 后台线程已启动
+[qt:info] [mocchi] 内嵌 Wayland 首选色彩：回退 gamma2.2/BT709/80
+[qt:info] [mocchi] 内嵌播放使用 Wayland 原生 surface
+[mocchi] 内嵌播放「mocchi-danmaku-benchmark-1080p24-video-only.mp4」→ mocchi-danmaku-benchmark-1080p24-video-only.mp4
+[mocchi] 内嵌播放渲染后端：vulkan
+[qt:info] [mocchi] 内嵌 Wayland 色彩：preferred primaries= 1 transfer= 2 lum= 2000 / 80 / 80 target= 80 cll= 80 fall= 80
+[mocchi] 内嵌播放器已连上 Wayland 代理，恢复 WAYLAND_SOCKET
+Cannot load libcuda.so.1
+Failed to open VDPAU backend libvdpau_nvidia.so: 无法打开共享目标文件: 没有那个文件或目录
