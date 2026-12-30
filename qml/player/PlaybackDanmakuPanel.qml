@@ -33,14 +33,12 @@ Rectangle {
     readonly property string titleMatchLabel: danmaku ? (danmaku.titleMatchLabel || "") : ""
     readonly property int loadedCommentCount: danmaku ? Math.max(0, danmaku.commentCount || 0) : 0
     readonly property bool hasLoadedComments: loadedCommentCount > 0
-    readonly property bool toggleAvailable: hasLoadedComments
-        || (danmaku !== null && !!danmaku.loading)
     readonly property string inlineStatus: {
         if (hasLoadedComments)
             return qsTr("已加载 %1 条弹幕").arg(loadedCommentCount)
         if (danmaku && danmaku.loading)
             return qsTr("匹配中…")
-        return ""
+        return danmaku ? (danmaku.status || "") : ""
     }
 
     anchors.right: parent.right
@@ -164,16 +162,13 @@ Rectangle {
                     id: toggle
 
                     readonly property bool checked: panel.danmaku ? panel.danmaku.enabled : false
-                    readonly property bool available: panel.toggleAvailable
 
                     implicitWidth: 40
                     implicitHeight: 22
                     radius: height / 2
                     color: checked ? accentColor : (theme ? theme.switchTrack : "#505050")
-                    opacity: checked && !available ? 0.42 : 1
 
                     Behavior on color { ColorAnimation { duration: theme ? theme.motionFast : 120 } }
-                    Behavior on opacity { NumberAnimation { duration: theme ? theme.motionFast : 120 } }
 
                     Rectangle {
                         width: 16
@@ -506,9 +501,9 @@ Rectangle {
 
                 PlayerStepper {
                     theme: panel.theme
-                    value: panel.danmaku ? panel.danmaku.scrollSeconds : 8
-                    from: 3
-                    to: 20
+                    value: panel.danmaku ? panel.danmaku.scrollSeconds : 12
+                    from: 6
+                    to: 30
                     suffix: qsTr(" 秒")
                     accessibleName: qsTr("弹幕滚动时长")
                     onValueEdited: function (value) {

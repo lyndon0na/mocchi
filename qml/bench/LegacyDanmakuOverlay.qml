@@ -12,7 +12,7 @@ Item {
     property int fontSize: 34
     property int opacityPercent: 90
     property int areaPercent: 40
-    property int scrollSeconds: 8
+    property int scrollSeconds: 12
     property string blockedWords: ""
     property real topInset: 8
     property real bottomInset: 72

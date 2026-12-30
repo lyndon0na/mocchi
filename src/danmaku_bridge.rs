@@ -17,7 +17,9 @@ use mocchi_danmaku::{
     MappingStore, MatchContext, SourcePreference,
 };
 
-use crate::danmaku_prefs::{DanmakuPrefs, DanmakuPrefsStore, TitleMatch};
+use crate::danmaku_prefs::{
+    DanmakuPrefs, DanmakuPrefsStore, TitleMatch, MAX_SCROLL_SECONDS, MIN_SCROLL_SECONDS,
+};
 
 const SYNTHETIC_TEXTS: &[&str] = &[
     "好耶",
@@ -1363,7 +1365,7 @@ impl qobject::Danmaku {
         let layout_revision = self.as_ref().rust().layout_revision;
         {
             let mut rust = self.as_mut().rust_mut();
-            let value = value.clamp(3, 20);
+            let value = value.clamp(MIN_SCROLL_SECONDS, MAX_SCROLL_SECONDS);
             if rust.scroll_seconds == value {
                 return;
             }

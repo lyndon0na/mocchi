@@ -118,6 +118,8 @@ Item {
             page.syncedEpisodeContextId = playContext.subjectId
             episodePage.ensureSubject(playContext.subjectId)
         }
+        if (page.active)
+            page.syncDanmakuContext()
     }
 
     property bool seeking: false
@@ -805,12 +807,6 @@ Item {
         if (episodePage && episodePage.subjectId === subjectId)
             subject = episodePage.subject
         var contextMatches = playContext && playContext.subjectId === subjectId
-        var quick = subjectId + "|" + episodeId + "|" + Math.round(episode * 100)
-            + "|" + sourceEpisode + "|" + episodeType
-            + "|" + (subject ? "s" : "n") + "|" + (contextMatches ? "p" : "n")
-        if (quick === page.lastDanmakuRequestKey)
-            return
-        page.lastDanmakuRequestKey = quick
 
         var titles = []
         if (contextMatches && Array.isArray(playContext.titles)) {
@@ -866,9 +862,18 @@ Item {
                 totalEpisodes = subject.eps
         }
 
+        var titlesJson = JSON.stringify(titles)
+        var quick = JSON.stringify([
+            subjectId, episodeId, Math.round(episode * 100), sourceEpisode, episodeType,
+            subject ? 1 : 0, contextMatches ? 1 : 0,
+            subjectTitle, titles, year, totalEpisodes
+        ])
+        if (quick === page.lastDanmakuRequestKey)
+            return
+        page.lastDanmakuRequestKey = quick
+
         danmaku.load(subjectId, episodeId, episode, sourceEpisode, episodeType,
-                     subjectTitle, episodeLabel, JSON.stringify(titles),
-                     year, totalEpisodes)
+                     subjectTitle, episodeLabel, titlesJson, year, totalEpisodes)
     }
 
     function clearPlayContext() {

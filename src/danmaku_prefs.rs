@@ -7,11 +7,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::store;
 
-const STORE_VERSION: u32 = 1;
+const STORE_VERSION: u32 = 2;
 const MAX_MANUAL_MATCHES: usize = 200;
 const MAX_TITLE_MATCHES: usize = 500;
 const MAX_TITLE_CHARS: usize = 200;
 const MAX_BLOCKED_WORDS_CHARS: usize = 2000;
+pub(crate) const MIN_SCROLL_SECONDS: i32 = 6;
+pub(crate) const MAX_SCROLL_SECONDS: i32 = 30;
 
 fn default_true() -> bool {
     true
@@ -30,7 +32,7 @@ fn default_area_percent() -> i32 {
 }
 
 fn default_scroll_seconds() -> i32 {
-    8
+    12
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,7 +88,9 @@ impl DanmakuPrefs {
         self.font_size = self.font_size.clamp(16, 64);
         self.opacity = self.opacity.clamp(10, 100);
         self.area_percent = self.area_percent.clamp(10, 100);
-        self.scroll_seconds = self.scroll_seconds.clamp(3, 20);
+        self.scroll_seconds = self
+            .scroll_seconds
+            .clamp(MIN_SCROLL_SECONDS, MAX_SCROLL_SECONDS);
         self.blocked_words = truncate_chars(self.blocked_words.trim(), MAX_BLOCKED_WORDS_CHARS);
         let mut matches = BTreeMap::new();
         for (key, value) in self.manual_matches {
@@ -200,10 +204,23 @@ fn load(path: &Path) -> DanmakuPrefs {
     let Some(file) = store::read_json::<StoredFile>(path) else {
         return DanmakuPrefs::default();
     };
-    if file.version != STORE_VERSION {
+    if file.version == 0 || file.version > STORE_VERSION {
         return DanmakuPrefs::default();
     }
     let mut value = file.prefs;
+    if file.version < 2
+        && value
+            .get("scroll_seconds")
+            .and_then(serde_json::Value::as_i64)
+            == Some(8)
+    {
+        if let Some(object) = value.as_object_mut() {
+            object.insert(
+                "scroll_seconds".to_owned(),
+                serde_json::Value::from(default_scroll_seconds()),
+            );
+        }
+    }
     let legacy_source = value
         .as_object_mut()
         .and_then(|object| object.remove("source"))
@@ -243,13 +260,47 @@ mod tests {
         assert_eq!(prefs.font_size, 16);
         assert_eq!(prefs.opacity, 100);
         assert_eq!(prefs.area_percent, 10);
-        assert_eq!(prefs.scroll_seconds, 20);
+        assert_eq!(prefs.scroll_seconds, 30);
         assert_eq!(prefs.blocked_words, "spoiler, 剧透");
         assert_eq!(
             prefs.manual_matches.get("1:2").map(String::as_str),
             Some("ss46089")
         );
         assert!(!prefs.manual_matches.contains_key("3:4"));
+
+        let low = DanmakuPrefs {
+            scroll_seconds: 3,
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(low.scroll_seconds, 6);
+    }
+
+    #[test]
+    fn migrates_previous_default_scroll_duration() {
+        let dir = std::env::temp_dir().join(format!(
+            "mocchi-danmaku-prefs-scroll-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("danmaku.json");
+        store::write_json_atomic(
+            &path,
+            &serde_json::json!({
+                "version": 1,
+                "prefs": {
+                    "enabled": true,
+                    "scroll_seconds": 8,
+                    "font_size": 42
+                }
+            }),
+        )
+        .expect("write v1 prefs");
+        let loaded = DanmakuPrefsStore::at(path);
+        assert_eq!(loaded.prefs().scroll_seconds, 12);
+        assert_eq!(loaded.prefs().font_size, 42);
+        assert!(loaded.prefs().enabled);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
