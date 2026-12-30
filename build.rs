@@ -186,31 +186,30 @@ fn main() {
         module = module.qml_file(*file);
     }
 
-    let mut builder =
-        CxxQtBuilder::new_qml_module(module)
-            .crate_include_root(None)
-            .qrc_resources(
-                QResources::new()
-                    .resource(QResource::new().prefix("/").file("assets/icon.svg"))
-                    .resource(QResource::new().prefix("/").file("assets/bangumi-mark.svg"))
-                    .resource(QResource::new().prefix("/").file(
-                        QResourceFile::new(&vertex_shader).alias("shaders/danmaku_atlas.vert.qsb"),
-                    ))
-                    .resource(QResource::new().prefix("/").file(
-                        QResourceFile::new(&fragment_shader).alias("shaders/danmaku_atlas.frag.qsb"),
-                    )),
-            )
-            .files([
-                "src/cxxqt_object.rs",
-                "src/danmaku_bridge.rs",
-                "src/bangumi_bridge.rs",
-                "src/source_bridge.rs",
-                "src/pikpak_bridge.rs",
-                "src/downloads.rs",
-            ])
-            .qt_module("Quick")
-            .qt_module("Qml")
-            .qt_module("Network");
+    let mut builder = CxxQtBuilder::new_qml_module(module)
+        .crate_include_root(None)
+        .qrc_resources(
+            QResources::new()
+                .resource(QResource::new().prefix("/").file("assets/icon.svg"))
+                .resource(QResource::new().prefix("/").file("assets/bangumi-mark.svg"))
+                .resource(QResource::new().prefix("/").file(
+                    QResourceFile::new(&vertex_shader).alias("shaders/danmaku_atlas.vert.qsb"),
+                ))
+                .resource(QResource::new().prefix("/").file(
+                    QResourceFile::new(&fragment_shader).alias("shaders/danmaku_atlas.frag.qsb"),
+                )),
+        )
+        .files([
+            "src/cxxqt_object.rs",
+            "src/danmaku_bridge.rs",
+            "src/bangumi_bridge.rs",
+            "src/source_bridge.rs",
+            "src/pikpak_bridge.rs",
+            "src/downloads.rs",
+        ])
+        .qt_module("Quick")
+        .qt_module("Qml")
+        .qt_module("Network");
     for file in CPP_FILES {
         builder = builder.cpp_file(*file);
     }

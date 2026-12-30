@@ -64,11 +64,7 @@ pub fn context_key(source: &str, ctx: &MatchContext) -> Option<String> {
 }
 
 /// 仅对需要随匹配规则失效的来源使用版本化上下文缓存。
-pub fn versioned_context_key(
-    source: &str,
-    version: u32,
-    ctx: &MatchContext,
-) -> Option<String> {
+pub fn versioned_context_key(source: &str, version: u32, ctx: &MatchContext) -> Option<String> {
     context_cache_key(source, Some(version), ctx)
 }
 

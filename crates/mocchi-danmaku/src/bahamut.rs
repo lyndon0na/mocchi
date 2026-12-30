@@ -97,8 +97,7 @@ impl BahamutClient {
                 "巴哈姆特特别篇 / OVA 需要手动匹配视频 sn".to_owned(),
             ));
         }
-        let context_cache_key =
-            cache::versioned_context_key("bahamut", CONTEXT_CACHE_VERSION, ctx);
+        let context_cache_key = cache::versioned_context_key("bahamut", CONTEXT_CACHE_VERSION, ctx);
         if !force_refresh {
             if let Some(key) = &context_cache_key {
                 if let Some(batch) = cache::load(cache_dir, key, cache::TTL_SECONDS) {
@@ -527,9 +526,7 @@ fn trailing_continuation(title: &str) -> Option<(String, u32)> {
     let base = trim_separators(&chars[..start].iter().collect::<String>()).to_owned();
     let normalized_base = normalize_title(&base);
     if normalized_base.is_empty()
-        || (normalized_base
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric())
+        || (normalized_base.chars().all(|ch| ch.is_ascii_alphanumeric())
             && normalized_base.chars().count() < 3)
     {
         return None;
@@ -583,9 +580,7 @@ fn continuation_bonus(
 ) -> Option<f32> {
     match (expected, candidate) {
         (Some(expected), Some(candidate)) if expected == candidate => Some(8.0),
-        (Some(Continuation::Number(number)), Some(Continuation::Final)) if number >= 2 => {
-            Some(8.0)
-        }
+        (Some(Continuation::Number(number)), Some(Continuation::Final)) if number >= 2 => Some(8.0),
         (Some(Continuation::Number(1)), None) | (None, Some(Continuation::Number(1))) => Some(0.0),
         (None, None) => Some(0.0),
         _ => None,
@@ -704,8 +699,7 @@ struct SearchEvaluation {
 impl SearchEvaluation {
     /// 是否已经足够可信，可以提前结束后续查询。
     fn is_confident(&self) -> bool {
-        self.score >= MATCH_STRONG_SCORE
-            && self.title_similarity >= CONFIDENT_TITLE_SIMILARITY
+        self.score >= MATCH_STRONG_SCORE && self.title_similarity >= CONFIDENT_TITLE_SIMILARITY
     }
 }
 
@@ -1229,8 +1223,7 @@ mod tests {
             total_episodes: Some(12),
             ..Default::default()
         };
-        let single_character_item =
-            search_item("星空列车", 50010, "年份：2025/01 共 12 集", 4.8);
+        let single_character_item = search_item("星空列车", 50010, "年份：2025/01 共 12 集", 4.8);
         let single_character_eval =
             evaluate_search_item(&single_character, &single_character_item).expect("evaluation");
         assert_eq!(single_character_eval.aligned_matches, 1);
@@ -1244,8 +1237,7 @@ mod tests {
             ..Default::default()
         };
         let shifted_item = search_item("监狱学园", 50011, "年份：2025/01 共 12 集", 4.8);
-        let shifted_eval =
-            evaluate_search_item(&shifted_word, &shifted_item).expect("evaluation");
+        let shifted_eval = evaluate_search_item(&shifted_word, &shifted_item).expect("evaluation");
         assert_eq!(shifted_eval.aligned_matches, 0);
         assert!(!candidate_allowed(shifted_eval));
 
@@ -1261,11 +1253,9 @@ mod tests {
         assert!(weak_eval.title_similarity >= TITLE_ANCHOR_SIMILARITY);
         assert!(!weak_eval.is_confident());
         let exact = search_item("Alpha", 50013, "年份：2025/01 共 12 集", 4.0);
-        assert!(
-            evaluate_search_item(&weak_context, &exact)
-                .expect("evaluation")
-                .is_confident()
-        );
+        assert!(evaluate_search_item(&weak_context, &exact)
+            .expect("evaluation")
+            .is_confident());
     }
 
     fn cyberpunk_context() -> MatchContext {
@@ -1467,8 +1457,10 @@ mod tests {
             &[match_core_title("孤独摇滚！")],
         );
         assert_eq!(single_character.aligned_matches, 1);
-        assert!(!(single_character.similarity >= SCRIPT_ANCHOR_SIMILARITY
-            && single_character.aligned_matches >= SCRIPT_ANCHOR_MIN_ALIGNED));
+        assert!(
+            !(single_character.similarity >= SCRIPT_ANCHOR_SIMILARITY
+                && single_character.aligned_matches >= SCRIPT_ANCHOR_MIN_ALIGNED)
+        );
         assert_eq!(
             best_title_similarity(
                 &[match_core_title("Alpha Season 2")],
@@ -1659,10 +1651,7 @@ mod tests {
 
     #[test]
     fn script_anchor_covers_script_and_kanji_variants() {
-        let jujutsu = anchor_evidence(
-            "咒術迴戰",
-            &["咒术回战".to_owned(), "呪術廻戦".to_owned()],
-        );
+        let jujutsu = anchor_evidence("咒術迴戰", &["咒术回战".to_owned(), "呪術廻戦".to_owned()]);
         assert!(jujutsu.similarity >= SCRIPT_ANCHOR_SIMILARITY);
         assert!(jujutsu.aligned_matches >= SCRIPT_ANCHOR_MIN_ALIGNED);
 
