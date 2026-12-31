@@ -70,7 +70,7 @@ toolbox run -c <项目容器名> -- ./target/debug/mocchi
 ## 文档
 
 - 使用：[功能清单](docs/features.md) · [播放与超分](docs/playback.md) · [弹幕](docs/danmaku.md) · [资源搜索](docs/resources.md) · [BT](docs/bt.md) · [PikPak](docs/pikpak.md) · [Bangumi](docs/bangumi.md)
-- 开发：[构建与运行](docs/configuration.md) · [架构](docs/architecture.md) · [验证](docs/verification.md) · [Flatpak](docs/flatpak.md) · [路线图](docs/roadmap.md)
+- 开发：[构建与运行](docs/configuration.md) · [架构](docs/architecture.md) · [验证](docs/verification.md) · [界面测试](docs/ui-testing.md) · [Flatpak](docs/flatpak.md) · [路线图](docs/roadmap.md)
 
 ## 项目结构
 
@@ -89,7 +89,7 @@ third_party/  librqbit 9.1.0 + PeerFilter 补丁
 toolbox run -c <项目容器名> -- cargo test --workspace
 ```
 
-测试使用 mock 与临时目录，不访问真实账号、磁力或 tracker。真实账号和 KDE Wayland 内嵌播放仍需手动验收，边界见 [`docs/verification.md`](docs/verification.md)。
+测试使用 mock 与临时目录，不访问真实账号、磁力或 tracker。需要点击、键盘输入或真实 Wayland 合成器行为的界面测试按 [`docs/ui-testing.md`](docs/ui-testing.md) 使用隔离的嵌套 KWin 执行。真实账号和 KDE Wayland 内嵌播放仍需手动验收，边界见 [`docs/verification.md`](docs/verification.md)。
 
 ## 已知限制
 
