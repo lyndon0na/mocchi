@@ -37,8 +37,12 @@ const PIKPAK_RESOLVE_TIMEOUT: Duration = Duration::from_secs(75);
 const AUTO_PIKPAK_TIMEOUT: Duration = Duration::from_secs(25);
 /// 自动选源等 PikPak 缓存探测的上限；超时就按普通排序直接开播。
 const AUTO_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
-/// BT 拿到 metadata / 首帧的上限；超时视为「慢失败」，不自动换源。
-const AUTO_BT_START_TIMEOUT: Duration = Duration::from_secs(20);
+/// 自动选源时 BT 获取 metadata / 等待串流就绪的上限。
+const AUTO_BT_METADATA_TIMEOUT: Duration = Duration::from_secs(60);
+/// BT 已进入准备阶段但没有 peer、也没有下载进展时，等待多久后换源。
+const AUTO_BT_NO_PEERS_TIMEOUT: Duration = Duration::from_secs(60);
+/// BT 已经下载出数据后，完全停滞多久才判定该候选不可用。
+const AUTO_BT_STALL_TIMEOUT: Duration = Duration::from_secs(90);
 /// 流媒体候选取直链与起播的超时；provider 内部单次请求通常 15 秒。
 const STREAM_RESOLVE_TIMEOUT: Duration = Duration::from_secs(45);
 /// 流媒体候选总时长低于该阈值时，视为错误提示/占位视频而不是正片。
@@ -518,6 +522,12 @@ pub struct PlayerRust {
     bt_subtitle_slot: Option<SubtitleSlot>,
     bt_speed: u64,
     bt_upload_speed: u64,
+    /// 当前会话最近一次观测到的 BT 已下载字节数，用于判断准备阶段是否仍有进展。
+    bt_downloaded_bytes: u64,
+    /// 当前 BT 会话的 peer 数；有 peer 时准备阶段不因等待数据而自动换源。
+    bt_peers: u32,
+    /// 最近一次 BT 下载有进展或仍连着 peer 的时间。
+    bt_last_progress_at: Option<Instant>,
     bt_note: String,
     resolving: bool,
     resolve_status: QString,
@@ -556,7 +566,7 @@ pub struct PlayerRust {
     stream_events: Arc<Mutex<Vec<StreamResolveEvent>>>,
     stream_resolving: bool,
     stream_deadline: Option<Instant>,
-    /// 流媒体已取到直链并启动 mpv，但尚未收到 Ready；加载层保持“准备播放”。
+    /// 流媒体 / BT 已启动 mpv，但尚未收到 Ready；加载层保持“准备播放”。
     preparing: bool,
     stream_observation: Option<StreamObservation>,
     /// 上一次同步给下载管理器的前台 BT 上传状态，避免每个 tick 都抢全局锁。
@@ -648,6 +658,9 @@ impl Default for PlayerRust {
             bt_subtitle_slot: None,
             bt_speed: 0,
             bt_upload_speed: 0,
+            bt_downloaded_bytes: 0,
+            bt_peers: 0,
+            bt_last_progress_at: None,
             bt_note: String::new(),
             resolving: false,
             resolve_status: QString::default(),
@@ -914,14 +927,15 @@ fn update_foreground_transfers(foreground: ForegroundTransfers) {
     }
 }
 
-fn bt_status_text(progress: f64, bytes_per_second: u64, note: &str) -> String {
-    let mut text = format!("BT 缓存 {:.0}%", progress * 100.0);
+fn bt_status_text(bytes_per_second: u64, note: &str) -> String {
+    let mut text = String::new();
     if bytes_per_second > 0 {
-        text.push_str(" · ");
         text.push_str(&speed_text(bytes_per_second));
     }
     if !note.is_empty() {
-        text.push_str(" · ");
+        if !text.is_empty() {
+            text.push_str(" · ");
+        }
         text.push_str(note);
     }
     text
@@ -986,6 +1000,9 @@ impl PlayerRust {
         self.error = QString::default();
         self.bt_active = false;
         self.bt_progress = 0.0;
+        self.bt_downloaded_bytes = 0;
+        self.bt_peers = 0;
+        self.bt_last_progress_at = None;
         self.bt_upload_speed = 0;
         self.bt_status = QString::default();
         self.bt_picker_json = QString::default();
@@ -1403,7 +1420,7 @@ impl PlayerRust {
                                 self.error = QString::default();
                                 if let Some(plan) = self.auto_plan.as_mut() {
                                     plan.stage_deadline =
-                                        Some(Instant::now() + AUTO_BT_START_TIMEOUT);
+                                        Some(Instant::now() + AUTO_BT_METADATA_TIMEOUT);
                                 }
                                 changed = true;
                                 continue;
@@ -1487,11 +1504,13 @@ impl PlayerRust {
                     ) {
                         Ok(_) => {
                             self.title = QString::from(display_title.as_str());
-                            self.has_video = true;
+                            self.has_video = false;
+                            self.preparing = true;
                             self.buffering = true;
                             self.ended = false;
                             self.playback_source = "BT".to_owned();
-                            self.status = QString::from("BT 播放中");
+                            self.status = QString::from("正在准备 BT 播放…");
+                            self.error = QString::default();
                             self.bt_picker_json = QString::default();
                             self.bt_picker_hint = 0.0;
                             self.bt_picker_visible = false;
@@ -1501,9 +1520,16 @@ impl PlayerRust {
                                 String::new()
                             };
                             self.bt_status = QString::from(
-                                bt_status_text(self.bt_progress, self.bt_speed, &self.bt_note)
-                                    .as_str(),
+                                bt_status_text(self.bt_speed, &self.bt_note).as_str(),
                             );
+                            self.bt_peers = 0;
+                            self.bt_last_progress_at = Some(Instant::now());
+                            if let Some(plan) = self.auto_plan.as_mut() {
+                                if plan.phase == AutoPhase::Starting {
+                                    plan.stage_deadline =
+                                        Some(Instant::now() + AUTO_BT_NO_PEERS_TIMEOUT);
+                                }
+                            }
                         }
                         Err(reason) => {
                             if let Some(session) = self.bt.take() {
@@ -1511,6 +1537,7 @@ impl PlayerRust {
                             }
                             self.bt_active = false;
                             self.has_video = false;
+                            self.preparing = false;
                             self.buffering = false;
                             self.status = QString::from("BT 播放失败");
                             self.error = QString::from(reason.as_str());
@@ -1545,7 +1572,7 @@ impl PlayerRust {
                         None => String::new(),
                     };
                     self.bt_status = QString::from(
-                        bt_status_text(self.bt_progress, self.bt_speed, &self.bt_note).as_str(),
+                        bt_status_text(self.bt_speed, &self.bt_note).as_str(),
                     );
                     changed = true;
                 }
@@ -1554,9 +1581,17 @@ impl PlayerRust {
                     total_bytes,
                     bytes_per_second,
                     upload_bytes_per_second,
+                    peers,
                     finished,
                     ..
                 } => {
+                    let now = Instant::now();
+                    let advanced = bytes > self.bt_downloaded_bytes || bytes_per_second > 0;
+                    self.bt_downloaded_bytes = bytes;
+                    self.bt_peers = peers;
+                    if advanced || (bytes == 0 && peers > 0) {
+                        self.bt_last_progress_at = Some(now);
+                    }
                     self.bt_progress = if total_bytes > 0 {
                         (bytes as f64 / total_bytes as f64).clamp(0.0, 1.0)
                     } else {
@@ -1570,9 +1605,24 @@ impl PlayerRust {
                     let status = if finished {
                         bt_seed_status_text(upload_bytes_per_second)
                     } else {
-                        bt_status_text(self.bt_progress, self.bt_speed, &self.bt_note)
+                        bt_status_text(self.bt_speed, &self.bt_note)
                     };
                     self.bt_status = QString::from(status.as_str());
+                    if self.bt_active && self.preparing {
+                        let last = self.bt_last_progress_at.unwrap_or(now);
+                        let deadline = if bytes > 0 {
+                            Some(last + AUTO_BT_STALL_TIMEOUT)
+                        } else if peers > 0 {
+                            None
+                        } else {
+                            Some(last + AUTO_BT_NO_PEERS_TIMEOUT)
+                        };
+                        if let Some(plan) = self.auto_plan.as_mut() {
+                            if plan.phase == AutoPhase::Starting {
+                                plan.stage_deadline = deadline;
+                            }
+                        }
+                    }
                     changed = true;
                 }
                 BtEvent::Failed(reason) => {
@@ -1586,6 +1636,11 @@ impl PlayerRust {
                     self.status = QString::from("BT 播放失败");
                     self.error = QString::from(reason.as_str());
                     if !self.has_video {
+                        if self.preparing {
+                            embed::stop();
+                            self.embed_generation = self.embed_generation.wrapping_add(1);
+                        }
+                        self.preparing = false;
                         self.buffering = false;
                         self.current = None;
                         if self
@@ -1605,6 +1660,11 @@ impl PlayerRust {
                         self.bt_picker_hint = 0.0;
                         self.bt_picker_visible = false;
                         if !self.has_video {
+                            if self.preparing {
+                                embed::stop();
+                                self.embed_generation = self.embed_generation.wrapping_add(1);
+                            }
+                            self.preparing = false;
                             self.buffering = false;
                             self.current = None;
                         }
@@ -2299,7 +2359,9 @@ impl PlayerRust {
         let mut changed = false;
         // 缓存条优先反映本地磁盘：完整缓存 / 本地文件画满，BT 边下边播画
         // 已经落盘的数据区间；PikPak 与尚未落盘的部分退回 mpv 时间缓冲。
-        let disk_scan_active = self.has_video && self.bt_active && !self.local_cache_complete;
+        let disk_scan_active = self.bt_active
+            && (self.has_video || self.preparing)
+            && !self.local_cache_complete;
         if disk_scan_active {
             if let Some(ranges) = self.cache_scan.take_result(now) {
                 self.local_cache_ranges_json = QString::from(
@@ -2325,18 +2387,18 @@ impl PlayerRust {
         }
 
         if !self.has_video {
-            if self.pikpak_proxy.is_none() {
-                if self.cache_ranges_json.len() != 2 {
-                    self.cache_ranges_json = QString::from("[]");
-                    changed = true;
-                }
-                return changed;
-            }
-            let cache_ranges = self
-                .pikpak_proxy
-                .as_ref()
-                .map(RangeProxy::cached_ranges_json)
-                .unwrap_or_else(|| "[]".to_owned());
+            let cache_ranges = if self.bt_active && self.local_cache_complete {
+                "[[0,1]]".to_owned()
+            } else if self.bt_active
+                && !self.local_cache_ranges_json.is_empty()
+                && self.local_cache_ranges_json.len() > 2
+            {
+                self.local_cache_ranges_json.to_string()
+            } else if let Some(proxy) = self.pikpak_proxy.as_ref() {
+                proxy.cached_ranges_json()
+            } else {
+                "[]".to_owned()
+            };
             if self.cache_ranges_json.to_string() != cache_ranges {
                 self.cache_ranges_json = QString::from(cache_ranges.as_str());
                 changed = true;
@@ -2526,6 +2588,9 @@ impl qobject::Player {
         }
         rust.bt_active = false;
         rust.bt_progress = 0.0;
+        rust.bt_downloaded_bytes = 0;
+        rust.bt_peers = 0;
+        rust.bt_last_progress_at = None;
         rust.bt_status = QString::default();
         rust.bt_picker_json = QString::default();
         rust.bt_picker_hint = 0.0;
@@ -3155,7 +3220,7 @@ impl qobject::Player {
                                 } else if resolving {
                                     AUTO_PIKPAK_TIMEOUT
                                 } else {
-                                    AUTO_BT_START_TIMEOUT
+                                    AUTO_BT_METADATA_TIMEOUT
                                 },
                         );
                     }
@@ -3654,7 +3719,7 @@ impl qobject::Player {
             rust.bt_events = bt_events;
             if let Some(plan) = rust.auto_plan.as_mut() {
                 if plan.phase == AutoPhase::Starting {
-                    plan.stage_deadline = Some(Instant::now() + AUTO_BT_START_TIMEOUT);
+                    plan.stage_deadline = Some(Instant::now() + AUTO_BT_METADATA_TIMEOUT);
                 }
             }
             match session {
@@ -4226,6 +4291,11 @@ impl qobject::Player {
                     rust.bt_status = QString::from("正在准备所选视频…");
                     rust.bt_note.clear();
                     rust.error = QString::default();
+                    if let Some(plan) = rust.auto_plan.as_mut() {
+                        if plan.phase == AutoPhase::Starting {
+                            plan.stage_deadline = Some(Instant::now() + AUTO_BT_METADATA_TIMEOUT);
+                        }
+                    }
                 }
                 Err(reason) => {
                     rust.bt_status = QString::from(reason.as_str());

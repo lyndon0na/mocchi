@@ -175,10 +175,10 @@ Item {
             return backend.error
         if (backend.resolving)
             return backend.resolveStatus
-        if (backend.preparing)
-            return backend.status
         if (backend.btActive && !backend.hasVideo)
             return backend.btStatus
+        if (backend.preparing)
+            return backend.status
         if (backend.hasVideo && backend.fileName.length > 0
                 && backend.fileName !== backend.title)
             return backend.fileName
@@ -348,7 +348,7 @@ Item {
         if (loadingResolveActive)
             return backend.streamResolving ? qsTr("流媒体播放") : qsTr("PikPak 播放")
         if (loadingPrepareActive)
-            return backend.preparing ? qsTr("流媒体播放") : qsTr("BT 播放")
+            return backend.btActive ? qsTr("BT 播放") : qsTr("流媒体播放")
         if (episodeSearchBusy)
             return qsTr("自动选择来源")
         return qsTr("等待候选资源")
@@ -1874,32 +1874,6 @@ Item {
                             detail: page.loadingPrepareDetail
                             active: page.loadingPrepareActive
                             done: false
-                        }
-                    }
-
-                    ProgressBar {
-                        id: btProgressBar
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 4
-                        Layout.topMargin: -8
-                        from: 0
-                        to: 1
-                        value: page.backend !== null ? page.backend.btProgress : 0
-                        visible: page.backend !== null && page.backend.btActive
-
-                        background: Rectangle {
-                            implicitHeight: 4
-                            radius: height / 2
-                            color: page.theme.chromeTrack
-                        }
-
-                        contentItem: Item {
-                            Rectangle {
-                                width: parent.width * btProgressBar.visualPosition
-                                height: parent.height
-                                radius: height / 2
-                                color: page.theme.accent
-                            }
                         }
                     }
 
