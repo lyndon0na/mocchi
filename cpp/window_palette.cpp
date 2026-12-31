@@ -1,7 +1,9 @@
 #include "window_palette.h"
 #include "xdg.h"
 
+#include <QCoreApplication>
 #include <QDir>
+#include <QEvent>
 #include <QFile>
 #include <QGuiApplication>
 #include <QPalette>
@@ -255,10 +257,14 @@ extern "C" void mocchi_install_window_palette(void *engine)
 WindowPalette::WindowPalette(QObject *parent)
     : QObject(parent)
 {
+    if (qApp)
+        qApp->installEventFilter(this);
 }
 
 WindowPalette::~WindowPalette()
 {
+    if (QCoreApplication::instance())
+        QCoreApplication::instance()->removeEventFilter(this);
     if (m_palette) {
         if (m_display) {
             setPalette(m_palette, "kdeglobals");
@@ -277,6 +283,15 @@ WindowPalette::~WindowPalette()
         wl_event_queue_destroy(m_queue);
     if (!m_runtimeDir.isEmpty())
         QDir(m_runtimeDir).removeRecursively();
+}
+
+bool WindowPalette::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == qApp && event->type() == QEvent::ApplicationPaletteChange) {
+        m_recreatePalette = true;
+        schedulePaletteReapply();
+    }
+    return QObject::eventFilter(watched, event);
 }
 
 void WindowPalette::registryGlobal(void *data, wl_registry *registry, uint32_t name,
@@ -343,7 +358,7 @@ bool WindowPalette::ensureManager()
     return m_manager != nullptr;
 }
 
-bool WindowPalette::ensurePalette(QWindow *window)
+bool WindowPalette::ensurePalette(QWindow *window, bool recreate)
 {
     if (!window || !ensureManager())
         return false;
@@ -351,7 +366,7 @@ bool WindowPalette::ensurePalette(QWindow *window)
     if (id < 0x10000)
         return false;
     auto *surface = reinterpret_cast<wl_surface *>(id);
-    if (m_palette && m_surface == surface)
+    if (!recreate && m_palette && m_surface == surface)
         return true;
     if (m_palette) {
         releasePalette(m_palette);
@@ -429,6 +444,31 @@ void WindowPalette::scheduleRetry()
     });
 }
 
+void WindowPalette::schedulePaletteReapply()
+{
+    if (m_reapplyScheduled)
+        return;
+    m_reapplyScheduled = true;
+    QTimer::singleShot(0, this, [this]() {
+        m_reapplyScheduled = false;
+        reapplyPalette();
+    });
+}
+
+void WindowPalette::reapplyPalette()
+{
+    if (!m_customApplied || !m_window || !m_display || m_lastPath.isEmpty())
+        return;
+    if (m_window->visibility() == QWindow::FullScreen)
+        return;
+    if (!ensurePalette(m_window, m_recreatePalette))
+        return;
+    m_recreatePalette = false;
+    const QByteArray encoded = QFile::encodeName(m_lastPath);
+    setPalette(m_palette, encoded.constData());
+    wl_display_flush(m_display);
+}
+
 void WindowPalette::apply(QObject *window, const QVariantMap &colors, bool force)
 {
     auto *win = qobject_cast<QWindow *>(window);
@@ -443,13 +483,14 @@ void WindowPalette::apply(QObject *window, const QVariantMap &colors, bool force
         m_pendingForce = false;
         return;
     }
-    if (!ensurePalette(win)) {
+    if (!ensurePalette(win, m_recreatePalette)) {
         m_pendingWindow = win;
         m_pendingColors = colors;
         m_pendingForce = force;
         scheduleRetry();
         return;
     }
+    m_recreatePalette = false;
     m_pendingWindow = nullptr;
     m_pendingColors.clear();
     m_pendingForce = false;
@@ -465,6 +506,8 @@ void WindowPalette::apply(QObject *window, const QVariantMap &colors, bool force
     setPalette(m_palette, encoded.constData());
     wl_display_flush(m_display);
     m_lastContent = content;
+    m_lastPath = path;
+    m_window = win;
     m_customApplied = true;
 }
 
@@ -477,10 +520,12 @@ void WindowPalette::reset(QObject *window)
     if (!m_customApplied)
         return;
     auto *win = qobject_cast<QWindow *>(window);
-    if (!win || !ensurePalette(win))
+    if (!win || !ensurePalette(win, m_recreatePalette))
         return;
+    m_recreatePalette = false;
     setPalette(m_palette, "kdeglobals");
     wl_display_flush(m_display);
     m_customApplied = false;
     m_lastContent.clear();
+    m_lastPath.clear();
 }
