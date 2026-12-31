@@ -21,6 +21,7 @@ Item {
     property bool lastBusy: false
     property bool refreshPending: false
     property bool refreshSucceeded: false
+    property bool autoScrollDone: false
 
     signal openSubject(int id)
     signal searchRequested(string title)
@@ -461,16 +462,21 @@ Item {
             page.requestCalendar(false)
     }
 
-    function scrollToNow() {
+    function scrollToNow(force) {
         if (!boardFlick || !page.active)
+            return
+        if (!force && page.autoScrollDone)
             return
         if (!page.weekModel.hasTimed || page.weekModel.nowLineY < 0) {
             boardFlick.contentY = 0
+            if (page.weekModel.totalCount > 0)
+                page.autoScrollDone = true
             return
         }
         var maxY = Math.max(0, boardFlick.contentHeight - boardFlick.height)
         var target = page.weekModel.nowLineY - boardFlick.height * 0.42
         boardFlick.contentY = Math.max(0, Math.min(maxY, target))
+        page.autoScrollDone = true
     }
 
     function emptyTitle() {
@@ -497,7 +503,8 @@ Item {
         if (page.active) {
             page.nowDate = new Date()
             page.ensureLoaded(false)
-            autoScrollTimer.restart()
+            if (!page.autoScrollDone)
+                autoScrollTimer.restart()
         }
     }
 
@@ -509,7 +516,7 @@ Item {
     }
 
     onCalendarDaysChanged: {
-        if (page.active)
+        if (page.active && !page.autoScrollDone)
             autoScrollTimer.restart()
     }
 
@@ -572,120 +579,117 @@ Item {
             Layout.fillWidth: true
             spacing: theme.gapMd
 
-            ColumnLayout {
+            Label {
+                Layout.alignment: Qt.AlignVCenter
+                text: "时刻表"
+                color: page.theme.textPrimary
+                font.pixelSize: page.theme.fontDisplay
+                font.bold: true
+            }
+
+            Flow {
                 Layout.fillWidth: true
+                Layout.alignment: Qt.AlignVCenter
                 spacing: 6
 
-                Label {
-                    text: "新番更新表"
-                    color: page.theme.textPrimary
-                    font.pixelSize: page.theme.fontDisplay
-                    font.bold: true
+                Rectangle {
+                    height: 24
+                    width: weekRangeLabel.implicitWidth + 18
+                    radius: 12
+                    color: page.theme.chipSurface
+
+                    Text {
+                        id: weekRangeLabel
+                        anchors.centerIn: parent
+                        text: page.weekModel.weekRangeText
+                        color: page.theme.chipText
+                        font.pixelSize: page.theme.fontCaption
+                        font.bold: true
+                        textFormat: Text.PlainText
+                    }
                 }
 
-                Flow {
-                    Layout.fillWidth: true
-                    spacing: 6
+                Rectangle {
+                    visible: !page.showSkeleton
+                    height: 24
+                    width: totalLabel.implicitWidth + 18
+                    radius: 12
+                    color: page.theme.selected
+                    border.width: 1
+                    border.color: Qt.rgba(page.theme.accent.r,
+                                          page.theme.accent.g,
+                                          page.theme.accent.b, 0.3)
 
-                    Rectangle {
-                        height: 24
-                        width: weekRangeLabel.implicitWidth + 18
-                        radius: 12
-                        color: page.theme.chipSurface
-
-                        Text {
-                            id: weekRangeLabel
-                            anchors.centerIn: parent
-                            text: page.weekModel.weekRangeText
-                            color: page.theme.chipText
-                            font.pixelSize: page.theme.fontCaption
-                            font.bold: true
-                            textFormat: Text.PlainText
-                        }
+                    Text {
+                        id: totalLabel
+                        anchors.centerIn: parent
+                        text: "全周 " + page.totalCount + " 部排期"
+                        color: page.theme.accentText
+                        font.pixelSize: page.theme.fontCaption
+                        font.bold: true
+                        textFormat: Text.PlainText
                     }
+                }
+
+                Rectangle {
+                    visible: page.showSkeleton
+                    height: 24
+                    width: 96
+                    radius: 12
+                    color: page.theme.chipSurface
 
                     Rectangle {
-                        visible: !page.showSkeleton
-                        height: 24
-                        width: totalLabel.implicitWidth + 18
-                        radius: 12
-                        color: page.theme.selected
-                        border.width: 1
-                        border.color: Qt.rgba(page.theme.accent.r,
-                                              page.theme.accent.g,
-                                              page.theme.accent.b, 0.3)
-
-                        Text {
-                            id: totalLabel
-                            anchors.centerIn: parent
-                            text: "全周 " + page.totalCount + " 部排期"
-                            color: page.theme.accentText
-                            font.pixelSize: page.theme.fontCaption
-                            font.bold: true
-                            textFormat: Text.PlainText
-                        }
+                        anchors.centerIn: parent
+                        width: 62
+                        height: 8
+                        radius: 4
+                        color: Qt.rgba(page.theme.textPrimary.r,
+                                       page.theme.textPrimary.g,
+                                       page.theme.textPrimary.b, 0.16)
                     }
+                }
 
-                    Rectangle {
-                        visible: page.showSkeleton
-                        height: 24
-                        width: 96
-                        radius: 12
-                        color: page.theme.chipSurface
+                Rectangle {
+                    height: 24
+                    width: todayLabel.implicitWidth + 18
+                    radius: 12
+                    color: "transparent"
+                    border.width: 1
+                    border.color: Qt.rgba(page.theme.accent.r,
+                                          page.theme.accent.g,
+                                          page.theme.accent.b, 0.6)
 
-                        Rectangle {
-                            anchors.centerIn: parent
-                            width: 62
-                            height: 8
-                            radius: 4
-                            color: Qt.rgba(page.theme.textPrimary.r,
-                                           page.theme.textPrimary.g,
-                                           page.theme.textPrimary.b, 0.16)
-                        }
+                    Text {
+                        id: todayLabel
+                        anchors.centerIn: parent
+                        text: page.weekModel.todayChipText
+                        color: page.theme.accentText
+                        font.pixelSize: page.theme.fontCaption
+                        font.bold: true
+                        textFormat: Text.PlainText
                     }
+                }
 
-                    Rectangle {
-                        height: 24
-                        width: todayLabel.implicitWidth + 18
-                        radius: 12
-                        color: "transparent"
-                        border.width: 1
-                        border.color: Qt.rgba(page.theme.accent.r,
-                                              page.theme.accent.g,
-                                              page.theme.accent.b, 0.6)
+                Rectangle {
+                    visible: page.hiddenTotalCount > 0
+                    height: 24
+                    width: hiddenLabel.implicitWidth + 18
+                    radius: 12
+                    color: page.theme.chipSurface
 
-                        Text {
-                            id: todayLabel
-                            anchors.centerIn: parent
-                            text: page.weekModel.todayChipText
-                            color: page.theme.accentText
-                            font.pixelSize: page.theme.fontCaption
-                            font.bold: true
-                            textFormat: Text.PlainText
-                        }
-                    }
-
-                    Rectangle {
-                        visible: page.hiddenTotalCount > 0
-                        height: 24
-                        width: hiddenLabel.implicitWidth + 18
-                        radius: 12
-                        color: page.theme.chipSurface
-
-                        Text {
-                            id: hiddenLabel
-                            anchors.centerIn: parent
-                            text: "已隐藏 " + page.hiddenTotalCount + " 部"
-                            color: page.theme.textMuted
-                            font.pixelSize: page.theme.fontCaption
-                            textFormat: Text.PlainText
-                        }
+                    Text {
+                        id: hiddenLabel
+                        anchors.centerIn: parent
+                        text: "已隐藏 " + page.hiddenTotalCount + " 部"
+                        color: page.theme.textMuted
+                        font.pixelSize: page.theme.fontCaption
+                        textFormat: Text.PlainText
                     }
                 }
             }
 
             RowLayout {
-                Layout.alignment: Qt.AlignBottom
+                Layout.alignment: Qt.AlignVCenter
                 spacing: page.theme.gapMd
 
                 Label {
@@ -787,10 +791,56 @@ Item {
                     }
                 }
 
+                Button {
+                    id: nowButton
+                    Layout.alignment: Qt.AlignVCenter
+                    visible: page.weekModel.hasTimed
+                    implicitWidth: 32
+                    implicitHeight: 32
+                    padding: 0
+                    focusPolicy: Qt.NoFocus
+                    hoverEnabled: true
+
+                    Accessible.name: "定位到当前时间"
+                    Accessible.role: Accessible.Button
+
+                    ToolTip.visible: hovered
+                    ToolTip.text: "定位到当前时间"
+                    ToolTip.delay: 700
+
+                    onClicked: page.scrollToNow(true)
+
+                    contentItem: Item {
+                        implicitWidth: 18
+                        implicitHeight: 18
+
+                        NavIcon {
+                            anchors.centerIn: parent
+                            width: 18
+                            height: 18
+                            name: "current-location"
+                            color: page.theme.textPrimary
+                        }
+                    }
+
+                    background: Rectangle {
+                        radius: page.theme.radiusControl
+                        color: nowButton.hovered || nowButton.down
+                            ? page.theme.hover : "transparent"
+
+                        Behavior on color {
+                            ColorAnimation {
+                                duration: page.theme.motionFast
+                                easing.type: Easing.OutCubic
+                            }
+                        }
+                    }
+                }
+
                 RefreshButton {
                     Layout.alignment: Qt.AlignVCenter
                     theme: page.theme
-                    subject: "新番表"
+                    subject: "时刻表"
                     busy: page.calendarBusy
                     succeeded: page.refreshSucceeded
                     enabled: !page.calendarBusy
