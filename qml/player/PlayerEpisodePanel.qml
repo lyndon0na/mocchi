@@ -868,6 +868,13 @@ Rectangle {
                         ? panel.theme.hover : "transparent")
                 opacity: unaired ? 0.45 : 1
 
+                Accessible.role: Accessible.Button
+                Accessible.name: "第 " + modelData.number + " 集 "
+                    + panel.episodeTitle(modelData)
+                    + (watched ? "，已看" : "") + (unaired ? "，未开播" : "")
+                Accessible.onPressAction: if (!unaired && !current)
+                    panel.episodeRequested(modelData)
+
                 HoverHandler {
                     id: episodeHover
                     cursorShape: episodeRow.unaired
@@ -1476,7 +1483,20 @@ Rectangle {
                                         Accessible.checkable: true
                                         Accessible.checked: lineChip.selected
                                         Accessible.name: String(
-                                            lineChip.modelData.label || "")
+                                            lineChip.modelData.groupLabel || "")
+                                            + " / " + String(
+                                                lineChip.modelData.label || "")
+                                            + (lineChip.failed ? "，不可用" : "")
+                                        Accessible.onPressAction: {
+                                            if (lineChip.failed)
+                                                return
+                                            if (lineChip.selected) {
+                                                panel.sourceMode = false
+                                            } else {
+                                                panel.sourceRequested(
+                                                    lineChip.modelData.index)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1668,6 +1688,7 @@ Rectangle {
             if (active && !failed)
                 group.activeGroup = true
             group.children.push({
+                groupLabel: String(item.groupLabel || "").trim() || "流媒体源",
                 label: channelName(item.channel || item.label || ""),
                 active: active,
                 failed: failed,

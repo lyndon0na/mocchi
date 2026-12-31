@@ -762,6 +762,7 @@ Item {
 
                     TextField {
                         id: field
+                        Accessible.name: qsTr("搜索番剧")
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         padding: 0
