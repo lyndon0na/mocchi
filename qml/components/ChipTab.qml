@@ -13,16 +13,25 @@ Button {
     implicitHeight: 32
     leftPadding: 14
     rightPadding: 14
+    readonly property int fontSize: theme ? theme.fontBody : font.pixelSize
 
-    // 按加粗字宽预留固定尺寸，切换选中项时不因字重变化导致选项跳动。
+    // 同时量普通和加粗字宽，并留出取整余量，避免高缩放下文字被省略。
     TextMetrics {
         id: boldMetrics
-        font.pixelSize: tab.theme ? tab.theme.fontBody : tab.font.pixelSize
+        font.pixelSize: tab.fontSize
         font.bold: true
         text: tab.text
     }
 
-    implicitWidth: boldMetrics.width + leftPadding + rightPadding
+    TextMetrics {
+        id: regularMetrics
+        font.pixelSize: tab.fontSize
+        font.bold: false
+        text: tab.text
+    }
+
+    implicitWidth: Math.ceil(Math.max(boldMetrics.width, regularMetrics.width))
+        + leftPadding + rightPadding + 2
 
     Accessible.role: Accessible.RadioButton
     Accessible.checkable: true
@@ -47,7 +56,7 @@ Button {
         color: tab.selected
             ? (tab.theme ? tab.theme.accentText : tab.palette.highlightedText)
             : (tab.theme ? tab.theme.textPrimary : tab.palette.buttonText)
-        font.pixelSize: tab.theme ? tab.theme.fontBody : tab.font.pixelSize
+        font.pixelSize: tab.fontSize
         font.bold: tab.selected
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
