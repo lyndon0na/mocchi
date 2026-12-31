@@ -704,6 +704,19 @@ impl AirtimeResolver {
         self.schedule_catalog.entries(allow_network)
     }
 
+    /// BangumiExtLinker 的 AniList → Bangumi 反向映射，用于补齐
+    /// `bangumi-data` 没收录但 AniList 有本周放送记录的条目。
+    pub fn link_snapshot(&self, allow_network: bool) -> Option<Arc<LinkMap>> {
+        if !self.enabled {
+            return None;
+        }
+        if allow_network {
+            Some(self.linker.snapshot())
+        } else {
+            self.linker.cached_snapshot()
+        }
+    }
+
     fn resolve_week_inner(
         &self,
         week_start: i64,
@@ -771,13 +784,27 @@ impl AirtimeResolver {
 
         for (index, requirement) in requests.iter().enumerate() {
             let entry = catalog.get(&requirement.request.subject_id);
+            if entry.is_some_and(|entry| !catalog_premiered_by(entry, week_end)) {
+                covered_requests[index] = true;
+                continue;
+            }
+            let premiere = entry.and_then(|entry| {
+                entry
+                    .begin
+                    .or_else(|| (entry.start > 0).then_some(entry.start))
+            });
             let media_id = entry.and_then(|entry| entry.anilist_id.filter(|id| *id > 0));
             let mut airtime = None;
             if let Some(media_id) = media_id {
                 used_media.insert(media_id);
-                if let Some(node) =
-                    choose_week_node(nodes, media_id, week_start, week_end, requirement.weekday)
-                {
+                if let Some(node) = choose_week_node(
+                    nodes,
+                    media_id,
+                    week_start,
+                    week_end,
+                    requirement.weekday,
+                    premiere,
+                ) {
                     airtime = Some(WeekAirtime {
                         air_at: node.airing_at,
                         episode: node.episode,
@@ -793,24 +820,25 @@ impl AirtimeResolver {
             }
             if airtime.is_none() {
                 if let Some(media_id) = media_id {
-                    if let Some((weekday, minute)) = regular_week_slot(
-                        nodes.iter().filter(|node| node.media.id == media_id),
-                        requirement.weekday,
-                        week_start,
-                    ) {
-                        if let Some(air_at) = local_week_slot(week_start, weekday, minute) {
-                            airtime = Some(WeekAirtime {
-                                air_at,
-                                episode: 0,
-                                air_this_week: false,
-                            });
+                    let has_started = match entry {
+                        Some(entry) => catalog_premiered_by(entry, week_end),
+                        None => media_started_by(nodes, media_id, week_end),
+                    };
+                    if has_started {
+                        if let Some((weekday, minute)) = regular_week_slot(
+                            nodes.iter().filter(|node| node.media.id == media_id),
+                            requirement.weekday,
+                            week_start,
+                        ) {
+                            if let Some(air_at) = local_week_slot(week_start, weekday, minute) {
+                                airtime = Some(WeekAirtime {
+                                    air_at,
+                                    episode: 0,
+                                    air_this_week: false,
+                                });
+                            }
                         }
                     }
-                }
-            }
-            if airtime.is_none() {
-                if let Some(entry) = entry {
-                    airtime = catalog_preview_airtime(entry, week_start);
                 }
             }
             if let Some(airtime) = airtime {
@@ -868,9 +896,20 @@ impl AirtimeResolver {
                 continue;
             }
             let requirement = &requests[index];
-            if let Some(node) =
-                choose_week_node(nodes, media_id, week_start, week_end, requirement.weekday)
-            {
+            let entry = catalog.get(&requirement.request.subject_id);
+            let premiere = entry.and_then(|entry| {
+                entry
+                    .begin
+                    .or_else(|| (entry.start > 0).then_some(entry.start))
+            });
+            if let Some(node) = choose_week_node(
+                nodes,
+                media_id,
+                week_start,
+                week_end,
+                requirement.weekday,
+                premiere,
+            ) {
                 used_requests[index] = true;
                 used_media.insert(media_id);
                 resolved.insert(
@@ -881,6 +920,13 @@ impl AirtimeResolver {
                         air_this_week: true,
                     },
                 );
+                continue;
+            }
+            let has_started = match entry {
+                Some(entry) => catalog_premiered_by(entry, week_end),
+                None => media_started_by(nodes, media_id, week_end),
+            };
+            if !has_started {
                 continue;
             }
 
@@ -1514,10 +1560,14 @@ fn choose_week_node<'a>(
     week_start: i64,
     week_end: i64,
     preferred_weekday: i32,
+    not_before: Option<i64>,
 ) -> Option<&'a WeeklyAiringNode> {
     let mut chosen = None;
     for node in nodes.iter().filter(|node| {
-        node.media.id == media_id && node.airing_at >= week_start && node.airing_at < week_end
+        node.media.id == media_id
+            && node.airing_at >= week_start
+            && node.airing_at < week_end
+            && not_before.is_none_or(|begin| node.airing_at >= begin)
     }) {
         chosen = match chosen {
             None => Some(node),
@@ -1538,6 +1588,19 @@ fn choose_week_node<'a>(
         };
     }
     chosen
+}
+
+fn catalog_premiered_by(entry: &BangumiSchedule, week_end: i64) -> bool {
+    entry
+        .begin
+        .or_else(|| (entry.start > 0).then_some(entry.start))
+        .is_none_or(|begin| begin < week_end)
+}
+
+fn media_started_by(nodes: &[WeeklyAiringNode], media_id: i64, week_end: i64) -> bool {
+    nodes
+        .iter()
+        .any(|node| node.media.id == media_id && node.airing_at < week_end)
 }
 
 /// 把同一 media 前后几周里最常见的本机星期 / 时刻投回 `week_start` 所在周。
@@ -1621,27 +1684,6 @@ fn catalog_week_airtime(
         .copied()
         .find(|timestamp| local_weekday(*timestamp) == preferred_weekday)
         .or_else(|| occurrences.first().copied())?;
-    Some(WeekAirtime {
-        air_at,
-        episode: 0,
-        air_this_week: false,
-    })
-}
-
-/// 把尚未开播的常规周档提前投到本周，仅用于下一季度新番预览。
-fn catalog_preview_airtime(entry: &BangumiSchedule, week_start: i64) -> Option<WeekAirtime> {
-    if entry.start <= 0 || entry.period_secs <= 0 {
-        return None;
-    }
-    if entry
-        .end
-        .filter(|end| *end >= entry.start)
-        .is_some_and(|end| end < week_start)
-    {
-        return None;
-    }
-    let (weekday, minute) = local_clock(entry.start)?;
-    let air_at = local_week_slot(week_start, weekday, minute)?;
     Some(WeekAirtime {
         air_at,
         episode: 0,
@@ -1946,6 +1988,76 @@ mod tests {
                 air_this_week: false,
             })
         );
+    }
+
+    #[test]
+    fn week_schedule_ignores_nodes_before_catalog_premiere() {
+        let (start, end) = local_week_bounds(now_secs() as i64).expect("week bounds");
+        let early_airing = start + 12 * 60 * 60;
+        let premiere = end + 24 * 60 * 60;
+        let source = Arc::new(WeekSource {
+            hits: AtomicUsize::new(0),
+            nodes: vec![WeeklyAiringNode {
+                episode: 1,
+                airing_at: early_airing,
+                media_id: 42,
+                media: candidate(42, "测试番", 2025, 12),
+            }],
+        });
+        let catalog_source = Arc::new(StaticScheduleSource {
+            entries: HashMap::from([(
+                1,
+                BangumiSchedule {
+                    begin: Some(premiere),
+                    end: None,
+                    start: premiere,
+                    period_secs: 7 * 24 * 60 * 60,
+                    anilist_id: Some(42),
+                    ..BangumiSchedule::default()
+                },
+            )]),
+        });
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cache = Cache::at(dir.path());
+        let resolver = AirtimeResolver::with_source(
+            cache.clone(),
+            Arc::clone(&source) as Arc<dyn AirtimeSource>,
+        )
+        .with_schedule_catalog(ScheduleCatalog::with_source(cache, catalog_source));
+        let requests = vec![WeekAirtimeRequest {
+            request: request("测试番", 2025, 12),
+            weekday: 1,
+        }];
+
+        let resolved = resolver.resolve_week(start, end, &requests);
+        assert!(resolved.is_empty());
+    }
+
+    #[test]
+    fn week_schedule_does_not_project_next_week_premiere() {
+        let (start, end) = local_week_bounds(now_secs() as i64).expect("week bounds");
+        let premiere = end + 2 * 24 * 60 * 60;
+        let source = Arc::new(WeekSource {
+            hits: AtomicUsize::new(0),
+            nodes: vec![WeeklyAiringNode {
+                episode: 1,
+                airing_at: premiere,
+                media_id: 42,
+                media: candidate(42, "测试番", 2025, 12),
+            }],
+        });
+        let dir = tempfile::tempdir().expect("tempdir");
+        let resolver = AirtimeResolver::with_source(
+            Cache::at(dir.path()),
+            Arc::clone(&source) as Arc<dyn AirtimeSource>,
+        );
+        let requests = vec![WeekAirtimeRequest {
+            request: request("测试番", 2025, 12),
+            weekday: 2,
+        }];
+
+        let resolved = resolver.resolve_week(start, end, &requests);
+        assert!(resolved.is_empty());
     }
 
     #[test]

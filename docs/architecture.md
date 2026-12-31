@@ -165,10 +165,13 @@ QML 搜索 / 探索 / 详情 / 追番
   不在 QML 里重复业务规则。
 - 放送时刻优先用 BangumiExtLinker 的 `bgm_id -> anilist_id` 映射，再按标题、
   年份与集数校验；失败才退回 AniList 标题搜索。映射和整季时刻都落缓存。新番
-  更新表由 AniList `airingSchedules` 主动发现本周与未来三周的放送，`bangumi-data`
-  提供 AniList ↔ Bangumi 映射、中文标题和固定档期，Bangumi 日历补充元数据并
-  并入未被覆盖且尚未完结的当前条目；已完结条目过滤。Bangumi 日历失败时仍用
-  AniList 与 `bangumi-data` 展示排期，无法确定时刻的条目按星期留在「待定」区。
+  更新表由 AniList `airingSchedules` 主动发现本周的放送，`bangumi-data` 提供
+  AniList ↔ Bangumi 映射、中文标题、首播时间与固定档期，Bangumi 日历补充元数据
+  并并入未被覆盖且仍在放送的当前条目；早于本周完结、首播晚于本周或早于目录首播
+  时间的节点过滤。`bangumi-data` 未收录的 AniList 条目用 BangumiExtLinker 反向
+  映射补 Bangumi ID，仍无唯一映射时以负的 AniList media ID 占位展示，点击改为按
+  标题搜索。Bangumi 日历失败时仍用 AniList 与 `bangumi-data` 展示排期，无法确定
+  时刻的条目按星期留在「待定」区。
 
 ### 5.2 搜源
 

@@ -23,6 +23,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 #[derive(Debug, Clone, Default)]
 pub struct LinkMap {
     entries: HashMap<i32, i64>,
+    reverse: HashMap<i64, Option<i32>>,
 }
 
 impl LinkMap {
@@ -30,13 +31,25 @@ impl LinkMap {
         self.entries.get(&bgm_id).copied()
     }
 
+    /// 只返回唯一的反向映射；同一 AniList ID 对应多个 Bangumi 条目时
+    /// 无法判断是哪一季，返回 None 交给调用方决定如何展示。
+    pub fn unique_bgm_id(&self, anilist_id: i64) -> Option<i32> {
+        self.reverse.get(&anilist_id).copied().flatten()
+    }
+
     fn from_pairs<I>(pairs: I) -> Self
     where
         I: IntoIterator<Item = (i32, i64)>,
     {
-        Self {
-            entries: pairs.into_iter().collect(),
+        let entries: HashMap<i32, i64> = pairs.into_iter().collect();
+        let mut reverse = HashMap::<i64, Option<i32>>::new();
+        for (&bgm_id, &anilist_id) in &entries {
+            reverse
+                .entry(anilist_id)
+                .and_modify(|value| *value = None)
+                .or_insert(Some(bgm_id));
         }
+        Self { entries, reverse }
     }
 }
 
@@ -331,5 +344,14 @@ mod tests {
         assert_eq!(entries[0].anilist_id, Some(42));
         assert_eq!(entries[1].anilist_id, None);
         assert_eq!(entries[2].bgm_id, None);
+    }
+
+    #[test]
+    fn unique_reverse_lookup_rejects_ambiguous_anilist_ids() {
+        let map = LinkMap::from_pairs([(1, 42), (2, 43), (3, 43)]);
+
+        assert_eq!(map.get(1), Some(42));
+        assert_eq!(map.unique_bgm_id(42), Some(1));
+        assert_eq!(map.unique_bgm_id(43), None);
     }
 }

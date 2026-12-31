@@ -347,6 +347,14 @@ Item {
         bangumi.search(field.text, 0)
     }
 
+    function searchFor(keyword) {
+        var text = String(keyword || "").trim()
+        if (text.length === 0)
+            return
+        field.text = text
+        doSearch(false)
+    }
+
     function chooseHistory(keyword) {
         historyPopup.close()
         field.text = keyword

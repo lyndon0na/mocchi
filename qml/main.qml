@@ -86,6 +86,7 @@ ApplicationWindow {
     property int pageLift: theme.motionPageLift
     property real pageFadeFrom: 0
     property bool searchPageLoaded: false
+    property string pendingSearchQuery: ""
     property bool settingsPageLoaded: false
     property bool myAnimePageLoaded: false
     property bool downloadsPageLoaded: false
@@ -147,6 +148,19 @@ ApplicationWindow {
         setPageTransition(route, 2)
         subjectPage.subjectId = id
         route = 2
+    }
+
+    function openSearch(keyword) {
+        var text = String(keyword || "").trim()
+        if (text.length === 0)
+            return
+        root.pendingSearchQuery = text
+        if (root.route !== 1)
+            root.navigate(1)
+        if (searchPageLoader.item) {
+            searchPageLoader.item.searchFor(text)
+            root.pendingSearchQuery = ""
+        }
     }
 
     function goBack() {
@@ -543,6 +557,10 @@ ApplicationWindow {
                             item.height = Qt.binding(function () {
                                 return searchPageLoader.height
                             })
+                            if (root.pendingSearchQuery.length > 0) {
+                                item.searchFor(root.pendingSearchQuery)
+                                root.pendingSearchQuery = ""
+                            }
                         }
                     }
 
@@ -728,6 +746,7 @@ ApplicationWindow {
             active: root.route === 7
             windowActive: root.active
             onOpenSubject: function (id) { root.openSubject(id) }
+            onSearchRequested: function (title) { root.openSearch(title) }
         }
     }
 

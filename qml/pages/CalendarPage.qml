@@ -3,8 +3,8 @@ import io.mocchi 1.0
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// 新番更新表：AniList 发现本周与未来三周放送，bangumi-data 补固定档，
-// Bangumi 日历补中文名、封面与评分；按周一到周日铺开。
+// 新番更新表：AniList 发现本周实际放送，bangumi-data 补首播时间与固定档，
+// Bangumi 日历补中文名、封面与评分；不把下周开播的作品提前投到本周。
 Item {
     id: page
 
@@ -23,6 +23,7 @@ Item {
     property bool refreshSucceeded: false
 
     signal openSubject(int id)
+    signal searchRequested(string title)
 
     readonly property bool showNsfw: backend ? backend.showNsfw : true
     readonly property string errorText: bangumi ? bangumi.calendarError : ""
@@ -139,6 +140,8 @@ Item {
             meta.push(item.eps + " 集")
         if (meta.length > 0)
             lines.push(meta.join(" · "))
+        if (item.id < 0)
+            lines.push("Bangumi 未收录，点击搜索")
         return lines.join("\n")
     }
 
@@ -1096,7 +1099,13 @@ Item {
                                                             ToolTip.delay: 450
                                                             ToolTip.text: page.chipTooltip(entry)
 
-                                                            onClicked: page.openSubject(item.id)
+                                                            onClicked: {
+                                                                if (item.id > 0)
+                                                                    page.openSubject(item.id)
+                                                                else
+                                                                    page.searchRequested(
+                                                                        page.itemTitle(item))
+                                                            }
 
                                                             background: Rectangle {
                                                                 radius: 6

@@ -838,6 +838,21 @@ pub(crate) fn air_status_at(date: &str, eps: i32, today: &str) -> &'static str {
     }
 }
 
+/// 按每周一集推算的末集日期是否不早于 `cutoff`（含当天）。
+/// 日期或话数无法判断时返回 false。
+pub(crate) fn air_ends_on_or_after(date: &str, eps: i32, cutoff: &str) -> bool {
+    if eps <= 0 {
+        return false;
+    }
+    let Some(start) = parse_date_days(date) else {
+        return false;
+    };
+    let Some(cutoff) = parse_date_days(cutoff) else {
+        return false;
+    };
+    start + i64::from(eps - 1) * 7 >= cutoff
+}
+
 fn parse_date_days(text: &str) -> Option<i64> {
     let bytes = text.as_bytes();
     if bytes.len() < 10 || bytes[4] != b'-' || bytes[7] != b'-' {
@@ -1315,6 +1330,15 @@ mod tests {
         assert_eq!(air_status_at("2026-13-01", 12, "2026-11-16"), "upcoming");
         assert_eq!(air_status_at("2026-02-30", 12, "2026-11-16"), "upcoming");
         assert_eq!(air_status_at("2023-02-29", 12, "2026-11-16"), "upcoming");
+    }
+
+    #[test]
+    fn air_ends_on_or_after_checks_final_episode_date() {
+        assert!(air_ends_on_or_after("2026-10-07", 13, "2026-12-28"));
+        assert!(air_ends_on_or_after("2026-10-07", 13, "2026-12-30"));
+        assert!(!air_ends_on_or_after("2026-10-07", 13, "2026-12-31"));
+        assert!(!air_ends_on_or_after("2026-10-07", 0, "2026-12-28"));
+        assert!(!air_ends_on_or_after("bad", 13, "2026-12-28"));
     }
 
     #[test]
