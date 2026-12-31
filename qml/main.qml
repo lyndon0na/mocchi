@@ -67,17 +67,18 @@ ApplicationWindow {
     readonly property var appDownloads: downloads
     readonly property var appDanmaku: danmaku
 
-    // 0 继续 / 1 探索 / 2 详情 / 3 播放器 / 4 设置 / 5 追番 / 6 下载
+    // 0 继续 / 1 探索 / 2 详情 / 3 播放器 / 4 设置 / 5 追番 / 6 下载 / 7 新番
     property int route: 0
     property int previousRoute: 0
     property int detailReturnRoute: 0
     readonly property bool playerMode: route === 3
-    // StackLayout 不含播放器页：设置、追番、下载依次排在详情页之后。
+    // StackLayout 不含播放器页：设置、追番、下载、新番依次排在详情页之后。
     readonly property int sectionIndex: {
         switch (route) {
         case 4: return 3
         case 5: return 4
         case 6: return 5
+        case 7: return 6
         default: return Math.min(route, 2)
         }
     }
@@ -88,6 +89,7 @@ ApplicationWindow {
     property bool settingsPageLoaded: false
     property bool myAnimePageLoaded: false
     property bool downloadsPageLoaded: false
+    property bool calendarPageLoaded: false
     property bool playerPageLoaded: false
     property bool myAnimeWatchingPending: false
     property bool loginDialogLoaded: false
@@ -162,9 +164,10 @@ ApplicationWindow {
         switch (route) {
         case 0: return 0
         case 5: return 1
-        case 1: return 2
-        case 6: return 3
-        case 4: return 4
+        case 7: return 2
+        case 1: return 3
+        case 6: return 4
+        case 4: return 5
         default: return -1
         }
     }
@@ -614,6 +617,23 @@ ApplicationWindow {
                             })
                         }
                     }
+
+                    Loader {
+                        id: calendarPageLoader
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        active: root.route === 7 || root.calendarPageLoaded
+                        sourceComponent: calendarPageComponent
+                        onLoaded: {
+                            root.calendarPageLoaded = true
+                            item.width = Qt.binding(function () {
+                                return calendarPageLoader.width
+                            })
+                            item.height = Qt.binding(function () {
+                                return calendarPageLoader.height
+                            })
+                        }
+                    }
                 }
             }
         }
@@ -695,6 +715,19 @@ ApplicationWindow {
                 root.enterPlayer()
             }
             onPlayerRequested: root.enterPlayer()
+        }
+    }
+
+    Component {
+        id: calendarPageComponent
+
+        CalendarPage {
+            bangumi: root.appBangumi
+            backend: root.appBackend
+            theme: root.appTheme
+            active: root.route === 7
+            windowActive: root.active
+            onOpenSubject: function (id) { root.openSubject(id) }
         }
     }
 

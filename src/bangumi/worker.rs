@@ -4,18 +4,23 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::bangumi::airtime::{AirtimeRequest, AirtimeResolver};
+use crate::bangumi::airtime::{
+    local_week_bounds, local_weekday, AirtimeRequest, AirtimeResolver, MediaCandidate, WeekAirtime,
+    WeekAirtimeRequest, WeeklyAiringNode,
+};
 use crate::bangumi::api::{ApiError, BangumiClient, BrowseQuery};
 use crate::bangumi::auth::{AuthError, SessionManager, SessionView};
 use crate::bangumi::cache::Cache;
 use crate::bangumi::model::{
-    CalendarDay, CollectionCard, CommentItem, Episode, EpisodeItem, Page, SubjectCard,
-    SubjectCharacter, SubjectDetail, SubjectRecItem, SubjectRelationItem, SubjectSummary,
-    SubjectView, UserCollection,
+    air_status_at, local_date_from_unix, today_local_date, CalendarDay, CalendarSubject,
+    CollectionCard, CommentItem, Episode, EpisodeItem, Images, Page, Rating, ScheduleDay,
+    SubjectCard, SubjectCharacter, SubjectDetail, SubjectRecItem, SubjectRelationItem,
+    SubjectSummary, SubjectView, UserCollection, Weekday,
 };
 use crate::bangumi::on_deck::{
     build_backlog, build_on_deck_at, main_episodes, BacklogItem, OnDeckItem,
 };
+use crate::bangumi::schedule_catalog::{BangumiSchedule, BangumiScheduleMap};
 use crate::bangumi::snapshot::{
     subject_characters_key, subject_recs_key, subject_relations_key, CollectionSnapshot,
     ExploreFeed, ExploreSection, PendingEpisodeWatch, SnapshotStore, EXPLORE_MAX_STALE_SECS,
@@ -40,7 +45,10 @@ const COMMENT_TTL: Duration = Duration::from_secs(30 * 60);
 /// 角色 / 关联 / 推荐变化很慢，但角色与关联可能随 wiki 编辑更新，保留一天。
 const SUBJECT_EXTRAS_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const ON_DECK_EPISODE_TTL: Duration = Duration::from_secs(60 * 60);
+const CALENDAR_CACHE_KEY: &str = "calendar-v3";
 const CALENDAR_TTL: Duration = Duration::from_secs(6 * 60 * 60);
+/// 除了本周，还把未来三周有排期的作品放进同一张表，覆盖换季前后的新番。
+const CALENDAR_LOOKAHEAD_SECS: i64 = 21 * 24 * 60 * 60;
 const API_RETRY_ATTEMPTS: u32 = 3;
 const API_RETRY_BASE_DELAY: Duration = Duration::from_millis(800);
 
@@ -106,6 +114,10 @@ pub enum Command {
     Explore {
         generation: u64,
         sections: Vec<ExploreSection>,
+    },
+    Calendar {
+        generation: u64,
+        force: bool,
     },
     Collections {
         collection_type: i32,
@@ -247,6 +259,12 @@ pub enum Event {
         recent: Vec<SubjectCard>,
         season_top: Vec<SubjectCard>,
         recent_finished: Vec<SubjectCard>,
+        error: Option<String>,
+        final_event: bool,
+    },
+    Calendar {
+        generation: u64,
+        days: Option<Vec<ScheduleDay>>,
         error: Option<String>,
         final_event: bool,
     },
@@ -746,6 +764,89 @@ impl Worker {
         });
     }
 
+    /// 整周新番更新表：6 小时内复用缓存；过期或手动刷新时先展示旧表，
+    /// 网络失败保留旧表并附带错误，页面据此区分空态和刷新失败提示。
+    fn calendar(&mut self, generation: u64, force: bool) {
+        let cached = self
+            .cache
+            .load::<Vec<CalendarDay>>(CALENDAR_CACHE_KEY, CALENDAR_TTL);
+        if let Some(cached) = &cached {
+            if cached.fresh && !force {
+                self.emit_calendar(generation, Some(cached.data.as_slice()), None, true);
+                return;
+            }
+            self.emit_calendar(generation, Some(cached.data.as_slice()), None, false);
+        }
+        match retry_api(|| self.api.calendar()) {
+            Ok(days) if !days.is_empty() => {
+                let _ = self.cache.store(CALENDAR_CACHE_KEY, &days);
+                self.emit_calendar(generation, Some(days.as_slice()), None, true);
+            }
+            Ok(days) => {
+                if cached.is_none() {
+                    self.emit_calendar(generation, Some(days.as_slice()), None, true);
+                } else {
+                    self.emit(Event::Calendar {
+                        generation,
+                        days: None,
+                        error: None,
+                        final_event: true,
+                    });
+                }
+            }
+            Err(error) => {
+                let fallback_days = cached
+                    .as_ref()
+                    .map(|cached| cached.data.as_slice())
+                    .unwrap_or(&[]);
+                let schedule = self.schedule_days_with_airtimes(fallback_days, true);
+                let has_schedule = schedule.iter().any(|day| !day.items.is_empty());
+                self.emit(Event::Calendar {
+                    generation,
+                    days: has_schedule.then_some(schedule),
+                    error: Some(error.message),
+                    final_event: true,
+                });
+            }
+        }
+    }
+
+    fn emit_calendar(
+        &self,
+        generation: u64,
+        days: Option<&[CalendarDay]>,
+        error: Option<String>,
+        final_event: bool,
+    ) {
+        let schedule = days.map(|days| self.schedule_days_with_airtimes(days, final_event));
+        self.emit(Event::Calendar {
+            generation,
+            days: schedule,
+            error,
+            final_event,
+        });
+    }
+
+    fn schedule_days_with_airtimes(
+        &self,
+        days: &[CalendarDay],
+        allow_network: bool,
+    ) -> Vec<ScheduleDay> {
+        let Some((week_start, week_end)) = local_week_bounds(now_secs() as i64) else {
+            return schedule_days(&filter_active_calendar_days(days), &HashMap::new());
+        };
+        let nodes = self.airtime.week_nodes(week_start, week_end, allow_network);
+        let catalog = self.airtime.schedule_catalog(allow_network);
+        let schedule_source = discover_week_days(days, &nodes, &catalog, week_start, week_end);
+        let requests = calendar_airtime_requests(&schedule_source);
+        let airtimes = if allow_network {
+            self.airtime.resolve_week(week_start, week_end, &requests)
+        } else {
+            self.airtime.cached_week(week_start, week_end, &requests)
+        };
+        schedule_days(&schedule_source, &airtimes)
+    }
+
     fn collections(&mut self, collection_type: i32, offset: i32, generation: u64) {
         let username = self
             .sessions
@@ -849,7 +950,7 @@ impl Worker {
     fn calendar_ids(&mut self) -> Option<HashSet<i32>> {
         let cached = self
             .cache
-            .load::<Vec<CalendarDay>>("calendar", CALENDAR_TTL);
+            .load::<Vec<CalendarDay>>(CALENDAR_CACHE_KEY, CALENDAR_TTL);
         if let Some(cached) = &cached {
             if cached.fresh {
                 return calendar_id_set(&cached.data);
@@ -857,7 +958,7 @@ impl Worker {
         }
         match retry_api(|| self.api.calendar()) {
             Ok(days) if !days.is_empty() => {
-                let _ = self.cache.store("calendar", &days);
+                let _ = self.cache.store(CALENDAR_CACHE_KEY, &days);
                 calendar_id_set(&days)
             }
             Ok(_) => cached.and_then(|cached| calendar_id_set(&cached.data)),
@@ -2018,6 +2119,7 @@ fn run(receiver: Receiver<Command>, events: Arc<Mutex<Vec<Event>>>) {
                 generation,
                 sections,
             } => worker.explore(generation, sections),
+            Command::Calendar { generation, force } => worker.calendar(generation, force),
             Command::Collections {
                 collection_type,
                 offset,
@@ -2095,6 +2197,334 @@ fn calendar_id_set(days: &[CalendarDay]) -> Option<HashSet<i32>> {
     (!ids.is_empty()).then_some(ids)
 }
 
+fn calendar_subject_is_active(subject: &CalendarSubject, today: &str) -> bool {
+    match air_status_at(&subject.air_date, subject.eps, today) {
+        "airing" => true,
+        "upcoming" => {
+            let date = subject.air_date.as_str();
+            date.len() == 10
+                && date.as_bytes()[4] == b'-'
+                && date.as_bytes()[7] == b'-'
+                && date >= today
+        }
+        _ => false,
+    }
+}
+
+fn filter_active_calendar_days(days: &[CalendarDay]) -> Vec<CalendarDay> {
+    let today = today_local_date();
+    days.iter()
+        .map(|day| CalendarDay {
+            weekday: day.weekday.clone(),
+            items: day
+                .items
+                .iter()
+                .filter(|item| calendar_subject_is_active(item, &today))
+                .cloned()
+                .collect(),
+        })
+        .collect()
+}
+
+fn discover_week_days(
+    days: &[CalendarDay],
+    nodes: &[WeeklyAiringNode],
+    catalog: &BangumiScheduleMap,
+    week_start: i64,
+    week_end: i64,
+) -> Vec<CalendarDay> {
+    let metadata = days
+        .iter()
+        .flat_map(|day| day.items.iter())
+        .filter(|item| item.id > 0)
+        .map(|item| (item.id, item.clone()))
+        .collect::<HashMap<_, _>>();
+    let mut groups = (1..=7)
+        .map(|id| CalendarDay {
+            weekday: Weekday {
+                id,
+                cn: String::new(),
+            },
+            items: Vec::new(),
+        })
+        .collect::<Vec<_>>();
+    let lookahead_end = week_end.saturating_add(CALENDAR_LOOKAHEAD_SECS);
+    let mut selected = HashMap::<i64, &WeeklyAiringNode>::new();
+    for node in nodes {
+        let media_id = if node.media_id > 0 {
+            node.media_id
+        } else {
+            node.media.id
+        };
+        if media_id <= 0
+            || node.episode <= 0
+            || node.airing_at < week_start
+            || node.airing_at >= lookahead_end
+            || !is_weekly_media(node.media.format.as_deref())
+        {
+            continue;
+        }
+        let replace = match selected.get(&media_id) {
+            None => true,
+            Some(current) => {
+                let in_week = node.airing_at < week_end;
+                let current_in_week = current.airing_at < week_end;
+                if in_week != current_in_week {
+                    in_week
+                } else {
+                    node.airing_at < current.airing_at
+                }
+            }
+        };
+        if replace {
+            selected.insert(media_id, node);
+        }
+    }
+
+    let mut catalog_ids = catalog.keys().copied().collect::<Vec<_>>();
+    catalog_ids.sort_unstable();
+    let mut reverse = HashMap::<i64, i32>::new();
+    for &subject_id in &catalog_ids {
+        if subject_id <= 0 {
+            continue;
+        }
+        if let Some(entry) = catalog.get(&subject_id) {
+            if let Some(media_id) = entry.anilist_id.filter(|id| *id > 0) {
+                reverse.entry(media_id).or_insert(subject_id);
+            }
+        }
+    }
+
+    let mut ordered = selected.into_values().collect::<Vec<_>>();
+    ordered.sort_by_key(|node| (node.airing_at, node.media_id));
+    let mut seen = HashSet::new();
+    for node in ordered {
+        let media_id = if node.media_id > 0 {
+            node.media_id
+        } else {
+            node.media.id
+        };
+        let Some(&subject_id) = reverse.get(&media_id) else {
+            continue;
+        };
+        if !seen.insert(subject_id) {
+            continue;
+        }
+        let title_zh = catalog
+            .get(&subject_id)
+            .map(|entry| entry.title_zh.as_str())
+            .unwrap_or("");
+        let subject = metadata
+            .get(&subject_id)
+            .cloned()
+            .unwrap_or_else(|| calendar_subject_from_anilist(subject_id, &node.media, title_zh));
+        push_calendar_item(&mut groups, local_weekday(node.airing_at), subject);
+    }
+
+    for &subject_id in &catalog_ids {
+        if subject_id <= 0 || seen.contains(&subject_id) {
+            continue;
+        }
+        let Some(entry) = catalog.get(&subject_id) else {
+            continue;
+        };
+        if !is_weekly_kind(&entry.kind) {
+            continue;
+        }
+        let Some(begin) = entry
+            .begin
+            .or_else(|| (entry.start > 0).then_some(entry.start))
+        else {
+            continue;
+        };
+        if begin < week_start
+            || begin >= lookahead_end
+            || entry.end.is_some_and(|end| end < week_start)
+        {
+            continue;
+        }
+        let weekday = local_weekday(if entry.start > 0 { entry.start } else { begin });
+        let subject = metadata
+            .get(&subject_id)
+            .cloned()
+            .unwrap_or_else(|| calendar_subject_from_catalog(subject_id, entry));
+        push_calendar_item(&mut groups, weekday, subject);
+        seen.insert(subject_id);
+    }
+
+    let today = today_local_date();
+    for day in days {
+        if !(1..=7).contains(&day.weekday.id) {
+            continue;
+        }
+        for subject in &day.items {
+            if subject.id <= 0
+                || seen.contains(&subject.id)
+                || !calendar_subject_is_active(subject, &today)
+            {
+                continue;
+            }
+            push_calendar_item(&mut groups, day.weekday.id, subject.clone());
+            seen.insert(subject.id);
+        }
+    }
+    groups
+}
+
+fn push_calendar_item(days: &mut [CalendarDay], weekday: i32, subject: CalendarSubject) {
+    if !(1..=7).contains(&weekday) {
+        return;
+    }
+    days[(weekday - 1) as usize].items.push(subject);
+}
+
+fn is_weekly_media(format: Option<&str>) -> bool {
+    match format {
+        None => true,
+        Some(value) => matches!(value, "TV" | "TV_SHORT" | "ONA" | "OVA"),
+    }
+}
+
+fn is_weekly_kind(kind: &str) -> bool {
+    matches!(kind, "" | "tv" | "web" | "ova")
+}
+
+fn media_platform(format: Option<&str>) -> &'static str {
+    match format {
+        Some("TV" | "TV_SHORT") => "TV",
+        Some("ONA") => "WEB",
+        Some("OVA") => "OVA",
+        Some("MOVIE") => "剧场版",
+        Some("MUSIC") => "音乐",
+        _ => "",
+    }
+}
+
+fn catalog_platform(kind: &str) -> &'static str {
+    match kind {
+        "tv" => "TV",
+        "web" => "WEB",
+        "ova" => "OVA",
+        _ => "",
+    }
+}
+
+fn calendar_subject_from_anilist(
+    subject_id: i32,
+    media: &MediaCandidate,
+    title_zh: &str,
+) -> CalendarSubject {
+    let preferred = media.preferred_title().trim();
+    let translated = title_zh.trim();
+    let title = if translated.is_empty() {
+        preferred
+    } else {
+        translated
+    };
+    let original = if preferred.is_empty() {
+        title
+    } else {
+        preferred
+    };
+    let (large, medium) = media.cover_urls();
+    CalendarSubject {
+        id: subject_id,
+        subject_type: 2,
+        name: original.to_owned(),
+        name_cn: title.to_owned(),
+        air_date: media.start_date.date_text(),
+        eps: media.episodes.unwrap_or(0),
+        platform: media_platform(media.format.as_deref()).to_owned(),
+        images: Images {
+            large,
+            common: medium.clone(),
+            medium,
+            ..Images::default()
+        },
+        rating: Rating {
+            score: f64::from(media.average_score.unwrap_or_default()) / 10.0,
+            ..Rating::default()
+        },
+        nsfw: media.is_adult.unwrap_or(false),
+    }
+}
+
+fn calendar_subject_from_catalog(subject_id: i32, entry: &BangumiSchedule) -> CalendarSubject {
+    let original = entry.title.trim();
+    let translated = entry.title_zh.trim();
+    let title = if !translated.is_empty() {
+        translated
+    } else {
+        original
+    };
+    let anchor = entry
+        .begin
+        .or_else(|| (entry.start > 0).then_some(entry.start))
+        .unwrap_or_default();
+    CalendarSubject {
+        id: subject_id,
+        subject_type: 2,
+        name: if original.is_empty() {
+            title.to_owned()
+        } else {
+            original.to_owned()
+        },
+        name_cn: title.to_owned(),
+        air_date: local_date_from_unix(anchor),
+        eps: 0,
+        platform: catalog_platform(&entry.kind).to_owned(),
+        images: Images::default(),
+        rating: Rating::default(),
+        nsfw: false,
+    }
+}
+
+fn calendar_airtime_requests(days: &[CalendarDay]) -> Vec<WeekAirtimeRequest> {
+    let mut requests = Vec::new();
+    for day in days {
+        for item in &day.items {
+            if item.name.trim().is_empty() {
+                continue;
+            }
+            let year = item
+                .air_date
+                .get(0..4)
+                .and_then(|value| value.parse::<i32>().ok());
+            requests.push(WeekAirtimeRequest {
+                weekday: day.weekday.id,
+                request: AirtimeRequest {
+                    subject_id: item.id,
+                    title: item.name.clone(),
+                    year,
+                    episodes: item.eps,
+                },
+            });
+        }
+    }
+    requests
+}
+
+fn schedule_days(days: &[CalendarDay], airtimes: &HashMap<i32, WeekAirtime>) -> Vec<ScheduleDay> {
+    let mut days = days.iter().collect::<Vec<_>>();
+    days.sort_by_key(|day| day.weekday.id);
+    days.into_iter()
+        .map(|day| {
+            let mut items = day.items.iter().map(SubjectCard::from).collect::<Vec<_>>();
+            for item in &mut items {
+                if let Some(airtime) = airtimes.get(&item.id) {
+                    item.air_at = Some(airtime.air_at);
+                    item.air_episode = airtime.episode;
+                    item.air_this_week = airtime.air_this_week;
+                }
+            }
+            ScheduleDay {
+                weekday: day.weekday.clone(),
+                items,
+            }
+        })
+        .collect()
+}
+
 fn set_explore_section(feed: &mut ExploreFeed, section: ExploreSection, items: Vec<SubjectCard>) {
     match section {
         ExploreSection::Recent => feed.recent = items,
@@ -2152,6 +2582,8 @@ mod tests {
     use crate::bangumi::api::{BangumiClient, BrowseQuery};
     use crate::bangumi::auth::{SessionManager, StoredSession};
     use crate::bangumi::cache::Cache;
+    use crate::bangumi::model::{today_local_date, CalendarDay, CalendarSubject, Weekday};
+    use crate::bangumi::schedule_catalog::BangumiSchedule;
     use crate::bangumi::snapshot::{ExploreSection, PendingEpisodeWatch, SnapshotStore};
     use crate::bangumi::thumbnails::ThumbnailResolver;
     use crate::secret::MemoryStore;
@@ -2173,6 +2605,84 @@ mod tests {
         assert_eq!(super::season_for_date("bad"), None);
         assert_eq!(super::previous_season(2026, 1), (2025, 4));
         assert_eq!(super::previous_season(2026, 4), (2026, 3));
+    }
+
+    #[test]
+    fn discover_week_days_keeps_only_active_calendar_fallbacks() {
+        let today = today_local_date();
+        let old_date = local_date_days_ago(60).expect("old date");
+        let days = vec![CalendarDay {
+            weekday: Weekday {
+                id: 2,
+                ..Weekday::default()
+            },
+            items: vec![
+                CalendarSubject {
+                    id: 101,
+                    name: "仍在播".to_owned(),
+                    air_date: today,
+                    eps: 12,
+                    ..CalendarSubject::default()
+                },
+                CalendarSubject {
+                    id: 102,
+                    name: "已完结".to_owned(),
+                    air_date: old_date.clone(),
+                    eps: 1,
+                    ..CalendarSubject::default()
+                },
+                CalendarSubject {
+                    id: 103,
+                    name: "话数未知的旧条目".to_owned(),
+                    air_date: old_date,
+                    eps: 0,
+                    ..CalendarSubject::default()
+                },
+            ],
+        }];
+
+        let discovered = super::discover_week_days(
+            &days,
+            &[],
+            &std::collections::HashMap::new(),
+            0,
+            7 * 24 * 60 * 60,
+        );
+        let ids = discovered
+            .iter()
+            .flat_map(|day| day.items.iter())
+            .map(|item| item.id)
+            .collect::<Vec<_>>();
+
+        assert_eq!(ids, vec![101]);
+        assert_eq!(discovered[1].weekday.id, 2);
+    }
+
+    #[test]
+    fn discover_week_days_keeps_upcoming_catalog_without_nodes() {
+        let week_start = 1_800_000_000_i64;
+        let week_end = week_start + 7 * 24 * 60 * 60;
+        let start = week_start + 2 * 24 * 60 * 60;
+        let catalog = std::collections::HashMap::from([(
+            201,
+            BangumiSchedule {
+                begin: Some(start),
+                start,
+                period_secs: 7 * 24 * 60 * 60,
+                kind: "tv".to_owned(),
+                title: "下季新番".to_owned(),
+                ..BangumiSchedule::default()
+            },
+        )]);
+
+        let discovered = super::discover_week_days(&[], &[], &catalog, week_start, week_end);
+        let ids = discovered
+            .iter()
+            .flat_map(|day| day.items.iter())
+            .map(|item| item.id)
+            .collect::<Vec<_>>();
+
+        assert_eq!(ids, vec![201]);
     }
 
     #[test]
@@ -2367,6 +2877,145 @@ mod tests {
                 assert_eq!(season_top[0].platform, "TV");
                 assert_eq!(recent_finished.len(), 1);
                 assert_eq!(recent_finished[0].id, 401);
+            }
+            _ => panic!("unexpected event"),
+        }
+    }
+
+    #[test]
+    fn calendar_emits_week_cards_and_reuses_cache() {
+        let server = MockServer::start();
+        let calendar = server.mock(|when, then| {
+            when.method(GET).path("/p1/calendar");
+            then.status(200).json_body(serde_json::json!({
+                "5": [{
+                    "subject": {
+                        "id": 400,
+                        "type": 2,
+                        "name": "例のアニメ",
+                        "nameCN": "示例动画",
+                        "info": "12话 / 2999年1月5日 / 作者",
+                        "platform": {"type": "TV"},
+                        "images": {"common": "https://example.invalid/cal.jpg"},
+                        "rating": {"total": 42, "score": 7.8, "rank": 30}
+                    }
+                }]
+            }));
+        });
+        let (mut worker, events) = replay_worker(&server);
+
+        worker.calendar(1, false);
+        assert_eq!(calendar.calls(), 1);
+        let mut list = events.lock().expect("events");
+        let first = list.pop().expect("calendar event");
+        assert!(list.is_empty());
+        drop(list);
+        match first {
+            Event::Calendar {
+                generation,
+                days,
+                error,
+                final_event,
+            } => {
+                assert_eq!(generation, 1);
+                assert_eq!(error, None);
+                assert!(final_event);
+                let days = days.expect("days");
+                assert_eq!(days.len(), 7);
+                let day = days.iter().find(|day| day.weekday.id == 5).expect("friday");
+                let item = &day.items[0];
+                assert_eq!(item.id, 400);
+                assert_eq!(item.title, "示例动画");
+                assert_eq!(item.eps, 12);
+                assert_eq!(item.platform, "TV");
+                assert_eq!(item.score, 7.8);
+                assert_eq!(item.rank, 30);
+            }
+            _ => panic!("unexpected event"),
+        }
+
+        worker.calendar(2, false);
+        assert_eq!(calendar.calls(), 1);
+        let list = events.lock().expect("events");
+        assert_eq!(list.len(), 1);
+        match &list[0] {
+            Event::Calendar {
+                generation,
+                days,
+                final_event,
+                ..
+            } => {
+                assert_eq!(*generation, 2);
+                assert!(*final_event);
+                let days = days.as_ref().expect("days");
+                assert_eq!(days.len(), 7);
+                assert!(days
+                    .iter()
+                    .any(|day| day.weekday.id == 5 && !day.items.is_empty()));
+            }
+            _ => panic!("unexpected event"),
+        }
+        drop(list);
+        events.lock().expect("events").clear();
+
+        worker.calendar(3, true);
+        assert_eq!(calendar.calls(), 2);
+        let list = events.lock().expect("events");
+        assert_eq!(list.len(), 2);
+        assert!(list.iter().any(|event| matches!(
+            event,
+            Event::Calendar {
+                generation: 3,
+                final_event: false,
+                ..
+            }
+        )));
+        match list.last().expect("calendar final event") {
+            Event::Calendar {
+                generation,
+                days,
+                error,
+                final_event,
+            } => {
+                assert_eq!(*generation, 3);
+                assert!(error.is_none());
+                assert!(*final_event);
+                let days = days.as_ref().expect("days");
+                assert_eq!(days.len(), 7);
+                assert!(days
+                    .iter()
+                    .any(|day| day.weekday.id == 5 && !day.items.is_empty()));
+            }
+            _ => panic!("unexpected event"),
+        }
+    }
+
+    #[test]
+    fn calendar_reports_error_when_unavailable_without_cache() {
+        let server = MockServer::start();
+        let calendar = server.mock(|when, then| {
+            when.method(GET).path("/p1/calendar");
+            then.status(429)
+                .json_body(serde_json::json!({"title": "Too Many Requests"}));
+        });
+        let (mut worker, events) = replay_worker(&server);
+
+        worker.calendar(1, false);
+
+        calendar.assert();
+        let list = events.lock().expect("events");
+        assert_eq!(list.len(), 1);
+        match &list[0] {
+            Event::Calendar {
+                generation,
+                days,
+                error,
+                final_event,
+            } => {
+                assert_eq!(*generation, 1);
+                assert!(days.is_none());
+                assert!(error.is_some());
+                assert!(*final_event);
             }
             _ => panic!("unexpected event"),
         }

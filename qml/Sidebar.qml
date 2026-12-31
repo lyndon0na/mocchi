@@ -5,7 +5,7 @@ import QtQuick.Layouts
 
 // 紧凑图标 Rail 侧栏：固定 64px 宽，只显示图标和选中高亮。
 // 与主面板共用系统窗口底色，不画分隔线。
-// 上方分组：继续 / 追番 / 探索；下方固定：下载 / 设置。
+// 上方分组：继续 / 追番 / 新番 / 探索；下方固定：下载 / 设置。
 // 下载数量直接叠在下载图标的右上角，悬停图标时用 ToolTip 提示名称。
 Item {
     id: sidebar
@@ -21,12 +21,13 @@ Item {
     readonly property var navItems: [
         { label: "继续", route: 0, icon: "layout-grid" },
         { label: "追番", route: 5, icon: "heart" },
+        { label: "新番", route: 7, icon: "calendar" },
         { label: "探索", route: 1, icon: "compass" },
         { label: "下载", route: 6, icon: "download" },
         { label: "设置", route: 4, icon: "settings" }
     ]
-    readonly property var primaryNavItems: navItems.slice(0, 3)
-    readonly property var footerNavItems: navItems.slice(3)
+    readonly property var primaryNavItems: navItems.slice(0, 4)
+    readonly property var footerNavItems: navItems.slice(4)
 
     signal navigate(int index)
 

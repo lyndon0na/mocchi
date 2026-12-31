@@ -436,7 +436,7 @@ impl<T> Default for Page<T> {
     }
 }
 
-/// 日历按星期分组，与搜索分页的字段形状不同；这里只取探索页需要的数据。
+/// 日历按星期分组，与搜索分页的字段形状不同；保留新番更新表需要的卡片字段。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CalendarDay {
     #[serde(default)]
@@ -466,11 +466,33 @@ pub struct CalendarSubject {
     #[serde(default)]
     pub air_date: String,
     #[serde(default)]
+    pub eps: i32,
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
     pub images: Images,
     #[serde(default)]
     pub rating: Rating,
     #[serde(default)]
     pub nsfw: bool,
+}
+
+/// 新番更新表按星期展示的放送日；条目复用通用卡片结构，QML 不需要再映射字段。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ScheduleDay {
+    #[serde(default)]
+    pub weekday: Weekday,
+    #[serde(default)]
+    pub items: Vec<SubjectCard>,
+}
+
+impl From<&CalendarDay> for ScheduleDay {
+    fn from(day: &CalendarDay) -> Self {
+        Self {
+            weekday: day.weekday.clone(),
+            items: day.items.iter().map(SubjectCard::from).collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -507,6 +529,24 @@ pub struct SubjectCard {
     /// 日期或话数无法判断时为空串。
     #[serde(default)]
     pub air_status: String,
+    /// 本条动画在当前本机周内的放送时刻（Unix 秒）。只有新番更新表会填，
+    /// AniList 匹配不到时省略，页面归入「时间待定」。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub air_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub air_episode: i32,
+    /// 本周是否确实有一集在该 `air_at` 播出；false 表示只是按固定档期
+    /// 投回本周的时间轴位置，本周没有匹配到实际放送记录。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub air_this_week: bool,
+}
+
+fn is_zero_i32(value: &i32) -> bool {
+    *value == 0
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl From<&SubjectSummary> for SubjectCard {
@@ -533,6 +573,9 @@ impl From<&SubjectSummary> for SubjectCard {
             summary: subject.short_summary.clone(),
             nsfw: subject.nsfw,
             air_status,
+            air_at: None,
+            air_episode: 0,
+            air_this_week: false,
         }
     }
 }
@@ -545,7 +588,7 @@ impl From<&CalendarSubject> for SubjectCard {
             subject.name_cn.clone()
         };
         let date = subject.air_date.clone();
-        let air_status = air_status_at(&date, 0, &today_local_date()).to_owned();
+        let air_status = air_status_at(&date, subject.eps, &today_local_date()).to_owned();
         Self {
             id: subject.id,
             subject_type: subject.subject_type,
@@ -554,14 +597,17 @@ impl From<&CalendarSubject> for SubjectCard {
             title,
             cover: subject.images.card().to_owned(),
             score: subject.rating.score,
-            rank: 0,
+            rank: subject.rating.rank,
             date,
-            platform: String::new(),
-            eps: 0,
+            platform: subject.platform.clone(),
+            eps: subject.eps,
             collection_total: subject.rating.total,
             summary: String::new(),
             nsfw: subject.nsfw,
             air_status,
+            air_at: None,
+            air_episode: 0,
+            air_this_week: false,
         }
     }
 }
@@ -1038,8 +1084,10 @@ mod tests {
                     "name": "サンプル",
                     "name_cn": "",
                     "air_date": "2026-10-05",
+                    "eps": 12,
+                    "platform": "TV",
                     "images": {"common": "https://example.invalid/cal.jpg"},
-                    "rating": {"total": 42, "score": 7.8}
+                    "rating": {"total": 42, "score": 7.8, "rank": 123}
                 }]
             }]"#,
         )
@@ -1051,6 +1099,9 @@ mod tests {
         assert_eq!(card.cover, "https://example.invalid/cal.jpg");
         assert_eq!(card.score, 7.8);
         assert_eq!(card.date, "2026-10-05");
+        assert_eq!(card.eps, 12);
+        assert_eq!(card.platform, "TV");
+        assert_eq!(card.rank, 123);
         assert_eq!(card.collection_total, 42);
     }
 

@@ -251,6 +251,29 @@ impl BangumiExtLinker {
         }
     }
 
+    /// 只读已有的内存 / 磁盘映射，不发起网络请求。供新番更新表这类
+    /// 非关键路径做标题消歧，避免为了补一个筛选条件额外下载整份映射。
+    pub fn cached_snapshot(&self) -> Option<Arc<LinkMap>> {
+        if !self.enabled {
+            return None;
+        }
+        if let Some(cached) = self
+            .cached
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+        {
+            return Some(Arc::clone(&cached.map));
+        }
+        let disk = self
+            .cache
+            .load::<StoredMap>(MAP_CACHE_KEY, Duration::ZERO)?;
+        let age_secs = disk.age_secs;
+        let map = Arc::new(LinkMap::from_pairs(disk.data.entries.into_iter()));
+        self.remember(Arc::clone(&map), now_secs().saturating_sub(age_secs));
+        Some(map)
+    }
+
     fn remember(&self, map: Arc<LinkMap>, now: u64) {
         *self
             .cached

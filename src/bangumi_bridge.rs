@@ -65,6 +65,10 @@ pub mod qobject {
         #[qproperty(bool, explore_busy, cxx_name = "exploreBusy", READ, NOTIFY = changed)]
         #[qproperty(bool, explore_loaded, cxx_name = "exploreLoaded", READ, NOTIFY = changed)]
         #[qproperty(QString, explore_error, cxx_name = "exploreError", READ, NOTIFY = changed)]
+        #[qproperty(QString, calendar_json, cxx_name = "calendarJson", READ, NOTIFY = changed)]
+        #[qproperty(bool, calendar_busy, cxx_name = "calendarBusy", READ, NOTIFY = changed)]
+        #[qproperty(bool, calendar_loaded, cxx_name = "calendarLoaded", READ, NOTIFY = changed)]
+        #[qproperty(QString, calendar_error, cxx_name = "calendarError", READ, NOTIFY = changed)]
         #[qproperty(QString, collections_json, cxx_name = "collectionsJson", READ, NOTIFY = changed)]
         #[qproperty(i32, collections_total, cxx_name = "collectionsTotal", READ, NOTIFY = changed)]
         #[qproperty(i32, collections_offset, cxx_name = "collectionsOffset", READ, NOTIFY = changed)]
@@ -139,6 +143,14 @@ pub mod qobject {
 
         #[qinvokable]
         fn explore(self: Pin<&mut Self>, sections: QString);
+
+        #[qinvokable]
+        #[cxx_name = "loadCalendar"]
+        fn load_calendar(self: Pin<&mut Self>);
+
+        #[qinvokable]
+        #[cxx_name = "refreshCalendar"]
+        fn refresh_calendar(self: Pin<&mut Self>);
 
         #[qinvokable]
         #[cxx_name = "browse"]
@@ -304,6 +316,10 @@ pub struct BangumiRust {
     explore_loaded: bool,
     explore_error: QString,
     explore_pending_sections: Vec<ExploreSection>,
+    calendar_json: QString,
+    calendar_busy: bool,
+    calendar_loaded: bool,
+    calendar_error: QString,
     show_nsfw: bool,
     collections_json: QString,
     collections_total: i32,
@@ -365,6 +381,7 @@ pub struct BangumiRust {
     search_generation: u64,
     browse_generation: u64,
     explore_generation: u64,
+    calendar_generation: u64,
     collections_generation: u64,
     subject_generation: u64,
     episodes_generation: u64,
@@ -500,6 +517,10 @@ impl Default for BangumiRust {
             explore_loaded: false,
             explore_error: QString::default(),
             explore_pending_sections: Vec::new(),
+            calendar_json: QString::from("[]"),
+            calendar_busy: false,
+            calendar_loaded: false,
+            calendar_error: QString::default(),
             show_nsfw,
             collections_json: QString::from(collections_json.as_str()),
             collections_total,
@@ -558,6 +579,7 @@ impl Default for BangumiRust {
             search_generation: 0,
             browse_generation: 0,
             explore_generation: 0,
+            calendar_generation: 0,
             collections_generation: 0,
             subject_generation: 0,
             episodes_generation: 0,
@@ -618,6 +640,17 @@ impl BangumiRust {
             generation: self.explore_generation,
             sections,
         });
+    }
+
+    fn request_calendar(&mut self, force: bool) {
+        if self.calendar_busy {
+            return;
+        }
+        self.calendar_generation = self.calendar_generation.wrapping_add(1);
+        let generation = self.calendar_generation;
+        self.calendar_busy = true;
+        self.calendar_error = QString::default();
+        self.enqueue(Command::Calendar { generation, force });
     }
 
     /// 切到条目时先用本地缓存填充角色 / 关联 / 推荐，避免等待网络回包。
@@ -1741,6 +1774,22 @@ impl qobject::Bangumi {
         self.as_mut().notify();
     }
 
+    pub fn load_calendar(mut self: Pin<&mut Self>) {
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.request_calendar(false);
+        }
+        self.as_mut().notify();
+    }
+
+    pub fn refresh_calendar(mut self: Pin<&mut Self>) {
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.request_calendar(true);
+        }
+        self.as_mut().notify();
+    }
+
     pub fn browse(
         mut self: Pin<&mut Self>,
         region: QString,
@@ -2681,6 +2730,28 @@ impl qobject::Bangumi {
                         if final_event {
                             rust.explore_busy = false;
                             rust.start_next_explore();
+                        }
+                    }
+                    if final_event {
+                        rust.finish_one();
+                    }
+                }
+                Event::Calendar {
+                    generation,
+                    days,
+                    error,
+                    final_event,
+                } => {
+                    if generation == rust.calendar_generation {
+                        if let Some(days) = days {
+                            rust.calendar_json = json_qstring(&days);
+                        }
+                        if final_event {
+                            rust.calendar_busy = false;
+                            rust.calendar_loaded = true;
+                            rust.calendar_error = error
+                                .map(|message| QString::from(message.as_str()))
+                                .unwrap_or_default();
                         }
                     }
                     if final_event {

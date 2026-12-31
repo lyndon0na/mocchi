@@ -27,7 +27,7 @@
 
 Mocchi 是一款仅面向 Linux + Wayland 的 Bangumi 追番客户端。界面使用 Qt Quick，业务层使用 Rust，播放由进程内 libmpv 承担；视频经 Wayland subsurface 直接合成。
 
-- **Bangumi**：探索、搜索、收藏、详情、剧集进度、评分与短评回写；放送日历与观看历史共同生成待看列表。
+- **Bangumi**：探索、搜索、收藏、详情、剧集进度、评分与短评回写；新番更新表汇总每周全部在播动画；放送日历与观看历史共同生成待看列表。
 - **多源与播放**：聚合 AniBT、AnimeGarden、Mikan、动漫花园、Nyaa，并支持 Kazumi 规则与 Animeko 订阅；磁力优先 PikPak 秒传，失败回退 BT；流媒体线路按实测码率与失败记录动态评分，播放使用内嵌 libmpv 与 Anime4K。
 - **弹幕**：直连 Bilibili 与巴哈姆特動畫瘋，按 Bangumi 条目与集数自动匹配（优先 `bangumi-data` 站点映射）；两个来源可独立开关，同时开启时并行请求、汇总显示并去重；支持按集手动匹配、搜索并手动选择作品标题（按条目记忆）、时间偏移、样式、屏蔽词与本地缓存，不依赖弹弹play开放平台 AppId。详见 [`docs/danmaku.md`](docs/danmaku.md)。
 - **下载与缓存**：BT 按需下载当前集，退出播放器后继续后台下载、续传和做种；支持带宽限制与 peer 黑名单。

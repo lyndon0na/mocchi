@@ -55,7 +55,7 @@ mocchi-source   mocchi-pikpak   mocchi-bt   mocchi-danmaku
 | --- | --- |
 | `src/main.rs` | 创建 `QGuiApplication`，加载 `qrc:/qt/qml/io/mocchi/qml/main.qml`，安装日志与图片缓存 |
 | `src/cxxqt_object.rs` | `Player` QObject：播放状态、选源计划、BT/PikPak 编排、历史与偏好 |
-| `src/bangumi_bridge.rs` | `Bangumi` QObject：登录、搜索、探索、收藏、详情、剧集、详情扩展模块、首页待看 |
+| `src/bangumi_bridge.rs` | `Bangumi` QObject：登录、搜索、探索、新番更新表、收藏、详情、剧集、详情扩展模块、首页待看 |
 | `src/source_bridge.rs` | `Source` QObject：按番剧 ID / 集数 / 标题搜索资源，管理 Kazumi 插件与 Animeko 订阅 |
 | `src/kazumi_plugins.rs` | Kazumi 规则插件本地持久化 |
 | `src/source_subscriptions.rs` | Animeko 订阅本地持久化（地址、快照与源开关） |
@@ -71,7 +71,8 @@ mocchi-source   mocchi-pikpak   mocchi-bt   mocchi-danmaku
 | `src/bangumi/worker.rs` | 单线程 Bangumi worker：网络、缓存、快照、写回与重试 |
 | `src/bangumi/on_deck.rs` | 首页「待看 / 等更新 / 继续」的纯计算 |
 | `src/bangumi/page.rs` | 分页合并：按 id 去重、推进 offset、计算 `hasMore` |
-| `src/bangumi/airtime.rs` | BangumiExtLinker 映射 + AniList 放送时刻 |
+| `src/bangumi/airtime.rs` | BangumiExtLinker 映射 + AniList 单条 / 整周放送时刻 |
+| `src/bangumi/schedule_catalog.rs` | `bangumi-data` 固定放送周期目录、下载与 7 天缓存 |
 | `src/pikpak/worker.rs` | 单线程 PikPak 服务：账号会话、播放取链、刷新直链 |
 | `src/pikpak/stream.rs` | PikPak 本地多连接 Range 代理 |
 | `src/player/embed/` | 进程内 libmpv、Wayland 代理、视频帧、字幕与 Anime4K |
@@ -154,7 +155,7 @@ QML 搜索 / 探索 / 详情 / 追番
 
 几个约定：
 
-- 读缓存优先：探索、详情、剧集、吐槽、放送日历与详情扩展模块（角色 / 关联 / 推荐）都有 TTL；
+- 读缓存优先：探索、新番更新表、详情、剧集、吐槽、放送日历与详情扩展模块（角色 / 关联 / 推荐）都有 TTL；
   过期数据可以先展示再后台刷新；探索首屏和首页待看还会在启动时同步恢复本地快照。
 - 启动时 `hydrateLocal` 只读本地快照，不联网、不读钥匙串；真正需要账号时才
   校验会话。
@@ -163,7 +164,11 @@ QML 搜索 / 探索 / 详情 / 追番
 - 首页待看由 `on_deck` 纯函数根据在看收藏、收藏进度、放送日历与剧集计算，
   不在 QML 里重复业务规则。
 - 放送时刻优先用 BangumiExtLinker 的 `bgm_id -> anilist_id` 映射，再按标题、
-  年份与集数校验；失败才退回 AniList 标题搜索。映射和整季时刻都落缓存。
+  年份与集数校验；失败才退回 AniList 标题搜索。映射和整季时刻都落缓存。新番
+  更新表由 AniList `airingSchedules` 主动发现本周与未来三周的放送，`bangumi-data`
+  提供 AniList ↔ Bangumi 映射、中文标题和固定档期，Bangumi 日历补充元数据并
+  并入未被覆盖且尚未完结的当前条目；已完结条目过滤。Bangumi 日历失败时仍用
+  AniList 与 `bangumi-data` 展示排期，无法确定时刻的条目按星期留在「待定」区。
 
 ### 5.2 搜源
 

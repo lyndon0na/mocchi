@@ -994,6 +994,8 @@ impl BangumiClient {
                                 name: subject.name,
                                 name_cn: subject.name_cn,
                                 air_date: subject.date.unwrap_or_default(),
+                                eps: subject.eps,
+                                platform: subject.platform,
                                 images: subject.images,
                                 rating: subject.rating.unwrap_or_default(),
                                 nsfw: subject.nsfw,
@@ -1873,6 +1875,7 @@ mod tests {
                         "name": "例のアニメ",
                         "nameCN": "示例动画",
                         "info": "12话 / 2026年10月5日 / 作者",
+                        "platform": {"type": "TV"},
                         "images": {"common": "https://example.invalid/cal.jpg"},
                         "rating": {"total": 42, "score": 7.8}
                     }
@@ -1887,6 +1890,8 @@ mod tests {
         assert_eq!(days[0].weekday.cn, "星期五");
         assert_eq!(days[0].items[0].subject_type, 2);
         assert_eq!(days[0].items[0].air_date, "2026-10-05");
+        assert_eq!(days[0].items[0].eps, 12);
+        assert_eq!(days[0].items[0].platform, "TV");
         assert_eq!(days[0].items[0].rating.score, 7.8);
     }
 

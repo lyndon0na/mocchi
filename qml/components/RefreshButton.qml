@@ -8,6 +8,7 @@ Button {
     property var theme
     property bool busy: false
     property bool succeeded: false
+    property string subject: "收藏"
 
     implicitWidth: 32
     implicitHeight: 32
@@ -15,13 +16,15 @@ Button {
     focusPolicy: Qt.NoFocus
     hoverEnabled: true
 
-    Accessible.name: control.busy ? "正在刷新收藏"
-        : control.succeeded ? "收藏已更新" : "刷新收藏"
+    Accessible.name: control.busy ? "正在刷新" + control.subject
+        : control.succeeded ? control.subject + "已更新"
+        : "刷新" + control.subject
     Accessible.role: Accessible.Button
 
     ToolTip.visible: hovered && enabled
-    ToolTip.text: control.busy ? "正在刷新收藏…"
-        : control.succeeded ? "收藏已更新" : "刷新收藏"
+    ToolTip.text: control.busy ? "正在刷新" + control.subject + "…"
+        : control.succeeded ? control.subject + "已更新"
+        : "刷新" + control.subject
     ToolTip.delay: 700
 
     contentItem: Item {

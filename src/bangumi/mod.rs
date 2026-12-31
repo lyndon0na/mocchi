@@ -6,6 +6,7 @@ pub mod ext_linker;
 pub mod model;
 pub mod on_deck;
 pub mod page;
+mod schedule_catalog;
 pub mod snapshot;
 pub mod thumbnails;
 pub mod worker;

@@ -4,6 +4,7 @@ use qt_build_utils::QResourceFile;
 const QML_FILES: &[&str] = &[
     "qml/main.qml",
     "qml/Sidebar.qml",
+    "qml/pages/CalendarPage.qml",
     "qml/pages/DownloadsPage.qml",
     "qml/pages/LibraryPage.qml",
     "qml/pages/MyAnimePage.qml",
@@ -18,6 +19,7 @@ const QML_FILES: &[&str] = &[
     "qml/dialogs/LoginDialog.qml",
     "qml/dialogs/PikPakLoginDialog.qml",
     "qml/components/AirStatusBadge.qml",
+    "qml/components/AiringScheduleSkeleton.qml",
     "qml/components/ChipTab.qml",
     "qml/components/ChipTabBar.qml",
     "qml/components/ContinueSkeleton.qml",
