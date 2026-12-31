@@ -128,6 +128,7 @@ pub mod qobject {
         #[qproperty(QString, sources_json, cxx_name = "sourcesJson", READ, NOTIFY = changed)]
         #[qproperty(bool, auto_exhausted, cxx_name = "autoExhausted", READ, NOTIFY = changed)]
         #[qproperty(QString, resource_name, cxx_name = "resourceName", READ, NOTIFY = changed)]
+        #[qproperty(QString, playback_stage, cxx_name = "playbackStage", READ, NOTIFY = changed)]
         type Player = super::PlayerRust;
 
         #[qsignal]
@@ -537,6 +538,7 @@ pub struct PlayerRust {
     /// 当前 PikPak 播放的本地多连接串流；换源/停止时随手丢掉。
     pikpak_proxy: Option<RangeProxy>,
     playback_source: String,
+    playback_stage: QString,
     context_subject_id: i32,
     context_episode: f64,
     context_source_episode: i32,
@@ -669,6 +671,7 @@ impl Default for PlayerRust {
             pikpak_generation: 0,
             pikpak_proxy: None,
             playback_source: String::new(),
+            playback_stage: QString::default(),
             context_subject_id: 0,
             context_episode: 0.0,
             context_source_episode: 0,
@@ -989,6 +992,11 @@ impl PlayerRust {
         self.context_episode_label = QString::from(meta.episode_label.as_str());
         self.resource_name = QString::from(resource_name.as_str());
         self.playback_source = start.playback_source.to_owned();
+        self.playback_stage = match meta.source_kind() {
+            SourceKind::Stream => QString::from("stream"),
+            SourceKind::Magnet | SourceKind::Torrent | SourceKind::PikPak => QString::from("bt"),
+            SourceKind::Local => QString::default(),
+        };
         self.local_cache_complete = start.local_cache_complete;
         self.playing = false;
         self.paused = false;
@@ -1340,6 +1348,8 @@ impl PlayerRust {
                     "iconUrl": candidate.icon_url,
                     "channel": candidate.channel,
                     "detail": candidate.detail,
+                    "preferred": candidate.preferred,
+                    "demoted": candidate.demoted,
                     "active": if plan.preview {
                         playing_source.as_deref() == Some(candidate.source.as_str())
                     } else {
@@ -4105,6 +4115,7 @@ impl qobject::Player {
             rust.pikpak_proxy.take();
             rust.clear_auto();
             rust.playback_source.clear();
+            rust.playback_stage = QString::default();
             rust.file_name = QString::default();
             finished
         };

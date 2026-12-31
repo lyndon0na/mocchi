@@ -37,22 +37,36 @@ pub struct PlannedSource {
     pub prefer_pikpak: bool,
     /// 这条候选在种子 / 磁力里对应的集号。
     pub episode: Option<u32>,
+    /// 是否属于当前番剧上次成功播放的流媒体来源。
+    pub preferred: bool,
+    /// 连续失败后是否降到候选末尾，只在当前番剧内生效。
+    pub demoted: bool,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct PlanPreferences {
     pub subject_id: i32,
     pub priority: PlaybackPriority,
+    pub preferred_stream_source: Option<String>,
+    pub preferred_stream_channel: Option<String>,
     pub stream_scores: Vec<StreamScoreView>,
 }
 
 impl PlanPreferences {
     pub fn configured(subject_id: i32) -> Self {
         let prefs = SourcePrefsStore::new();
+        Self::for_subject(subject_id, prefs.prefs().playback_priority)
+    }
+
+    pub fn for_subject(subject_id: i32, priority: PlaybackPriority) -> Self {
+        let scores = StreamScoreStore::new();
+        let preferred = scores.preferred_route(subject_id);
         Self {
             subject_id,
-            priority: prefs.prefs().playback_priority,
-            stream_scores: StreamScoreStore::new().views(),
+            priority,
+            preferred_stream_source: preferred.as_ref().map(|(source, _)| source.clone()),
+            preferred_stream_channel: preferred.map(|(_, channel)| channel),
+            stream_scores: scores.views(),
         }
     }
 }
@@ -110,6 +124,11 @@ pub fn from_releases_with_preferences(
     let mut stream_key_counts: HashMap<String, usize> = HashMap::new();
     let mut non_stream_count = 0usize;
     let mut entries: Vec<Candidate> = Vec::new();
+    let preferred_stream_source = preferences
+        .preferred_stream_source
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("");
     for (original_index, release) in releases.iter().enumerate() {
         let is_stream = release.stream.is_some();
         if !is_stream && non_stream_count >= limit {
@@ -192,6 +211,11 @@ pub fn from_releases_with_preferences(
             .unwrap_or("")
             .to_owned();
         let detail = stream.map(|_| stream_detail(release)).unwrap_or_default();
+        let preferred = is_stream
+            && !group_key.is_empty()
+            && group_key == preferred_stream_source;
+        let demoted = is_stream
+            && stream_route_recently_demoted(&group_key, &channel, preferences);
         entries.push(Candidate {
             is_stream,
             score: release.score,
@@ -209,6 +233,8 @@ pub fn from_releases_with_preferences(
                 detail,
                 episode: EpisodeRef::from_optional(release.episode, release.source_episode)
                     .source_number(),
+                preferred,
+                demoted,
             },
         });
     }
@@ -234,6 +260,14 @@ pub fn from_releases_with_preferences(
                 });
             group_buckets[bucket].1.push(index);
         }
+        for (_, indices) in &mut group_buckets {
+            indices.sort_by(|left, right| {
+                compare_candidates(&entries[*left], &entries[*right], preferences)
+            });
+        }
+        group_buckets.sort_by(|(_, left), (_, right)| {
+            compare_candidates(&entries[left[0]], &entries[right[0]], preferences)
+        });
         let mut selected = HashSet::new();
         let mut cursor = 0usize;
         let mut remaining = stream_limit;
@@ -276,6 +310,11 @@ fn compare_candidates(
     right: &Candidate,
     preferences: &PlanPreferences,
 ) -> Ordering {
+    let demoted_order = left.plan.demoted.cmp(&right.plan.demoted);
+    if demoted_order != Ordering::Equal {
+        return demoted_order;
+    }
+
     let type_order = match preferences.priority {
         PlaybackPriority::StreamFirst => right.is_stream.cmp(&left.is_stream),
         PlaybackPriority::BtFirst => left.is_stream.cmp(&right.is_stream),
@@ -284,10 +323,42 @@ fn compare_candidates(
         return type_order;
     }
 
+    let preferred_order = right.plan.preferred.cmp(&left.plan.preferred);
+    if preferred_order != Ordering::Equal {
+        return preferred_order;
+    }
     right
         .adjusted_score(preferences)
         .cmp(&left.adjusted_score(preferences))
+        .then_with(|| {
+            preferred_channel(right, preferences).cmp(&preferred_channel(left, preferences))
+        })
         .then_with(|| left.original_index.cmp(&right.original_index))
+}
+
+fn preferred_channel(candidate: &Candidate, preferences: &PlanPreferences) -> bool {
+    candidate.is_stream
+        && candidate.plan.preferred
+        && preferences
+            .preferred_stream_channel
+            .as_deref()
+            .is_some_and(|channel| !channel.is_empty() && candidate.plan.channel == channel)
+}
+
+fn stream_route_recently_demoted(
+    group_key: &str,
+    channel: &str,
+    preferences: &PlanPreferences,
+) -> bool {
+    preferences
+        .stream_scores
+        .iter()
+        .find(|score| {
+            score.subject_id == preferences.subject_id
+                && score.source_ref == group_key
+                && score.channel == channel
+        })
+        .is_some_and(StreamScoreView::is_recently_demoted)
 }
 
 fn stream_bonus(group_key: &str, channel: &str, preferences: &PlanPreferences) -> i32 {
@@ -700,6 +771,7 @@ mod tests {
                 resolution: "1080p".to_owned(),
                 updated_at: 1,
             }],
+            ..PlanPreferences::default()
         };
 
         let sources = from_releases_with_preferences(&releases, 10, 10, &preferences);
@@ -731,6 +803,7 @@ mod tests {
                 resolution: "1080p".to_owned(),
                 updated_at: 1,
             }],
+            ..PlanPreferences::default()
         };
 
         let sources = from_releases_with_preferences(&releases, 10, 10, &preferences);
@@ -762,10 +835,79 @@ mod tests {
                 resolution: "1080p".to_owned(),
                 updated_at: 1,
             }],
+            ..PlanPreferences::default()
         };
 
         let sources = from_releases_with_preferences(&releases, 10, 10, &preferences);
         assert_eq!(sources[0].group_key, "sub:test:a");
         assert_eq!(sources[1].group_key, "sub:test:b");
+    }
+
+    #[test]
+    fn preferred_stream_source_outranks_a_higher_ranked_alternative() {
+        let mut preferred = stream_release("sub:test:a", "line-a");
+        preferred.score = 0;
+        let mut alternative = stream_release("sub:test:b", "line-b");
+        alternative.score = 100;
+        let preferences = PlanPreferences {
+            subject_id: 1001,
+            priority: PlaybackPriority::StreamFirst,
+            preferred_stream_source: Some("sub:test:a".to_owned()),
+            preferred_stream_channel: Some("line-a".to_owned()),
+            ..PlanPreferences::default()
+        };
+
+        let sources = from_releases_with_preferences(
+            &[preferred, alternative],
+            10,
+            10,
+            &preferences,
+        );
+
+        assert_eq!(sources[0].group_key, "sub:test:a");
+        assert!(sources[0].preferred);
+        assert_eq!(sources[1].group_key, "sub:test:b");
+    }
+
+    #[test]
+    fn twice_failed_route_is_demoted_to_the_end_even_when_preferred() {
+        let mut preferred = stream_release("sub:test:a", "line-a");
+        preferred.score = 100;
+        let alternative = stream_release("sub:test:b", "line-b");
+        let preferences = PlanPreferences {
+            subject_id: 1001,
+            priority: PlaybackPriority::StreamFirst,
+            preferred_stream_source: Some("sub:test:a".to_owned()),
+            preferred_stream_channel: Some("line-a".to_owned()),
+            stream_scores: vec![StreamScoreView {
+                subject_id: 1001,
+                source_ref: "sub:test:a".to_owned(),
+                channel: "line-a".to_owned(),
+                bitrate_kbps: 8_000.0,
+                score: 75.0,
+                bitrate_bonus: 10,
+                failure_penalty: -30,
+                bonus: -20,
+                plays: 2,
+                failures: 2,
+                consecutive_failures: 2,
+                resolution: "1080p".to_owned(),
+                updated_at: 2,
+            }],
+            ..PlanPreferences::default()
+        };
+
+        let sources = from_releases_with_preferences(
+            &[preferred, alternative],
+            10,
+            10,
+            &preferences,
+        );
+
+        assert_eq!(sources[0].group_key, "sub:test:b");
+        assert!(!sources[0].demoted);
+        assert_eq!(sources[1].group_key, "sub:test:a");
+        assert!(sources[1].preferred);
+        assert!(sources[1].demoted);
     }
 }

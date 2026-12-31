@@ -30,7 +30,6 @@ use crate::source_plan::{self, PlanPreferences};
 use crate::source_prefs::{PlaybackPriority, SourcePrefs};
 use crate::source_subscriptions::{self, save_records, subscription_id, SubscriptionRecord};
 use crate::stream_registry::{publish_registry, RegisteredSource};
-use crate::stream_scores::StreamScoreStore;
 
 const CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 const CACHE_LIMIT: usize = 64;
@@ -446,11 +445,10 @@ impl SourceRust {
     }
 
     fn plan_preferences(&self) -> PlanPreferences {
-        PlanPreferences {
-            subject_id: self.subject_id,
-            priority: PlaybackPriority::parse(&self.playback_priority.to_string()),
-            stream_scores: StreamScoreStore::new().views(),
-        }
+        PlanPreferences::for_subject(
+            self.subject_id,
+            PlaybackPriority::parse(&self.playback_priority.to_string()),
+        )
     }
 }
 
@@ -948,6 +946,8 @@ fn candidate_preview_json(releases: &[Release], preferences: &PlanPreferences) -
                 "iconUrl": candidate.icon_url,
                 "channel": candidate.channel,
                 "detail": candidate.detail,
+                "preferred": candidate.preferred,
+                "demoted": candidate.demoted,
                 "active": false,
             })
         })

@@ -66,6 +66,8 @@ Item {
     property string autoSearchStage: ""
     property bool autoPlaybackReached: false
     property bool autoSyncingBackend: false
+    property bool autoAggregationReady: false
+    property string autoPreferredStage: ""
     // 只拉候选资源给播放器面板换源用，不自动开播。
     property bool sourceListPending: false
     property var sourceListRequest: null
@@ -654,13 +656,17 @@ Item {
         }
     }
 
-    function startAutoPlay(number, sourceNumber, label, titles, episodeId, meta, episodeType) {
+    function startAutoPlay(number, sourceNumber, label, titles, episodeId, meta, episodeType,
+                           preferredStage) {
         var cancelPending = autoPlayPending || sourceListPending
         autoPlayPending = false
         autoStarted = false
         autoPrimaryStage = ""
         autoSearchStage = ""
         autoPlaybackReached = false
+        autoPreferredStage = preferredStage === "stream" || preferredStage === "bt"
+            ? preferredStage : ""
+        resetAutoAggregation()
         sourceListPending = false
         sourceListRequest = null
         if (cancelPending && source)
@@ -761,12 +767,24 @@ Item {
     }
 
     function preferredAutoStage() {
+        if (autoPreferredStage === "stream" || autoPreferredStage === "bt")
+            return autoPreferredStage
         return source && String(source.playbackPriority || "") === "stream_first"
             ? "stream" : "bt"
     }
 
+    function currentPlaybackStage() {
+        var stage = backend ? String(backend.playbackStage || "") : ""
+        return stage === "stream" || stage === "bt" ? stage : ""
+    }
+
     function autoStageLabel(stage) {
         return stage === "stream" ? "流媒体线路" : "BT 资源"
+    }
+
+    function resetAutoAggregation() {
+        autoAggregationTimer.stop()
+        autoAggregationReady = false
     }
 
     function resetAutoFlow() {
@@ -776,6 +794,8 @@ Item {
         autoSearchStage = ""
         autoPlaybackReached = false
         autoSyncingBackend = false
+        autoPreferredStage = ""
+        resetAutoAggregation()
     }
 
     function finishAutoFlowSuccess() {
@@ -799,6 +819,7 @@ Item {
         autoPlayPending = true
         autoStarted = false
         autoPlaybackReached = false
+        resetAutoAggregation()
         autoSearchStage = stage
         sourceListPending = false
         sourceListRequest = null
@@ -869,6 +890,16 @@ Item {
         var request = episodeRequest
         var candidates = parseItems(source.releasesJson)
         if (autoPlayPending && !autoStarted && candidates.length > 0) {
+            var previewCandidates = parseItems(source.candidatesJson)
+            var topCandidate = previewCandidates.length > 0 ? previewCandidates[0] : null
+            var preferredReady = !!(topCandidate && topCandidate.preferred === true
+                                    && topCandidate.demoted !== true)
+            if (source.busy && !autoAggregationReady && !preferredReady) {
+                if (!autoAggregationTimer.running)
+                    autoAggregationTimer.start()
+                return
+            }
+            autoAggregationTimer.stop()
             autoStarted = true
             autoPlaybackReached = false
             episodeSearchBusy = false
@@ -1123,7 +1154,7 @@ Item {
         if (!item)
             return
         startAutoPlay(episodeNumber(item), sourceEpisode(item), episodeLabel(item), subjectTitles(),
-                      item.id, null, item.ep_type)
+                      item.id, null, item.ep_type, currentPlaybackStage())
     }
 
     onSubjectIdChanged: {
@@ -1184,6 +1215,16 @@ Item {
         interval: 120
         repeat: false
         onTriggered: page.extrasSkeletonArmed = true
+    }
+
+    Timer {
+        id: autoAggregationTimer
+        interval: 1200
+        repeat: false
+        onTriggered: {
+            page.autoAggregationReady = true
+            page.finishAutoPlay()
+        }
     }
 
     Connections {

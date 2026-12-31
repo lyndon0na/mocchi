@@ -1,7 +1,8 @@
 //! 按番剧和流媒体线路记录的本地播放质量样本。
 //!
 //! 每次有效播放只记录一个完整样本；排序时按平均实测码率给轻度加减分，
-//! 未测过的线路保持中性。失败与码率只在当前番剧内生效，避免一条线路在
+//! 未测过的线路保持中性。最近成功线路用于下一集的同源优先，连续失败两次
+//! 的线路会降到候选末尾。失败与码率只在当前番剧内生效，避免一条线路在
 //! 某部番剧上的问题连带影响其他番剧。
 
 use std::path::PathBuf;
@@ -21,6 +22,7 @@ const FAILURE_PENALTY_FULL_SECONDS: u64 = 6 * 60 * 60;
 const FAILURE_PENALTY_TTL_SECONDS: u64 = 24 * 60 * 60;
 const FAILURE_PENALTY_STEP: i32 = 15;
 const FAILURE_PENALTY_MAX_STEPS: u32 = 2;
+const FAILURE_DEMOTE_AFTER: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StreamScoreRecord {
@@ -39,6 +41,8 @@ pub struct StreamScoreRecord {
     pub consecutive_failures: u32,
     #[serde(default)]
     pub last_failure_at: u64,
+    #[serde(default)]
+    pub last_success_at: u64,
     #[serde(default)]
     pub resolution: String,
     #[serde(default)]
@@ -60,6 +64,12 @@ pub struct StreamScoreView {
     pub consecutive_failures: u32,
     pub resolution: String,
     pub updated_at: u64,
+}
+
+impl StreamScoreView {
+    pub fn is_recently_demoted(&self) -> bool {
+        self.consecutive_failures >= FAILURE_DEMOTE_AFTER && self.failure_penalty < 0
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -155,6 +165,16 @@ impl StreamScoreStore {
         self.routes.iter().map(|record| record.view(now)).collect()
     }
 
+    pub fn preferred_route(&self, subject_id: i32) -> Option<(String, String)> {
+        self.routes
+            .iter()
+            .filter(|record| {
+                record.subject_id == subject_id && record.plays > 0 && record.last_success_at > 0
+            })
+            .max_by_key(|record| (record.last_success_at, record.updated_at))
+            .map(|record| (record.source_ref.clone(), record.channel.clone()))
+    }
+
     pub fn record(
         &mut self,
         subject_id: i32,
@@ -172,6 +192,7 @@ impl StreamScoreStore {
         {
             return Ok(());
         }
+        let now = now_secs();
         let resolution = resolution.trim();
         if let Some(record) = self.routes.iter_mut().find(|record| {
             record.subject_id == subject_id
@@ -186,7 +207,8 @@ impl StreamScoreStore {
             if !resolution.is_empty() {
                 record.resolution = resolution.to_owned();
             }
-            record.updated_at = now_secs();
+            record.last_success_at = now;
+            record.updated_at = now;
         } else {
             self.routes.push(StreamScoreRecord {
                 subject_id,
@@ -197,8 +219,9 @@ impl StreamScoreStore {
                 failures: 0,
                 consecutive_failures: 0,
                 last_failure_at: 0,
+                last_success_at: now,
                 resolution: resolution.to_owned(),
-                updated_at: now_secs(),
+                updated_at: now,
             });
         }
         self.routes.sort_by(|left, right| {
@@ -251,6 +274,7 @@ impl StreamScoreStore {
                 failures: 1,
                 consecutive_failures: 1,
                 last_failure_at: now,
+                last_success_at: 0,
                 resolution: String::new(),
                 updated_at: now,
             });
@@ -318,10 +342,18 @@ mod tests {
         assert_eq!(views[0].plays, 2);
         assert_eq!(views[0].failures, 0);
         assert!((views[0].bitrate_kbps - 4000.0).abs() < 0.001);
+        assert_eq!(
+            store.preferred_route(101),
+            Some(("sub:demo:source".to_owned(), "线路 A".to_owned()))
+        );
 
         let reloaded = StreamScoreStore::at(path.clone());
         assert_eq!(reloaded.views()[0].plays, 2);
         assert!((reloaded.views()[0].bitrate_kbps - 4000.0).abs() < 0.001);
+        assert_eq!(
+            reloaded.preferred_route(101),
+            Some(("sub:demo:source".to_owned(), "线路 A".to_owned()))
+        );
         let _ = fs::remove_dir_all(path.parent().expect("parent"));
     }
 
@@ -399,6 +431,38 @@ mod tests {
             .record(101, "sub:demo:source", "line", f64::NAN, "1080p")
             .expect("nan");
         assert!(store.views().is_empty());
+        let _ = fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn preferred_route_tracks_the_latest_success_for_each_subject() {
+        let path = temp_path("preferred");
+        let mut store = StreamScoreStore::at(path.clone());
+        store
+            .record(101, "sub:demo:a", "line-a", 4000.0, "1080p")
+            .expect("first");
+        store
+            .record(101, "sub:demo:b", "line-b", 6000.0, "1080p")
+            .expect("second");
+        for record in &mut store.routes {
+            if record.source_ref == "sub:demo:a" {
+                record.last_success_at = 10;
+            } else {
+                record.last_success_at = 20;
+            }
+        }
+        assert_eq!(
+            store.preferred_route(101),
+            Some(("sub:demo:b".to_owned(), "line-b".to_owned()))
+        );
+        store
+            .record_failure(101, "sub:demo:a", "line-a")
+            .expect("failure");
+        assert_eq!(
+            store.preferred_route(101),
+            Some(("sub:demo:b".to_owned(), "line-b".to_owned()))
+        );
+        assert_eq!(store.preferred_route(202), None);
         let _ = fs::remove_dir_all(path.parent().expect("parent"));
     }
 }
