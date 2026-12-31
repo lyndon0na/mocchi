@@ -2,23 +2,44 @@
 
 本文规定 Mocchi 的 Wayland 界面自动化测试做法，尤其是需要点击、键盘输入、
 截图或验证真实合成器行为的场景。以后新增这类测试默认按本文执行。所有构建、
-启动和测试命令都在项目对应的 Toolbox 中运行。
+安装、启动和测试命令都在项目对应的 Toolbox 中运行。
 
 ## 默认方案
 
-需要真实 Wayland 输入链路的界面测试，统一使用宿主机 KDE 提供的**隔离嵌套
-KWin 虚拟输出**：
+需要真实 Wayland 输入链路的界面测试，统一使用项目 Toolbox 中的
+[`agent-kwin`](https://github.com/isac322/agent-kwin) 隔离虚拟 KWin 会话：
 
-- 通过 `kwin_wayland --virtual --width ... --height ... --socket ...` 启动独立
-  测试会话，不占用当前桌面的鼠标、键盘、焦点和窗口。
-- 被测程序连接嵌套会话的 `WAYLAND_DISPLAY`，使用真实的 `xdg-shell`、KWin
-  窗口装饰、Qt Quick 渲染和 Wayland subsurface / libmpv 路径。
-- 测试驱动连接同一个嵌套会话，通过 KWin 的 `org_kde_kwin_fake_input` 协议注入
-  指针移动、按键、拖动、滚轮和键盘输入。
-- 截图、窗口状态和断言也必须针对嵌套会话，不能读取或操作宿主当前的 KWin。
+- `agent-kwin session start` 在容器内启动独立的 `kwin_wayland --virtual`，
+  同时创建私有 D-Bus、AT-SPI2 访问通道、输入注入通道和可选的声音隔离环境，
+  不需要手工启动 KWin 或自行实现输入驱动。
+- 输入通过 KWin EIS 注入到虚拟会话，测试窗口和输入都不会进入宿主当前桌面，
+  不占用当前鼠标、键盘和焦点。
+- 测试驱动通过 `agent-kwin` 的 CLI、REPL 或 MCP 使用窗口查询、AT-SPI2 控件树、
+  鼠标、键盘、触摸、剪贴板和截图能力。
+- 自动化回归只使用 `session start` 的虚拟会话。`session connect` 会连接真实
+  桌面，只用于人工协作或系统集成验收，不作为自动测试默认入口。
 
-自动化测试也不直接注入宿主机当前桌面。RemoteDesktop portal 会弹出授权并抢占
-真实输入设备，只用于人工验证 portal 本身，不用于无人值守回归测试。
+`agent-kwin` 必须和被测程序运行在同一个项目 Toolbox 中。它在宿主机上执行时
+会启动宿主环境的 KWin，无法复用容器里的 Qt、libmpv 和调试构建，也违反仓库的
+Toolbox 开发约定。
+
+当前 `ani-qt-qt611` 容器已安装：
+
+- `agent-kwin 1.1.0`：`/usr/local/bin/agent-kwin`
+- KWin 6.8.4 与 EIS 插件
+- `qt6-qtwayland`、`dbus-daemon`、`at-spi2-core`
+
+如果重建容器，需要重新在 Toolbox 中安装这些依赖和 `agent-kwin`。Fedora
+Toolbox 的包可通过宿主机进入容器安装：
+
+```sh
+podman exec -u root <容器名> dnf install -y \
+  kwin qt6-qtwayland dbus-daemon at-spi2-core
+```
+
+`agent-kwin` 安装或升级也必须在 Toolbox 内完成，使用官方发布包并在安装前核对
+`SHA256SUMS`，或在容器内使用 `uv tool install agent-kwin`。不要在宿主机单独
+安装一份用于项目测试的副本。
 
 ## 测试层级
 
@@ -26,141 +47,143 @@ KWin 虚拟输出**：
 | --- | --- | --- |
 | 业务逻辑、解析、缓存、协议状态机 | `cargo test`、mock、临时目录 | 不依赖显示服务器，可验证真实业务代码 |
 | QML 语法、组件加载、绑定错误 | `QT_QPA_PLATFORM=offscreen` | 只验证加载和基础属性，不能验证点击、焦点、布局或 Wayland surface |
-| 点击、输入、窗口布局、截图、Wayland subsurface / libmpv | 嵌套 KWin 虚拟输出 | 经过真实 KWin 和 Wayland 输入链路的端到端行为 |
-| portal 对话框、钥匙串、通知、音频、物理显示器、HDR / VRR、真实账号或网络 | 宿主机当前 KDE 会话人工验收 | 嵌套会话和 mock 无法覆盖的系统集成边界 |
+| 点击、输入、窗口布局、截图、Wayland subsurface / libmpv | `agent-kwin` 虚拟 KWin 会话 | 经过真实 KWin 和 Wayland 输入链路的端到端行为 |
+| portal 对话框、钥匙串、通知、音频、物理显示器、HDR / VRR、真实账号或网络 | 宿主机当前 KDE 会话人工验收 | 虚拟会话和 mock 无法覆盖的系统集成边界 |
 
 `offscreen` 通过不代表界面按钮可点击，也不代表内嵌播放或 KWin 装饰正常。
 
-## 环境与隔离
+## 隔离与测试数据
 
-嵌套 KWin 测试需要：
+每次自动化测试使用独立的 `agent-kwin` 会话名，例如 `mocchi-ui`，并遵循以下
+约束：
 
-- 宿主机运行 KDE Plasma Wayland，提供 `kwin_wayland`；当前仓库以 KWin 6.8.4
-  验证。
-- Toolbox 容器内有 `kwin_wayland`、`wayland-info`、构建出的被测程序和测试驱动，
-  并能使用宿主机的图形 / EGL 能力。
-- 测试驱动实现 KWin `org_kde_kwin_fake_input` 客户端，并始终连接本次测试的
-  `WAYLAND_DISPLAY`，不能连接宿主 KWin 的 D-Bus 或 Wayland socket。
+- `session start` 使用 `--home isolated`，让被测程序使用临时 HOME 和隔离的
+  XDG 目录，避免读写真实配置、历史、弹幕缓存和下载状态。该选项不是文件系统
+  安全沙箱，测试数据仍应使用本地 fixture。
+- 设置 `--idle-timeout 30m`，并在脚本退出时显式调用 `session stop`，避免遗留
+  KWin、应用进程、日志和临时目录。
+- 启动被测程序时设置 `MOCHI_BANGUMI_DISABLE_AUTH=1` 和
+  `MOCHI_PIKPAK_DISABLE_AUTH=1`，并使用 `--env` 指定临时数据文件或本地 mock
+  基地址；不访问真实账号、磁力、tracker 或外网。
+- 需要保留失败现场时使用 `--retention artifacts=true`；`session stop` 会报告
+  保留的截图和应用日志目录。正常回归默认让临时文件随会话清理。
+- 测试需要验证 libmpv 的 GPU dmabuf 路径时，确认 Toolbox 能访问
+  `/dev/dri/renderD*` 或 `/dev/udmabuf`。没有可用渲染设备时，`agent-kwin` 会
+  使用软件渲染，界面点击和截图仍可运行，但不能代表硬件 dmabuf 路径。
+- Fedora 上如果私有会话启动 AT-SPI2 被 SELinux 拦截，可在运行
+  `agent-kwin` 的环境设置 `AGENT_KWIN_ATSPI_DIRECT_START=1`。
 
-每次运行都必须使用临时目录隔离环境：
+## 标准流程
 
-- `XDG_RUNTIME_DIR` 使用权限为 `0700` 的临时目录，并设置独立的
-  `XDG_CONFIG_HOME`、`XDG_CACHE_HOME` 和 `XDG_STATE_HOME`。
-- 用 `dbus-run-session` 启动嵌套 KWin、被测程序和测试驱动，避免访问宿主会话
-  的 portal、通知、钥匙串和其他服务。
-- 清除 `WAYLAND_SOCKET`，显式设置 `WAYLAND_DISPLAY`，防止客户端误连宿主合成器。
-- 设置 `MOCHI_BANGUMI_DISABLE_AUTH=1` 和 `MOCHI_PIKPAK_DISABLE_AUTH=1`；会写
-  偏好的测试用对应 `MOCHI_*_FILE` 指到临时目录。
-- 使用本地 fixture、mock HTTP 服务或无音轨本地视频，不访问真实账号、磁力、
-  tracker 或外网。不要复用或写入真实的播放历史、下载记录和登录状态。
+以下命令在项目 Toolbox 中执行；从宿主机调用时，在每条命令前加
+`toolbox run -c ani-qt-qt611 --`。自动化脚本应把整段流程放在同一个 Toolbox
+进程内运行。
 
-## 启动模板
+### 1. 启动隔离会话
 
-以下命令在项目 Toolbox 内执行。模板启动一个 1280×720、缩放 1 的嵌套 KWin
-会话并等待 Wayland socket 可用；点击测试应在同一个隔离会话里由测试脚本启动
-被测程序和输入驱动。
+从仓库根目录启动，会话守护进程会继承当前工作目录：
 
 ```sh
-set -euo pipefail
-test_root="$(mktemp -d /tmp/mocchi-ui.XXXXXX)"
-chmod 700 "$test_root"
-mkdir -p "$test_root"/{config,cache,state}
-
-export XDG_RUNTIME_DIR="$test_root"
-export XDG_CONFIG_HOME="$test_root/config"
-export XDG_CACHE_HOME="$test_root/cache"
-export XDG_STATE_HOME="$test_root/state"
-export WAYLAND_DISPLAY=wayland-test
-unset WAYLAND_SOCKET
-
-cleanup() {
-  rm -rf -- "$test_root"
-}
-trap cleanup EXIT INT TERM
-
-dbus-run-session -- bash <<'EOF'
-set -euo pipefail
-
-kwin_wayland \
-  --virtual --width 1280 --height 720 --scale 1 \
-  --socket wayland-test \
-  --no-lockscreen --no-global-shortcuts --no-kactivities \
-  >"$XDG_RUNTIME_DIR/kwin.log" 2>&1 &
-kwin_pid=$!
-
-cleanup_kwin() {
-  kill "$kwin_pid" 2>/dev/null || true
-  wait "$kwin_pid" 2>/dev/null || true
-}
-trap cleanup_kwin EXIT INT TERM
-
-deadline=$((SECONDS + 15))
-until wayland-info >/dev/null 2>&1; do
-  if ! kill -0 "$kwin_pid" 2>/dev/null || (( SECONDS >= deadline )); then
-    cat "$XDG_RUNTIME_DIR/kwin.log" >&2
-    exit 1
-  fi
-  sleep 0.1
-done
-
-export QT_QPA_PLATFORM=wayland
-export MOCHI_BANGUMI_DISABLE_AUTH=1
-export MOCHI_PIKPAK_DISABLE_AUTH=1
-./target/debug/mocchi
-EOF
+export session="mocchi-ui"
+agent-kwin --session "$session" session start \
+  --screen-width 1280 --screen-height 720 \
+  --home isolated --retention artifacts=true --idle-timeout 30m
 ```
 
-如果测试需要特定刷新率或分辨率，不要在测试中写死输出名 `Virtual-0`。参考
-[`benchmarks/danmaku/run.py`](../benchmarks/danmaku/run.py) 中的
-`NestedKWinSession`：用 `kscreen-doctor` 查询实际输出和模式，设置后再断言
-模式已生效。性能测试还要记录 KWin 版本、输出模式、缩放、GPU / renderer、
-测试素材和代码版本。
+### 2. 启动被测程序
 
-## 输入注入
+```sh
+agent-kwin --session "$session" app launch \
+  --env QT_QPA_PLATFORM=wayland \
+  --env MOCHI_BANGUMI_DISABLE_AUTH=1 \
+  --env MOCHI_PIKPAK_DISABLE_AUTH=1 \
+  "./target/debug/mocchi"
+```
 
-测试驱动必须是连接嵌套 `WAYLAND_DISPLAY` 的 Wayland 客户端，通过
-`org_kde_kwin_fake_input` 注入输入：
+会话用完后必须在脚本清理逻辑中停止：
 
-- 单击：先调用 `pointer_motion_absolute` 移动到逻辑坐标，再发送 `button`
-  press 和 release。
-- 拖动：移动到起点并按下，分多步移动，最后释放；异常退出时也要释放按键。
-- 滚轮：使用 `axis`。键盘：使用 `keyboard_key` 或 `keyboard_keysym`，并明确
-  当前焦点窗口。
-- 坐标是嵌套输出的逻辑坐标。默认测试固定 `--scale 1`；需要 DPR 测试时显式
-  设置缩放并在结果中记录。
-- 键盘输入前必须先在嵌套会话内激活被测窗口，不能依赖外层桌面的当前焦点。
+```sh
+cleanup() {
+  agent-kwin --session "$session" session stop >/dev/null 2>&1 || true
+}
+trap cleanup EXIT INT TERM
+```
 
-不要用以下方式代替默认流程：
+如果会话异常残留，可用 `agent-kwin session list` 查看，并用
+`agent-kwin --session "$session" session stop` 或
+`agent-kwin session stop --all` 清理。
 
-- `xdotool`：只适用于 X11 / XWayland，不能操作原生 Wayland 窗口。
-- `ydotool`：通过内核 uinput 注入，不针对嵌套 KWin，还需要 `/dev/uinput`
-  权限，不能作为默认方案。
-- 直接调用 QML 按钮的 `clicked` 处理函数：这不是端到端输入测试，只适用于
-  组件级单测。
+### 3. 查询与操作
 
-如果某个 KWin 版本要求对 fake-input 客户端认证，测试驱动应在嵌套会话内部完成；
-凡是要人工确认权限或授权的操作，都不属于无人值守自动化测试。
+先确认窗口和控件树：
+
+```sh
+agent-kwin --session "$session" window list
+agent-kwin --session "$session" element query \
+  --locator role=button,query=搜索 --wait timeout_ms=15000
+```
+
+优先通过控件语义执行动作，使用上一步返回的 `ref`（示例 `e1.12`）：
+
+```sh
+agent-kwin --session "$session" element act e1.12 Press
+```
+
+没有可用动作时再按控件 `ref` 或全局逻辑坐标点击：
+
+```sh
+agent-kwin --session "$session" pointer click e1.12
+agent-kwin --session "$session" pointer click 640,360
+```
+
+需要截图、读取应用日志或断言结果时使用：
+
+```sh
+agent-kwin --session "$session" screen capture --json
+agent-kwin --session "$session" app log --pid <PID>
+```
+
+以上只是最小流程模板。测试结束前必须等待界面状态稳定、检查应用日志没有崩溃
+或错误，再执行 `session stop`。
 
 ## 定位与断言
 
-点击测试优先使用稳定的语义定位，不要把页面像素位置写死在测试里：
+- 优先使用 `element query` + `element act`，其次使用元素 `ref`，最后才使用
+  全局逻辑坐标。坐标点击必须来自 `window list` 的窗口矩形或
+  `screen capture` 的坐标映射，不能假设窗口位于 `(0, 0)` 或占满输出。
+- QML 控件应提供清晰、稳定的 `Accessible.name`；需要精确选择或避免重复的
+  控件应增加稳定的 `objectName` 或测试探针标识。不要依赖随翻译或状态变化的
+  显示文本。
+- Qt 原生 `QMenu` 等弹出菜单可能不在 AT-SPI2 树中；这类场景用
+  `window list` 找到弹出窗口，或截图后按坐标操作。
+- 所有坐标都是 KWin 的全局逻辑像素。截图结果中的 `Coordinate space` 给出
+  图片像素到逻辑坐标的映射；多输出或缩放场景不要直接拿图片像素当全局坐标。
+- `element query --wait` 超时仍可能以退出码 0 返回，但 JSON 中的
+  `satisfied` 为 `false`；脚本必须检查 JSON 字段，不能只看退出码。
+- 每个动作后等待可观察状态（控件出现、应用日志、测试探针或截图变化），
+  不要用长 `sleep` 掩盖竞态。
+- 测试失败时保存 `kwin` 会话日志、应用日志、测试驱动输出和失败前后截图。
+  日志、截图和临时 HOME 默认放在会话临时目录，不提交到仓库，也不包含真实
+  账号或用户路径。
 
-- QML 控件应提供清晰、唯一的 `Accessible.name`。需要精确选择的控件还应增加
-  稳定的 `objectName` 或测试探针标识；不要依赖会被翻译或随状态变化的显示文本。
-- 如果要通过 AT-SPI 读取控件树，嵌套会话需要启动 accessibility bus 并设置
-  `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`；否则使用应用测试探针或窗口几何信息。
-- 需要坐标点击时，窗口位置和大小必须来自测试探针或 KWin 窗口协议，不能默认
-  窗口位于 `(0, 0)` 或占满输出。
-- 每个动作后等待可观察状态（探针值、窗口事件、日志或控件状态），不要用长
-  `sleep` 掩盖竞态。
-- 断言优先检查应用状态、文件、日志或测试探针，截图对比作为视觉补充。截图中
-  的时间、加载动画、封面图等动态区域要遮罩或允许容差。
-- 测试失败时保存 `kwin.log`、被测程序日志、测试驱动日志和失败前后截图；这些
-  文件默认留在临时输出目录，不提交到仓库，也不包含真实账号或用户路径。
+## 输入工具
+
+`agent-kwin` 已覆盖常见界面操作：
+
+- 指针：`pointer click`、`pointer drag`、`pointer scroll`、`pointer hold`
+- 键盘：`keyboard press`、`keyboard type`、`keyboard hold`
+- 触摸：`touch tap`、`touch swipe`、`touch pinch`
+- 窗口：`window list`、`window focus`、`window place`
+- 剪贴板：`clipboard read` / `clipboard write`，虚拟会话需在
+  `session start` 时加 `--enable-clipboard`
+
+直接调用 QML 按钮的 `clicked` 处理函数不是端到端输入测试，只适用于组件级
+单测。不要用 `xdotool` 代替原生 Wayland 输入，也不要自行启动另一套 KWin
+测试会话。
 
 ## 必须留在人工验收的项目
 
-以下行为不能因为嵌套 KWin 自动测试通过就视为验收完成，仍按
+以下行为不能因为 `agent-kwin` 自动测试通过就视为验收完成，仍按
 [`verification.md`](verification.md) 在宿主机当前 KDE 会话或真机上人工确认：
 
 - 系统文件选择器和其他 xdg-desktop-portal 授权对话框。
@@ -173,9 +196,13 @@ EOF
 
 新增或修改界面自动化测试时，确认：
 
-- 命令全部在项目 Toolbox 中运行，使用临时 `XDG_*` 目录和 `dbus-run-session`。
-- 使用嵌套 `kwin_wayland --virtual`，没有操作宿主当前桌面，也没有用
-  `offscreen` 冒充端到端结果。
-- 输入由指向嵌套会话的 KWin fake-input 驱动完成，清理时释放按键并结束 KWin。
-- 测试数据使用本地 fixture / mock，不写入真实用户配置，不访问真实账号或外网。
+- 命令全部在项目 Toolbox 中运行，`agent-kwin` 和被测程序使用同一个容器。
+- 使用 `session start` 的隔离虚拟会话，没有使用 `session connect` 操作宿主
+  当前桌面。
+- 使用独立的 `--session` 名称、`--home isolated`、认证禁用和本地 fixture /
+  mock，不读写真实用户数据。
+- 通过 `element query` / `element act` 或真实 Wayland 输入操作，而不是直接
+  调用 QML 处理函数。
+- 脚本在退出、异常和超时路径都能回收 `agent-kwin` 会话，没有遗留 KWin、
+  项目进程或临时目录。
 - 失败时能输出日志和截图；受系统集成限制的部分明确列为人工验收项。

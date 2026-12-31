@@ -4,7 +4,7 @@
 [`configuration.md`](configuration.md#测试)。
 
 需要点击、键盘输入、截图或真实 Wayland 合成器行为的界面测试，按
-[`ui-testing.md`](ui-testing.md) 使用隔离的嵌套 KWin 虚拟输出执行。
+[`ui-testing.md`](ui-testing.md) 使用 `agent-kwin` 的隔离虚拟 KWin 会话执行。
 
 - `cargo test --workspace` 中的 Bangumi 测试只使用 mock / 录制响应，不使用真实账号或 token。
 - `cargo test -p mocchi-pikpak` 只使用 `httpmock`，不访问 PikPak；真实登录、秒传与
@@ -42,7 +42,7 @@
   验收。
 - QML 可以用 `QT_QPA_PLATFORM=offscreen` 加 `MOCHI_BANGUMI_DISABLE_AUTH=1` 做加载
   检查；需要点击、焦点、布局或 Wayland surface 验证时改用
-  [`ui-testing.md`](ui-testing.md) 的嵌套 KWin 会话，不能用 `offscreen` 结果代替。
+  [`ui-testing.md`](ui-testing.md) 的 `agent-kwin` 会话，不能用 `offscreen` 结果代替。
 - 弹幕的标题相似度、季数 / 年份判断、B 站 protobuf 分片、巴哈 JSON、缓存与
   偏好序列化、`bangumi-data` 站点映射解析与缓存、候选标题搜索 / 别名合并 /
   手动标题覆盖、巴哈宽泛结果过滤 / 繁体别名优先级使用合成 fixture 单测，

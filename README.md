@@ -89,7 +89,7 @@ third_party/  librqbit 9.1.0 + PeerFilter 补丁
 toolbox run -c <项目容器名> -- cargo test --workspace
 ```
 
-测试使用 mock 与临时目录，不访问真实账号、磁力或 tracker。需要点击、键盘输入或真实 Wayland 合成器行为的界面测试按 [`docs/ui-testing.md`](docs/ui-testing.md) 使用隔离的嵌套 KWin 执行。真实账号和 KDE Wayland 内嵌播放仍需手动验收，边界见 [`docs/verification.md`](docs/verification.md)。
+测试使用 mock 与临时目录，不访问真实账号、磁力或 tracker。需要点击、键盘输入或真实 Wayland 合成器行为的界面测试按 [`docs/ui-testing.md`](docs/ui-testing.md) 使用 `agent-kwin` 的隔离虚拟 KWin 会话执行。真实账号和 KDE Wayland 内嵌播放仍需手动验收，边界见 [`docs/verification.md`](docs/verification.md)。
 
 ## 已知限制
 

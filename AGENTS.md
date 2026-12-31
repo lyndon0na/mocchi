@@ -1,7 +1,8 @@
 ## 界面测试
 
 需要点击、键盘输入、截图或真实 Wayland 合成器行为的界面测试，按
-[`docs/ui-testing.md`](docs/ui-testing.md) 执行。
+[`docs/ui-testing.md`](docs/ui-testing.md) 使用项目 Toolbox 中 `agent-kwin` 的
+隔离虚拟 KWin 会话执行。
 
 ## Git 提交信息规范
 

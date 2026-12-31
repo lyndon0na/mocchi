@@ -79,8 +79,8 @@ cargo test -p mocchi-bt
 ```
 
 测试覆盖与真机验证边界见 [`verification.md`](verification.md)。需要点击、键盘
-输入或真实 Wayland 合成器行为的界面测试按 [`ui-testing.md`](ui-testing.md)
-执行。
+输入或真实 Wayland 合成器行为的界面测试使用项目 Toolbox 中的 `agent-kwin`，
+按 [`ui-testing.md`](ui-testing.md) 执行。
 
 ## 环境变量
 
