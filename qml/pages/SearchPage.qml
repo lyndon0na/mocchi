@@ -1252,7 +1252,8 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: theme.gapMd
-            visible: page.showingResults && page.resultItems.length > 0
+            visible: page.showingResults
+                && (page.resultItems.length > 0 || page.resultBusy)
 
             RowLayout {
                 Layout.fillWidth: true
@@ -1261,7 +1262,9 @@ Item {
 
                 Label {
                     Layout.alignment: Qt.AlignVCenter
-                    text: "共 " + page.resultTotal + " 条结果"
+                    text: page.resultItems.length === 0 && page.resultBusy
+                        ? "正在加载…"
+                        : "共 " + page.resultTotal + " 条结果"
                     color: theme.textMuted
                     font.pixelSize: theme.fontMeta
                 }
@@ -1308,6 +1311,7 @@ Item {
                 id: resultFlick
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                visible: page.resultItems.length > 0
                 clip: true
                 contentWidth: width
                 contentHeight: resultGrid.height
@@ -1344,6 +1348,16 @@ Item {
                         }
                     }
                 }
+            }
+
+            SubjectSkeletonGrid {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.rightMargin: theme.gapLg
+                visible: page.resultItems.length === 0 && page.resultBusy
+                theme: page.theme
+                minItemWidth: 190
+                gap: theme.gapLg
             }
         }
 
@@ -1453,17 +1467,6 @@ Item {
                     }
                 }
             }
-        }
-
-        SubjectSkeletonGrid {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            Layout.rightMargin: theme.gapLg
-            visible: page.showingResults && page.resultItems.length === 0 && page.resultBusy
-            theme: page.theme
-            minItemWidth: 190
-            gap: theme.gapLg
-            withHeader: true
         }
 
         SubjectSkeletonGrid {
