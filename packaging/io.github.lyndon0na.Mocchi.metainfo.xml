@@ -30,7 +30,6 @@
   <categories>
     <category>AudioVideo</category>
     <category>Video</category>
-    <category>Player</category>
   </categories>
 
   <keywords>
@@ -43,11 +42,6 @@
 
   <provides>
     <binary>mocchi</binary>
-    <mediatype>video/x-matroska</mediatype>
-    <mediatype>video/mp4</mediatype>
-    <mediatype>video/webm</mediatype>
-    <mediatype>video/x-msvideo</mediatype>
-    <mediatype>video/mp2t</mediatype>
   </provides>
 
   <content_rating type="oars-1.1">

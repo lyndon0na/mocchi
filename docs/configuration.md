@@ -178,5 +178,8 @@ gtk-update-icon-cache -f -t "$data_home/icons/hicolor"
 
 新装桌面文件后如果不刷新缓存，Plasma 任务栏可能暂时找不到图标而显示空块。
 
+该桌面文件只用于应用入口和图标，不声明 `MimeType`，不注册成系统视频播放器，
+也不会出现在文件管理器的「打开方式」或默认播放器列表里。本地视频从应用内打开。
+
 Flatpak 包会自动导出桌面文件、AppStream 元数据和主题图标，安装后不需要执行上述
 手动步骤。本地打包方式见 [`flatpak.md`](flatpak.md)。
