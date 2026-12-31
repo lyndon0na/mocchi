@@ -169,6 +169,28 @@ struct CacheOwner {
     cover: String,
 }
 
+impl CacheOwner {
+    fn from_media(media: &MediaRef) -> Self {
+        Self {
+            source: media.source.clone(),
+            title: media.title.clone(),
+            subject_title: media.subject_title.clone(),
+            subject_id: media.subject_id,
+            cover: media.cover.clone(),
+        }
+    }
+
+    /// 优先采用带番剧条目的元数据，避免一条早期无归属任务压住历史里的正确信息。
+    fn score(&self) -> (bool, bool, bool, bool) {
+        (
+            self.subject_id > 0,
+            !self.subject_title.is_empty(),
+            !self.cover.is_empty(),
+            !self.title.is_empty(),
+        )
+    }
+}
+
 #[derive(Serialize)]
 struct CacheItemView {
     id: String,
@@ -542,6 +564,8 @@ impl Downloads {
             });
         }
         self.json.dirty = true;
+        self.library_dirty = true;
+        self.library_view_dirty = true;
         self.json.bump_revision();
         self.save_now();
         id
@@ -985,26 +1009,24 @@ impl Downloads {
     ) -> (Vec<CacheGroupView>, HashSet<String>) {
         let mut owners = HashMap::<String, CacheOwner>::new();
         for record in task_records {
-            owners
-                .entry(cache_key(&record.media.source))
-                .or_insert_with(|| CacheOwner {
-                    source: record.media.source.clone(),
-                    title: record.media.title.clone(),
-                    subject_title: record.media.subject_title.clone(),
-                    subject_id: record.media.subject_id,
-                    cover: record.media.cover.clone(),
-                });
+            let key = cache_key(&record.media.source);
+            let owner = CacheOwner::from_media(&record.media);
+            match owners.get(&key) {
+                Some(current) if current.score() >= owner.score() => {}
+                _ => {
+                    owners.insert(key, owner);
+                }
+            }
         }
         for item in history {
-            owners
-                .entry(cache_key(&item.media.source))
-                .or_insert_with(|| CacheOwner {
-                    source: item.media.source.clone(),
-                    title: item.media.title.clone(),
-                    subject_title: item.media.subject_title.clone(),
-                    subject_id: item.media.subject_id,
-                    cover: item.media.cover.clone(),
-                });
+            let key = cache_key(&item.media.source);
+            let owner = CacheOwner::from_media(&item.media);
+            match owners.get(&key) {
+                Some(current) if current.score() >= owner.score() => {}
+                _ => {
+                    owners.insert(key, owner);
+                }
+            }
         }
 
         // 同一部番的每一集通常是独立 magnet，source 无法串起来；再按去掉
@@ -1954,6 +1976,50 @@ mod tests {
             .expect("history group");
         assert_eq!(other.title, "Other");
         assert_eq!(other.items.len(), 1);
+    }
+
+    #[test]
+    fn history_subject_owner_overrides_existing_unowned_task() {
+        let source = "magnet:?xt=urn:btih:adopted";
+        let resource = cached_resource(source, "adopted", "Show");
+        let mut record = task_record(source, 0, DownloadStatus::Complete);
+        record.media.title = String::from("磁力播放");
+        record.media.subject_title.clear();
+        record.media.cover.clear();
+        let history = history_item(source, 42, "测试番");
+
+        let (groups, _) = Downloads::build_library(&[resource], &[record], &[history]);
+
+        let group = groups
+            .iter()
+            .find(|group| group.subject_id == 42)
+            .expect("history subject group");
+        assert_eq!(group.title, "测试番");
+        assert_eq!(group.items.len(), 1);
+        assert_eq!(group.items[0].subject_id, 42);
+        assert_eq!(group.items[0].subject_title, "测试番");
+    }
+
+    #[test]
+    fn subject_task_owner_overrides_earlier_unowned_task() {
+        let source = "magnet:?xt=urn:btih:duplicate-task";
+        let resource = cached_resource(source, "duplicate-task", "Show");
+        let mut unowned = task_record(source, 0, DownloadStatus::Complete);
+        unowned.id = String::from("task:unowned");
+        unowned.media.subject_title.clear();
+        unowned.media.cover.clear();
+        let mut owned = task_record(source, 42, DownloadStatus::Complete);
+        owned.id = String::from("task:owned");
+
+        let (groups, _) = Downloads::build_library(&[resource], &[unowned, owned], &[]);
+
+        let group = groups
+            .iter()
+            .find(|group| group.subject_id == 42)
+            .expect("subject task group");
+        assert_eq!(group.title, "Show");
+        assert_eq!(group.items.len(), 1);
+        assert!(!groups.iter().any(|group| group.key.starts_with("torrent:")));
     }
 
     #[test]
