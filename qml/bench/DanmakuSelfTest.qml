@@ -14,6 +14,8 @@ Window {
     property var pendingCallback: null
     property var checks: []
     property bool passed: true
+    property bool clockHealthy: true
+    property string clockDetail: ""
 
     width: 1280
     height: 720
@@ -62,6 +64,29 @@ Window {
         else
             console.log("MOCHI_SELFTEST_RESULT " + text)
         quitTimer.restart()
+    }
+
+    function checkSmoothClockStep(step) {
+        if (step >= 4) {
+            check("stale position updates keep a smooth clock",
+                  root.clockHealthy, root.clockDetail)
+            finish()
+            return
+        }
+        var before = state().time
+        var stalePosition = 2.0 + (step + 1) * 0.1 - 0.08
+        root.testPosition = stalePosition
+        schedule(45, function() {
+            var after = state().time
+            var advance = after - before
+            if (advance < 0.015 || advance > 0.13) {
+                root.clockHealthy = false
+                root.clockDetail += "step=" + step + " dt=" + advance + "; "
+            }
+            schedule(55, function() {
+                checkSmoothClockStep(step + 1)
+            })
+        })
     }
 
     function run() {
@@ -228,7 +253,18 @@ Window {
                                                                                       cleared.activeCount === 0,
                                                                                       "active="
                                                                                           + cleared.activeCount)
-                                                                                finish()
+                                                                                root.testPlaying = false
+                                                                                root.testPosition = 2.0
+                                                                                schedule(80, function() {
+                                                                                    root.testRate = 1.0
+                                                                                    root.testOffsetMs = 0
+                                                                                    root.testPlaying = true
+                                                                                    root.clockHealthy = true
+                                                                                    root.clockDetail = ""
+                                                                                    schedule(100, function() {
+                                                                                        checkSmoothClockStep(0)
+                                                                                    })
+                                                                                })
                                                                             })
                                                                         })
                                                                         return

@@ -60,7 +60,7 @@
   C++ 渲染项的自检可用
   `./target/release/mocchi --danmaku-selftest --danmaku-renderer 0|1` 运行，
   覆盖播放推进、暂停、seek、倍速、偏移、屏蔽词、切集、视口缩放合并与清空（两种渲染路径
-  各 19 项检查）；合成弹幕性能基线用
+  各 20 项检查）；合成弹幕性能基线用
   `python3 benchmarks/danmaku/run.py` 运行，方法、虚拟 4K120 限制与原始结果
   见 [`danmaku-benchmark.md`](danmaku-benchmark.md)。字形清晰度可用
   `--bench-screenshot` 在 16/34px 与 1×/2× DPR 下与 `--bench-mode text`

@@ -52,6 +52,8 @@ qint64 steadyNowNs()
         .count();
 }
 
+constexpr double kPositionResyncThresholdSeconds = 0.5;
+
 quint32 readU32(const uchar *bytes)
 {
     return static_cast<quint32>(bytes[0])
@@ -1413,7 +1415,22 @@ void DanmakuItem::onBatchPreparePoll()
 
 void DanmakuItem::markClockAnchor()
 {
-    m_anchorNs = steadyNowNs();
+    const qint64 nowNs = steadyNowNs();
+    std::lock_guard<std::mutex> lock(m_clockMutex);
+    m_clockPosition = clockTimeLocked(nowNs);
+    m_anchorNs = nowNs;
+}
+
+double DanmakuItem::clockTimeLocked(qint64 nowNs) const
+{
+    double time = m_clockPosition;
+    if (m_playing.load(std::memory_order_relaxed)) {
+        const double elapsedSeconds =
+            static_cast<double>(nowNs - m_anchorNs) / 1.0e9;
+        time += elapsedSeconds
+            * std::max(0.1, static_cast<double>(m_playbackRate));
+    }
+    return time;
 }
 
 void DanmakuItem::requestFrameUpdate()
@@ -1424,20 +1441,45 @@ void DanmakuItem::requestFrameUpdate()
 
 void DanmakuItem::setPosition(qreal position)
 {
-    if (qFuzzyCompare(m_position, position))
+    if (!std::isfinite(static_cast<double>(position)))
         return;
-    m_position = position;
-    markClockAnchor();
+    const qint64 nowNs = steadyNowNs();
+    {
+        std::lock_guard<std::mutex> lock(m_clockMutex);
+        if (qFuzzyCompare(m_position, position))
+            return;
+        m_position = position;
+        if (!m_playing.load(std::memory_order_relaxed)) {
+            m_clockPosition = position;
+            m_anchorNs = nowNs;
+        } else {
+            const double predicted = clockTimeLocked(nowNs);
+            const double delta = static_cast<double>(position) - predicted;
+            // 周期回写的 time-pos 会因轮询滞后于单调时钟；普通小偏差
+            // 保持时间轴连续，只有明显跳变才按 seek 重新对齐。
+            if (std::abs(delta) > kPositionResyncThresholdSeconds) {
+                m_clockPosition = position;
+                m_anchorNs = nowNs;
+            }
+        }
+    }
     emit positionChanged();
     requestFrameUpdate();
 }
 
 void DanmakuItem::setPlaying(bool playing)
 {
-    if (m_playing.load(std::memory_order_relaxed) == playing)
+    const bool wasPlaying = m_playing.load(std::memory_order_relaxed);
+    if (wasPlaying == playing)
         return;
-    m_playing.store(playing, std::memory_order_relaxed);
-    markClockAnchor();
+    const qint64 nowNs = steadyNowNs();
+    {
+        std::lock_guard<std::mutex> lock(m_clockMutex);
+        if (wasPlaying && !playing)
+            m_clockPosition = clockTimeLocked(nowNs);
+        m_anchorNs = nowNs;
+        m_playing.store(playing, std::memory_order_relaxed);
+    }
     emit playingChanged();
     requestFrameUpdate();
 }
@@ -1445,10 +1487,16 @@ void DanmakuItem::setPlaying(bool playing)
 void DanmakuItem::setPlaybackRate(qreal rate)
 {
     rate = rate > 0.0 && std::isfinite(rate) ? rate : 1.0;
-    if (qFuzzyCompare(m_playbackRate, rate))
-        return;
-    m_playbackRate = rate;
-    markClockAnchor();
+    const qint64 nowNs = steadyNowNs();
+    {
+        std::lock_guard<std::mutex> lock(m_clockMutex);
+        if (qFuzzyCompare(m_playbackRate, rate))
+            return;
+        if (m_playing.load(std::memory_order_relaxed))
+            m_clockPosition = clockTimeLocked(nowNs);
+        m_anchorNs = nowNs;
+        m_playbackRate = rate;
+    }
     emit playbackRateChanged();
     requestFrameUpdate();
 }
@@ -1570,10 +1618,10 @@ QSGNode *DanmakuItem::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
         return nullptr;
     }
 
-    double time = m_position;
-    if (m_playing.load(std::memory_order_relaxed)) {
-        const double elapsedSeconds = static_cast<double>(steadyNowNs() - m_anchorNs) / 1.0e9;
-        time += elapsedSeconds * std::max(0.1, static_cast<double>(m_playbackRate));
+    double time;
+    {
+        std::lock_guard<std::mutex> lock(m_clockMutex);
+        time = clockTimeLocked(steadyNowNs());
     }
     time -= static_cast<double>(m_offsetMs) / 1000.0;
 

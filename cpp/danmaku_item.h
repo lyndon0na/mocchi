@@ -41,13 +41,21 @@ public:
     QObject *source() const { return m_source; }
     void setSource(QObject *source);
 
-    qreal position() const { return m_position; }
+    qreal position() const
+    {
+        std::lock_guard<std::mutex> lock(m_clockMutex);
+        return m_position;
+    }
     void setPosition(qreal position);
 
     bool playing() const { return m_playing.load(std::memory_order_relaxed); }
     void setPlaying(bool playing);
 
-    qreal playbackRate() const { return m_playbackRate; }
+    qreal playbackRate() const
+    {
+        std::lock_guard<std::mutex> lock(m_clockMutex);
+        return m_playbackRate;
+    }
     void setPlaybackRate(qreal rate);
 
     int offsetMs() const { return m_offsetMs; }
@@ -88,6 +96,7 @@ private:
     void detachWindow();
     void requestFrameUpdate();
     void markClockAnchor();
+    double clockTimeLocked(qint64 nowNs) const;
     void refreshLayoutFromSource();
     void startBatchPreparation();
     void cancelBatchPreparation();
@@ -98,7 +107,9 @@ private:
     QByteArray m_layoutData;
     bool m_layoutDirty = true;
 
+    mutable std::mutex m_clockMutex;
     qreal m_position = 0.0;
+    double m_clockPosition = 0.0;
     std::atomic_bool m_playing{false};
     qreal m_playbackRate = 1.0;
     int m_offsetMs = 0;
