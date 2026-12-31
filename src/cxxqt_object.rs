@@ -1571,9 +1571,8 @@ impl PlayerRust {
                         None if count > 0 => format!("已挂载 {count} 条外挂字幕"),
                         None => String::new(),
                     };
-                    self.bt_status = QString::from(
-                        bt_status_text(self.bt_speed, &self.bt_note).as_str(),
-                    );
+                    self.bt_status =
+                        QString::from(bt_status_text(self.bt_speed, &self.bt_note).as_str());
                     changed = true;
                 }
                 BtEvent::Progress {
@@ -2359,9 +2358,8 @@ impl PlayerRust {
         let mut changed = false;
         // 缓存条优先反映本地磁盘：完整缓存 / 本地文件画满，BT 边下边播画
         // 已经落盘的数据区间；PikPak 与尚未落盘的部分退回 mpv 时间缓冲。
-        let disk_scan_active = self.bt_active
-            && (self.has_video || self.preparing)
-            && !self.local_cache_complete;
+        let disk_scan_active =
+            self.bt_active && (self.has_video || self.preparing) && !self.local_cache_complete;
         if disk_scan_active {
             if let Some(ranges) = self.cache_scan.take_result(now) {
                 self.local_cache_ranges_json = QString::from(
