@@ -149,7 +149,7 @@ Item {
 
         Label {
             Layout.fillWidth: true
-            text: "支持规则 JSON（API ≤ 10）、kazumi:// 和规则仓库地址。"
+            text: "支持规则 JSON（API ≤ 10）、kazumi:// 和规则仓库地址（raw 目录或 GitHub 链接）。"
             color: root.theme ? root.theme.textMuted : palette.windowText
             font.pixelSize: root.theme ? root.theme.fontMeta : 12
             wrapMode: Text.Wrap

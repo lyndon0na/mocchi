@@ -98,7 +98,8 @@ cargo run -p mocchi-source --example search -- 400602 3 '葬送的芙莉莲' 'So
 - `parse_import` 支持单条规则 JSON、规则数组，以及文本中的多条 `kazumi://` /
   `kazumi:` 分享链接（标准 / URL-safe Base64、百分号编码、有无 padding）；
 - `normalize_repository_url` / `catalog_url` / `parse_catalog` / `rule_url`
-  支持用户提供的规则仓库目录与 `index.json` 目录；
+  支持用户提供的规则仓库目录、`index.json` 目录与 GitHub 仓库网页地址
+  （自动转换为 raw 地址）；
 - `fetch_text` 限制超时与 4 MiB 响应大小，429 与非 2xx 明确报错。
 
 `kazumi::KazumiRule` 解析 Kazumi 规则 JSON（API level ≤ 10），按

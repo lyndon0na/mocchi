@@ -785,8 +785,70 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
     Some(output)
 }
 
+/// 把 GitHub 仓库、目录或文件网页地址转换为 `raw.githubusercontent.com` 地址。
+///
+/// 其他主机地址原样返回。GitHub 仓库根地址使用 `HEAD` 引用，指向默认分支的
+/// 最新内容；tree 目录保留分支与子目录，blob / raw 文件保留分支与文件路径。
+/// 查询参数与片段会被忽略，方便直接粘贴浏览器地址栏里的仓库链接。
+pub fn resolve_github_raw_url(url: &Url) -> Result<Url, String> {
+    let host = url.host_str().unwrap_or_default();
+    if !host.eq_ignore_ascii_case("github.com") && !host.eq_ignore_ascii_case("www.github.com") {
+        return Ok(url.clone());
+    }
+    if url.port().is_some() {
+        return Err("GitHub 地址不能包含端口".to_owned());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("GitHub 地址不能包含用户名或密码".to_owned());
+    }
+
+    let segments = url
+        .path_segments()
+        .map(|segments| {
+            segments
+                .filter(|segment| !segment.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if segments.len() < 2 {
+        return Err("GitHub 仓库地址需要包含 owner 和仓库名".to_owned());
+    }
+    let owner = segments[0];
+    let repo = segments[1]
+        .strip_suffix(".git")
+        .filter(|name| !name.is_empty())
+        .unwrap_or(segments[1]);
+    let rest = &segments[2..];
+    let mut raw_segments = vec![owner, repo];
+    let mut directory = true;
+    match rest.first().copied() {
+        None => raw_segments.push("HEAD"),
+        Some(kind @ ("tree" | "blob" | "raw")) => {
+            let Some(branch) = rest.get(1).copied() else {
+                return Err(format!("GitHub {kind} 地址缺少分支名"));
+            };
+            raw_segments.push(branch);
+            raw_segments.extend_from_slice(&rest[2..]);
+            directory = kind == "tree";
+        }
+        Some(_) => {
+            return Err("不支持的 GitHub 地址：请填写仓库地址、tree 目录地址或文件地址".to_owned());
+        }
+    }
+
+    let mut raw_path = format!("/{}", raw_segments.join("/"));
+    if directory && !raw_path.ends_with('/') {
+        raw_path.push('/');
+    }
+    let mut raw = Url::parse("https://raw.githubusercontent.com/")
+        .map_err(|error| format!("GitHub raw 地址无效：{error}"))?;
+    raw.set_path(&raw_path);
+    Ok(raw)
+}
+
 /// 规范化调用方给出的规则仓库地址，返回带尾部 `/` 的目录 URL。
 ///
+/// 支持 direct 目录 / `index.json` 地址与 GitHub 仓库、tree 目录网页地址。
 /// 不提供默认仓库；空地址会直接报错。
 pub fn normalize_repository_url(input: &str) -> Result<String, String> {
     let value = input.trim();
@@ -798,18 +860,17 @@ pub fn normalize_repository_url(input: &str) -> Result<String, String> {
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err("规则仓库地址必须以 http:// 或 https:// 开头".to_owned());
     }
-    let Some(host) = parsed.host_str() else {
-        return Err("规则仓库地址缺少主机名".to_owned());
-    };
-    if host.is_empty() {
+    if parsed.host_str().is_none_or(str::is_empty) {
         return Err("规则仓库地址缺少主机名".to_owned());
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("规则仓库地址不能包含用户名或密码".to_owned());
     }
+    let parsed = resolve_github_raw_url(&parsed)?;
     if parsed.query().is_some() || parsed.fragment().is_some() {
         return Err("规则仓库地址不能包含查询参数或片段".to_owned());
     }
+    let host = parsed.host_str().unwrap_or_default();
     let original_path = parsed.path();
     let path = original_path.trim_end_matches('/');
     let last_segment = path.rsplit('/').next().unwrap_or_default();
@@ -1335,6 +1396,67 @@ mod tests {
         assert!(normalize_repository_url("https://rules.example.test/repo/?x=1").is_err());
         assert!(normalize_repository_url("https://rules.example.test/repo/#x").is_err());
         assert!(normalize_repository_url("file:///tmp/rules").is_err());
+    }
+
+    #[test]
+    fn resolves_github_repository_urls_to_raw_addresses() {
+        let cases = [
+            (
+                "https://github.com/Predidit/KazumiRules",
+                "https://raw.githubusercontent.com/Predidit/KazumiRules/HEAD/",
+            ),
+            (
+                "https://github.com/Predidit/KazumiRules/",
+                "https://raw.githubusercontent.com/Predidit/KazumiRules/HEAD/",
+            ),
+            (
+                "https://github.com/Predidit/KazumiRules.git",
+                "https://raw.githubusercontent.com/Predidit/KazumiRules/HEAD/",
+            ),
+            (
+                "https://github.com/Predidit/KazumiRules?tab=readme-ov-file",
+                "https://raw.githubusercontent.com/Predidit/KazumiRules/HEAD/",
+            ),
+            (
+                "https://github.com/Predidit/KazumiRules/tree/main",
+                "https://raw.githubusercontent.com/Predidit/KazumiRules/main/",
+            ),
+            (
+                "https://github.com/Predidit/KazumiRules/tree/main/sub",
+                "https://raw.githubusercontent.com/Predidit/KazumiRules/main/sub/",
+            ),
+            (
+                "https://github.com/Predidit/KazumiRules/blob/main/index.json",
+                "https://raw.githubusercontent.com/Predidit/KazumiRules/main/",
+            ),
+            (
+                "https://github.com/Predidit/KazumiRules/blob/main/sub/index.json",
+                "https://raw.githubusercontent.com/Predidit/KazumiRules/main/sub/",
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                normalize_repository_url(input).unwrap(),
+                expected,
+                "input: {input}"
+            );
+        }
+
+        let file = resolve_github_raw_url(
+            &Url::parse("https://github.com/Predidit/KazumiRules/blob/main/rules/AGE.json")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            file.as_str(),
+            "https://raw.githubusercontent.com/Predidit/KazumiRules/main/rules/AGE.json"
+        );
+
+        assert!(normalize_repository_url("https://github.com/Predidit").is_err());
+        assert!(
+            normalize_repository_url("https://github.com/Predidit/KazumiRules/issues").is_err()
+        );
+        assert!(normalize_repository_url("https://github.com/Predidit/KazumiRules/tree").is_err());
     }
 
     #[test]

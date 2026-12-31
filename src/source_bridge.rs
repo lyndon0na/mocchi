@@ -14,7 +14,7 @@ use mocchi_source::{
     kazumi::{build_provider as build_kazumi_provider, KazumiRule},
     kazumi_import::{
         catalog_url, fetch_text as fetch_kazumi_text, normalize_repository_url, parse_catalog,
-        parse_import, rule_url, KazumiCatalogItem,
+        parse_import, resolve_github_raw_url, rule_url, KazumiCatalogItem,
     },
     parse_subscription, AniBt, AnimeGarden, AnimekoSource, AnimekoSubscription, MikanById,
     Provider, Release, RssSite, SearchOutcome, SourceError, SourceProviders, SourceQuery, Sources,
@@ -2013,8 +2013,10 @@ impl SourceWorker {
     }
 
     fn add_kazumi_url(&mut self, raw: &str, url: &url::Url) -> Result<(), String> {
-        let normalized = normalize_kazumi_url(raw)?;
-        if is_kazumi_repository_url(url) {
+        normalize_kazumi_url(raw)?;
+        let resolved = resolve_github_raw_url(url)?;
+        let normalized = resolved.to_string();
+        if is_kazumi_repository_url(&resolved) {
             return self.import_kazumi_repository(&normalized);
         }
         let text = fetch_kazumi_text(&normalized, KAZUMI_FETCH_TIMEOUT)?;
@@ -2022,7 +2024,7 @@ impl SourceWorker {
             serde_json::from_str::<serde_json::Value>(&text)
         {
             if looks_like_kazumi_catalog(&items) {
-                let repository = kazumi_repository_from_url(url)?;
+                let repository = kazumi_repository_from_url(&resolved)?;
                 let catalog = parse_catalog(&text)?;
                 return self.sync_kazumi_subscription_items(&repository, &catalog);
             }
@@ -2878,6 +2880,32 @@ mod tests {
         assert!(!is_kazumi_repository_url(&parse(
             "https://rules.example.test/repo/rule.json"
         )));
+
+        let github_root = resolve_github_raw_url(&parse("https://github.com/Predidit/KazumiRules"))
+            .expect("resolve github root");
+        assert!(is_kazumi_repository_url(&github_root));
+
+        let github_tree = resolve_github_raw_url(&parse(
+            "https://github.com/Predidit/KazumiRules/tree/main/rules",
+        ))
+        .expect("resolve github tree");
+        assert!(is_kazumi_repository_url(&github_tree));
+
+        let github_index = resolve_github_raw_url(&parse(
+            "https://github.com/Predidit/KazumiRules/blob/main/index.json",
+        ))
+        .expect("resolve github index");
+        assert!(is_kazumi_repository_url(&github_index));
+        assert_eq!(
+            normalize_repository_url(github_index.as_str()).unwrap(),
+            "https://raw.githubusercontent.com/Predidit/KazumiRules/main/"
+        );
+
+        let github_rule = resolve_github_raw_url(&parse(
+            "https://github.com/Predidit/KazumiRules/blob/main/rules/AGE.json",
+        ))
+        .expect("resolve github rule");
+        assert!(!is_kazumi_repository_url(&github_rule));
     }
 
     #[test]
