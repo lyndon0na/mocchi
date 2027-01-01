@@ -44,6 +44,15 @@ extern "C" {
 fn main() {
     unsafe { mocchi_install_message_handler() };
 
+    // Qt Quick 默认走 Vulkan RHI；OpenGL 后端会为距离场字形图集额外保留
+    // 一份 CPU QDistanceField 镜像，配合大纹理上限可能占用数百 MB。
+    // 用户仍可用 QSG_RHI_BACKEND=opengl 显式回退。
+    if std::env::var_os("QSG_RHI_BACKEND").is_none() {
+        std::env::set_var("QSG_RHI_BACKEND", "vulkan");
+    }
+    if std::env::var_os("QSG_DISTANCEFIELD_MAX_TEXTURE_SIZE").is_none() {
+        std::env::set_var("QSG_DISTANCEFIELD_MAX_TEXTURE_SIZE", "4096");
+    }
     if std::env::var_os("QT_QUICK_CONTROLS_STYLE").is_none() {
         std::env::set_var("QT_QUICK_CONTROLS_STYLE", "org.kde.desktop");
     }

@@ -90,6 +90,10 @@ cargo test -p mocchi-bt
 且权限为 `0700` 时使用，否则标题栏调色板回退到临时目录下的私有目录。下文的
 `$XDG_*` 路径均指解析后的目录。
 
+Qt Quick 相关默认值：程序未显式设置 `QSG_RHI_BACKEND` 时默认使用 `vulkan`，
+无 Vulkan 环境可设为 `opengl` 回退；未显式设置 `QSG_DISTANCEFIELD_MAX_TEXTURE_SIZE`
+时默认 `4096`，限制字形图集单张纹理尺寸，避免 OpenGL 回退时占用过高内存。
+
 调试用环境变量：
 
 - `MOCHI_HWDEC`：覆盖 mpv 的 `hwdec`（默认 `auto-safe`；本机硬解不可用时用
