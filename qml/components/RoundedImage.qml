@@ -7,13 +7,20 @@ import io.mocchi.mask 1.0
 Item {
     id: root
 
-    property alias source: image.source
+    property string source: ""
     property alias fillMode: image.fillMode
     property alias horizontalAlignment: image.horizontalAlignment
     property alias verticalAlignment: image.verticalAlignment
     property alias asynchronous: image.asynchronous
     property alias cache: image.cache
-    property alias status: image.status
+
+    /// 已成功加载的 source；尺寸变化触发重新解码时据此继续显示旧纹理。
+    property string loadedSource: ""
+    readonly property bool hasImage: root.loadedSource.length > 0
+        && root.source === root.loadedSource
+        && (image.status === Image.Ready || image.status === Image.Loading)
+    /// 重新解码期间仍视为 Ready，避免占位字符和遮罩层短暂隐藏造成闪烁。
+    readonly property int status: root.hasImage ? Image.Ready : image.status
 
     property real radius: 10
     property real borderWidth: 1
@@ -52,6 +59,9 @@ Item {
         anchors.margins: root.borderWidth
         visible: false
         smooth: true
+        // sourceSize 改变时保留上一张纹理，直到新尺寸解码完成，避免缩放闪烁。
+        retainWhileLoading: true
+        source: root.source
         // 按实际物理像素同时限制宽高，让 PreserveAspectCrop 直接解码出
         // 裁剪所需尺寸，避免只限宽后按高度二次放大。
         readonly property size requestedPixels: {
@@ -64,12 +74,32 @@ Item {
             var limit = 768
             var longest = Math.max(w, h)
             if (longest > limit) {
-                w = Math.max(1, Math.round(w * limit / longest))
-                h = Math.max(1, Math.round(h * limit / longest))
+                var fit = limit / longest
+                w = Math.max(1, Math.round(w * fit))
+                h = Math.max(1, Math.round(h * fit))
+                longest = Math.max(w, h)
+            }
+            // 量化到 64px 物理像素桶：拖动窗口时只在跨桶时重新解码，
+            // 避免每个尺寸变化都触发所有封面重载。
+            var bucket = Math.min(limit, Math.ceil(longest / 64) * 64)
+            if (bucket > longest) {
+                var scale = bucket / longest
+                w = Math.max(1, Math.round(w * scale))
+                h = Math.max(1, Math.round(h * scale))
             }
             return Qt.size(w, h)
         }
         sourceSize: requestedPixels
+        onStatusChanged: {
+            if (status === Image.Ready)
+                root.loadedSource = root.source
+            else if (status === Image.Null)
+                root.loadedSource = ""
+        }
+    }
+    onSourceChanged: {
+        if (source !== loadedSource)
+            loadedSource = ""
     }
 
     RoundedMask {
@@ -84,7 +114,7 @@ Item {
     MultiEffect {
         anchors.fill: image
         source: image
-        visible: image.status === Image.Ready
+        visible: root.status === Image.Ready
         autoPaddingEnabled: false
         maskEnabled: true
         maskSource: mask
