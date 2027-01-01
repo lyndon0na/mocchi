@@ -94,6 +94,11 @@ Qt Quick 相关默认值：程序未显式设置 `QSG_RHI_BACKEND` 时默认使�
 无 Vulkan 环境可设为 `opengl` 回退；未显式设置 `QSG_DISTANCEFIELD_MAX_TEXTURE_SIZE`
 时默认 `4096`，限制字形图集单张纹理尺寸，避免 OpenGL 回退时占用过高内存。
 
+glibc 堆默认值：程序启动时若未设置 `MALLOC_MMAP_THRESHOLD_`，或
+`GLIBC_TUNABLES` 中没有 `glibc.malloc.mmap_threshold`，会把 mmap 阈值固定为
+1 MiB，让视频帧等大缓冲释放时直接归还内核，避免播放后残留在大块空闲的
+per-thread arena 中。需要恢复 glibc 动态阈值时可显式设置该变量。
+
 调试用环境变量：
 
 - `MOCHI_HWDEC`：覆盖 mpv 的 `hwdec`（默认 `auto-safe`；本机硬解不可用时用

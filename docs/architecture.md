@@ -157,7 +157,10 @@ QML 侧有两个定时器：
 Qt Quick 未引用图片与共享圆角遮罩缓存；再空闲更久才调用 `Player.trimMemory`
 触发 QML GC 与 `malloc_trim`，窗口失焦或最小化时则尽快完成两段回收，防止浏览
 页面后图片与堆页长期滞留，也不打断点击和转场。搜索等页面状态在卸载后重新从
-桥接属性恢复，不保留临时滚动位置。
+桥接属性恢复，不保留临时滚动位置。启动时还会把 glibc 的 mmap 阈值固定为
+1 MiB（未显式覆盖 `MALLOC_MMAP_THRESHOLD_` / `GLIBC_TUNABLES` 时），避免
+glibc 动态抬高阈值后，解码器多线程的大块视频帧缓冲落进各线程 arena 并在退出
+播放后无法被 `malloc_trim` 回收。
 
 `RoundedImage` 的圆角遮罩由 `cpp/rounded_mask_item.*` 提供：按物理像素尺寸和
 圆角半径生成共享的 `QImage`/`QSGTexture`，通过 `QSGTextureProvider` 交给

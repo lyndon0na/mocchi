@@ -42,7 +42,29 @@ extern "C" {
     fn mocchi_install_window_palette(engine: *mut std::ffi::c_void);
 }
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn configure_malloc() {
+    // glibc 在释放大块 mmap 分配后会动态抬高 mmap 阈值，之后解码器多线程里
+    // 数 MiB 的帧缓冲会落进各自的 arena；线程退出后 malloc_trim 收不回这些
+    // 空闲块，播放过 720p / 1080p / 4K 视频可长期残留数十到上百 MiB。
+    // 固定阈值让视频帧这类大缓冲始终走 mmap，释放即归还内核。
+    let overridden = std::env::var_os("MALLOC_MMAP_THRESHOLD_").is_some()
+        || std::env::var_os("GLIBC_TUNABLES")
+            .and_then(|value| value.into_string().ok())
+            .is_some_and(|value| value.contains("glibc.malloc.mmap_threshold"));
+    if !overridden {
+        const MMAP_THRESHOLD_BYTES: std::os::raw::c_int = 1024 * 1024;
+        unsafe {
+            libc::mallopt(libc::M_MMAP_THRESHOLD, MMAP_THRESHOLD_BYTES);
+        }
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn configure_malloc() {}
+
 fn main() {
+    configure_malloc();
     unsafe { mocchi_install_message_handler() };
 
     // Qt Quick 默认走 Vulkan RHI；OpenGL 后端会为距离场字形图集额外保留
