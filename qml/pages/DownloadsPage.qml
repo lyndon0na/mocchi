@@ -300,6 +300,11 @@ Item {
                     color: theme.textMuted
                     font.pixelSize: theme.fontMeta
                 }
+
+                Item {
+                    Layout.fillHeight: true
+                    visible: page.groups.length === 0
+                }
             }
 
             Rectangle {
