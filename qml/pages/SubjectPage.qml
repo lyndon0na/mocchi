@@ -386,8 +386,14 @@ Item {
 
     function playPrimary() {
         if (resumeItem) {
-            backend.resumeHistory(resumeItem.key)
-            playRequested()
+            var number = Math.round(resumeItem.episode)
+            var label = resumeItem.episode_label && resumeItem.episode_label.length > 0
+                ? resumeItem.episode_label : "第 " + number + " 集"
+            startAutoPlay(number, sourceEpisodeFor(number), label, subjectTitles(),
+                          resumeEpisodeId, {
+                              subjectTitle: resumeItem.subject_title || "",
+                              cover: resumeItem.cover || ""
+                          }, 0)
             return
         }
         var item = firstPlayable()

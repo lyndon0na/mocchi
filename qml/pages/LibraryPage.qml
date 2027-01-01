@@ -697,7 +697,11 @@ Item {
     function playItem(item) {
         if (!item)
             return
-        if (item.key && item.key.length > 0)
+        // 有番剧上下文的记录走详情页的开播流程，旧资源失效时才能自动退回搜源。
+        // 本地文件 / 磁力等条目没有番剧上下文，仍直接续播。
+        if (item.subject_id > 0 && item.episode > 0)
+            page.playEpisodeRequested(item)
+        else if (item.key && item.key.length > 0)
             page.resumeRequested(item.key)
         else
             page.playEpisodeRequested(item)
