@@ -605,11 +605,13 @@ public:
 class DanmakuAtlasMaterial : public QSGMaterial
 {
 public:
-    DanmakuAtlasMaterial(QSGTexture *texture,
+    DanmakuAtlasMaterial(QSGTexture *fillTexture,
+                         QSGTexture *outlineTexture,
                          float time,
                          float layoutWidth,
                          float viewportWidth)
-        : m_texture(texture)
+        : m_fillTexture(fillTexture)
+        , m_outlineTexture(outlineTexture)
         , m_time(time)
         , m_layoutWidth(layoutWidth)
         , m_viewportWidth(viewportWidth)
@@ -619,7 +621,8 @@ public:
 
     ~DanmakuAtlasMaterial() override
     {
-        delete m_texture;
+        delete m_fillTexture;
+        delete m_outlineTexture;
     }
 
     QSGMaterialType *type() const override
@@ -640,7 +643,8 @@ public:
         return this < other ? -1 : 1;
     }
 
-    QSGTexture *texture() const { return m_texture; }
+    QSGTexture *fillTexture() const { return m_fillTexture; }
+    QSGTexture *outlineTexture() const { return m_outlineTexture; }
     float time() const { return m_time; }
     float layoutWidth() const { return m_layoutWidth; }
     float viewportWidth() const { return m_viewportWidth; }
@@ -648,7 +652,8 @@ public:
     void setViewportWidth(float width) { m_viewportWidth = width; }
 
 private:
-    QSGTexture *m_texture = nullptr;
+    QSGTexture *m_fillTexture = nullptr;
+    QSGTexture *m_outlineTexture = nullptr;
     float m_time = 0.0f;
     float m_layoutWidth = 1.0f;
     float m_viewportWidth = 1.0f;
@@ -682,12 +687,15 @@ void DanmakuAtlasShader::updateSampledImage(RenderState &state,
                                             QSGMaterial *oldMaterial)
 {
     Q_UNUSED(oldMaterial);
-    if (binding == 1) {
-        QSGTexture *atlas = static_cast<DanmakuAtlasMaterial *>(newMaterial)->texture();
-        if (atlas)
-            atlas->commitTextureOperations(state.rhi(), state.resourceUpdateBatch());
-        *texture = atlas;
-    }
+    auto *material = static_cast<DanmakuAtlasMaterial *>(newMaterial);
+    QSGTexture *atlas = nullptr;
+    if (binding == 1)
+        atlas = material->fillTexture();
+    else if (binding == 2)
+        atlas = material->outlineTexture();
+    if (atlas)
+        atlas->commitTextureOperations(state.rhi(), state.resourceUpdateBatch());
+    *texture = atlas;
 }
 
 int nextPowerOfTwo(int value)
@@ -708,7 +716,8 @@ struct BatchLayoutHeader {
 };
 
 struct PreparedBatchPage {
-    QImage image;
+    QImage fillImage;
+    QImage outlineImage;
     std::vector<BatchVertex> vertices;
     std::vector<quint32> indices;
 };
@@ -907,7 +916,8 @@ std::shared_ptr<PreparedBatchLayout> prepareBatchLayout(
         int cursorX = 1;
         int rowY = 1;
         int rowHeight = 0;
-        QImage image;
+        QImage fillImage;
+        QImage outlineImage;
     };
 
     double totalArea = 0.0;
@@ -968,21 +978,23 @@ std::shared_ptr<PreparedBatchLayout> prepareBatchLayout(
     for (PackedPage &page : packedPages) {
         page.width = nextPowerOfTwo(std::max(page.width, page.usedWidth));
         page.height = nextPowerOfTwo(std::max(64, page.usedHeight));
-        page.image = QImage(page.width, page.height, QImage::Format_RGBA8888);
-        page.image.fill(QColor(0, 0, 0, 255));
+        page.fillImage = QImage(page.width, page.height, QImage::Format_Grayscale8);
+        page.outlineImage = QImage(page.width, page.height, QImage::Format_Grayscale8);
+        page.fillImage.fill(0);
+        page.outlineImage.fill(0);
     }
     for (const BatchGlyphInfo &glyph : glyphs) {
         PackedPage &page = packedPages[static_cast<size_t>(glyph.page)];
         for (int y = 0; y < glyph.cellHeight; ++y) {
             const quint8 *source = glyph.coverage.data()
                 + static_cast<size_t>(y) * glyph.cellWidth * 2;
-            uchar *destination = page.image.scanLine(glyph.atlasY + y)
-                + static_cast<size_t>(glyph.atlasX) * 4;
+            uchar *fillDestination = page.fillImage.scanLine(glyph.atlasY + y)
+                + static_cast<size_t>(glyph.atlasX);
+            uchar *outlineDestination = page.outlineImage.scanLine(glyph.atlasY + y)
+                + static_cast<size_t>(glyph.atlasX);
             for (int x = 0; x < glyph.cellWidth; ++x) {
-                destination[x * 4 + 0] = source[x * 2 + 0];
-                destination[x * 4 + 1] = source[x * 2 + 1];
-                destination[x * 4 + 2] = 0;
-                destination[x * 4 + 3] = 255;
+                fillDestination[x] = source[x * 2 + 0];
+                outlineDestination[x] = source[x * 2 + 1];
             }
         }
     }
@@ -1049,7 +1061,8 @@ std::shared_ptr<PreparedBatchLayout> prepareBatchLayout(
         if (pageVertices[pageIndex].empty())
             continue;
         PreparedBatchPage page;
-        page.image = std::move(packedPages[pageIndex].image);
+        page.fillImage = std::move(packedPages[pageIndex].fillImage);
+        page.outlineImage = std::move(packedPages[pageIndex].outlineImage);
         page.vertices = std::move(pageVertices[pageIndex]);
         page.indices = std::move(pageIndices[pageIndex]);
         result->pages.push_back(std::move(page));
@@ -1192,13 +1205,22 @@ private:
         for (PreparedBatchPage &prepared : preparedPages) {
             if (prepared.vertices.empty())
                 continue;
-            QSGTexture *texture = window->createTextureFromImage(prepared.image);
-            if (!texture)
+            QSGTexture *fillTexture =
+                window->createTextureFromImage(prepared.fillImage);
+            if (!fillTexture)
                 continue;
-            texture->setFiltering(QSGTexture::Linear);
-            texture->setMipmapFiltering(QSGTexture::None);
-            texture->setHorizontalWrapMode(QSGTexture::ClampToEdge);
-            texture->setVerticalWrapMode(QSGTexture::ClampToEdge);
+            QSGTexture *outlineTexture =
+                window->createTextureFromImage(prepared.outlineImage);
+            if (!outlineTexture) {
+                delete fillTexture;
+                continue;
+            }
+            for (QSGTexture *texture : {fillTexture, outlineTexture}) {
+                texture->setFiltering(QSGTexture::Linear);
+                texture->setMipmapFiltering(QSGTexture::None);
+                texture->setHorizontalWrapMode(QSGTexture::ClampToEdge);
+                texture->setVerticalWrapMode(QSGTexture::ClampToEdge);
+            }
 
             auto *geometry = new QSGGeometry(
                 attributeSet,
@@ -1220,7 +1242,7 @@ private:
             geometry->markIndexDataDirty();
 
             auto *material = new DanmakuAtlasMaterial(
-                texture, initialTime, layoutWidth, viewportWidth);
+                fillTexture, outlineTexture, initialTime, layoutWidth, viewportWidth);
             auto *node = new QSGGeometryNode;
             node->setGeometry(geometry);
             node->setMaterial(material);

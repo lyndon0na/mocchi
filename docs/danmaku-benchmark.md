@@ -44,7 +44,7 @@
 - `mode=blank`：只有透明/纯色/视频内容与帧探针，无弹幕渲染器。
 - `mode=legacy`：冻结的旧实现副本（`qml/bench/LegacyDanmakuOverlay.qml`），96 个 `Text` 对象池 + 16ms QML Timer + JS 布局/宽度估算。
 - `mode=text`：`DanmakuItem` 的 `QSGTextNode` 路径（`renderer=0`），使用 Rust 紧凑布局快照。
-- `mode=new`：`DanmakuItem` 的默认原生字形覆盖图集批量路径（`renderer=1`）。字形覆盖由 `QRawFont::alphaMapForGlyph(PixelAntialiasing)` 生成，保留 Qt 原生 hinting/抗锯齿；描边由欧氏距离变换生成后与填充一起写入 RG 图集通道。
+- `mode=new`：`DanmakuItem` 的默认原生字形覆盖图集批量路径（`renderer=1`）。字形覆盖由 `QRawFont::alphaMapForGlyph(PixelAntialiasing)` 生成，保留 Qt 原生 hinting/抗锯齿；描边由欧氏距离变换生成后与填充分别写入两张 R8 图集纹理。
 
 主矩阵使用 `--font-size 16` 以保持高轨道密度和历史结果可比；另用 `--font-size 34`（应用默认字号）复测 600 档，见下文。
 
@@ -248,7 +248,7 @@ release 构建下，字形图集路径在 100 / 300 / 600 档均达到虚拟 120
 后续建议：
 
 1. 在真实 4K120 输出上复跑同一 `run.py` 矩阵，重点观察 `new` 300/600 档和 24/60fps 视频场景的 P99 与漏帧；
-2. 若物理 4K120 + 视频时 GPU 填充成为瓶颈，优先缩小字形图集 cell padding / 贴图格式（例如两字形打包到 RGBA 或使用更紧凑的 R8 纹理），并评估只保留活跃时间窗顶点或进一步合并 draw call；
+2. 字形图集已改为填充/描边两张 R8 纹理；后续若物理 4K120 + 视频时 GPU 填充仍成为瓶颈，继续评估缩小 cell padding、只保留活跃时间窗顶点或进一步合并 draw call；
 3. 对真实长集测量布局/图集构建时间与显存，必要时按时间窗分批构建，避免切集时一次生成整集顶点；
 4. 保留 `QSGTextNode` 作为 `renderer=0` 回退与稀疏场景对照；默认继续使用 `renderer=1` 原生字形覆盖图集路径；
 5. 视频场景在真实 Wayland 环境单独复测，避免把嵌套 KWin 的子 surface 抖动误判为弹幕渲染退化。
