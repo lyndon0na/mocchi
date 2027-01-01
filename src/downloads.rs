@@ -7,20 +7,22 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::QString;
 use mocchi_bt::{
-    cache_key, cached_file, cached_resources, local_cache, set_shared_limits, CacheIndex,
-    CachedResource, Config as BtConfig, Event as BtEvent, Session as BtSession,
+    cache_key, cached_file, local_cache, set_shared_limits, CacheIndex, CachedResource,
+    Config as BtConfig, Event as BtEvent, Session as BtSession,
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::history::HistoryItem;
 use crate::media::{fnv1a, MediaRef};
+#[cfg(test)]
 use crate::player_prefs::{kbps_to_bps, PlayerPrefsStore};
 use crate::store;
 
@@ -259,6 +261,18 @@ impl TaskJsonCache {
     }
 }
 
+/// 后台缓存扫描结果：资源快照和启动时需要核对的各任务完整度。
+struct LibraryScanResult {
+    resources: Vec<CachedResource>,
+    task_complete: HashMap<String, bool>,
+}
+
+/// 正在进行的缓存扫描。结果通过通道回传，由 GUI 线程在 tick 中应用。
+struct LibraryScan {
+    rx: Receiver<LibraryScanResult>,
+    reconcile_tasks: bool,
+}
+
 pub struct Downloads {
     path: PathBuf,
     tasks: Vec<Task>,
@@ -278,6 +292,8 @@ pub struct Downloads {
     library_dirty: bool,
     /// 只需用现有快照重建分组和 JSON，不需要碰磁盘。
     library_view_dirty: bool,
+    /// 正在后台运行的缓存扫描；同一时间最多一个。
+    library_scan: Option<LibraryScan>,
     /// 最近一次因做种上传统计重建缓存库的时间，与持久化保存解耦。
     seed_refreshed_at: Instant,
     /// 做种连接/上传统计有变化，等待下一次允许的缓存库刷新。
@@ -292,55 +308,63 @@ pub fn service() -> &'static Mutex<Downloads> {
     SERVICE.get_or_init(|| Mutex::new(Downloads::load()))
 }
 
-impl Downloads {
-    fn load() -> Self {
-        let config = BtConfig::from_env();
-        Self::load_from(default_path(), &config)
-    }
+fn read_tasks(path: &Path) -> Vec<Task> {
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<StoreFile>(&bytes).ok())
+        .filter(|file| file.version == STORE_VERSION)
+        .map(|file| {
+            file.tasks
+                .into_iter()
+                .map(|record| Task {
+                    record,
+                    session: None,
+                    events: Arc::new(Mutex::new(Vec::new())),
+                    upload_base: 0,
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+}
 
-    fn load_from(path: PathBuf, config: &BtConfig) -> Self {
-        let prefs = PlayerPrefsStore::new().prefs().clone();
-        mocchi_bt::set_peer_blacklist(&prefs.bt_peer_blacklist);
-        let mut tasks = fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<StoreFile>(&bytes).ok())
-            .filter(|file| file.version == STORE_VERSION)
-            .map(|file| {
-                file.tasks
-                    .into_iter()
-                    .map(|record| Task {
-                        record,
-                        session: None,
-                        events: Arc::new(Mutex::new(Vec::new())),
-                        upload_base: 0,
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-
-        let cache = CacheIndex::load(config);
-        for task in &mut tasks {
-            if task.record.status.paused() {
-                task.record.bytes_per_second = 0;
-                task.record.upload_bytes_per_second = 0;
-                continue;
-            }
-            task.record.paused_seed = false;
-            let wants_seed = task.record.seed_on_restart
-                || task.record.status.seeding()
-                || task.record.status.verifying();
-            if wants_seed {
-                let complete = cache
+#[cfg(test)]
+fn complete_map(config: &BtConfig, cache: &CacheIndex, tasks: &[Task]) -> HashMap<String, bool> {
+    tasks
+        .iter()
+        .filter(|task| !task.record.status.paused())
+        .map(|task| {
+            (
+                task.record.id.clone(),
+                cache
                     .local_cache(
                         config,
                         &task.record.media.source,
                         task.record.playback_episode(),
                     )
-                    .is_complete();
+                    .is_complete(),
+            )
+        })
+        .collect()
+}
+
+fn reconcile_restored_tasks(tasks: &mut [Task], complete: &HashMap<String, bool>) -> bool {
+    let mut changed = false;
+    for task in tasks {
+        let before = json_stamp(&task.record);
+        if task.record.status.paused() {
+            task.record.bytes_per_second = 0;
+            task.record.upload_bytes_per_second = 0;
+        } else {
+            task.record.paused_seed = false;
+            let is_complete = complete.get(&task.record.id).copied().unwrap_or(false);
+            let wants_seed = task.record.seed_on_restart
+                || task.record.status.seeding()
+                || task.record.status.verifying();
+            if wants_seed {
                 task.record.bytes_per_second = 0;
                 task.record.upload_bytes_per_second = 0;
                 task.record.error.clear();
-                if complete {
+                if is_complete {
                     task.record.status = DownloadStatus::Verifying;
                     task.record.seed_on_restart = true;
                     task.record.note = String::from("正在校验本地缓存，校验后继续做种");
@@ -349,31 +373,65 @@ impl Downloads {
                     task.record.seed_on_restart = false;
                     task.record.note = String::from("本地缓存不完整，未恢复做种");
                 }
-                continue;
-            }
-            if !task.record.status.active() {
-                continue;
-            }
-            let complete = cache
-                .local_cache(
-                    config,
-                    &task.record.media.source,
-                    task.record.playback_episode(),
-                )
-                .is_complete();
-            if complete {
-                task.record.status = DownloadStatus::Complete;
+            } else if task.record.status.active() {
                 task.record.bytes_per_second = 0;
                 task.record.upload_bytes_per_second = 0;
-                task.record.error.clear();
-                task.record.note = String::from("本地缓存完整");
-            } else {
-                task.record.status = DownloadStatus::Interrupted;
-                task.record.bytes_per_second = 0;
-                task.record.upload_bytes_per_second = 0;
-                task.record.error = String::from("上次退出时下载未完成");
+                if is_complete {
+                    task.record.status = DownloadStatus::Complete;
+                    task.record.error.clear();
+                    task.record.note = String::from("本地缓存完整");
+                } else {
+                    task.record.status = DownloadStatus::Interrupted;
+                    task.record.error = String::from("上次退出时下载未完成");
+                }
             }
         }
+        if before != json_stamp(&task.record) {
+            changed = true;
+        }
+    }
+    changed
+}
+
+impl Downloads {
+    fn load() -> Self {
+        // 生产路径不在 GUI 线程解析全部 `.torrent` / 扫描缓存文件；任务列表
+        // 直接读持久化 JSON，资源和任务完整度放到后台线程，扫描完成后在 tick
+        // 中应用。`PlayerRust` 初始化后会立即补上下载 / 上传限速和 peer 黑名单。
+        let path = default_path();
+        let tasks = read_tasks(&path);
+        let mut downloads = Self {
+            path,
+            tasks,
+            history: Vec::new(),
+            foreground: ForegroundTransfers::default(),
+            download_limit_bps: None,
+            upload_limit_bps: None,
+            json: TaskJsonCache::default(),
+            resources: Vec::new(),
+            library_json: String::from("[]"),
+            cache_keys: HashSet::new(),
+            library_dirty: true,
+            library_view_dirty: true,
+            library_scan: None,
+            seed_refreshed_at: Instant::now(),
+            seed_stats_dirty: false,
+            dirty: false,
+            saved_at: Instant::now(),
+        };
+        downloads.start_library_scan(true);
+        downloads
+    }
+
+    #[cfg(test)]
+    fn load_from(path: PathBuf, config: &BtConfig) -> Self {
+        let prefs = PlayerPrefsStore::new().prefs().clone();
+        mocchi_bt::set_peer_blacklist(&prefs.bt_peer_blacklist);
+        let mut tasks = read_tasks(&path);
+
+        let cache = CacheIndex::load(config);
+        let complete = complete_map(config, &cache, &tasks);
+        reconcile_restored_tasks(&mut tasks, &complete);
 
         let mut downloads = Self {
             path,
@@ -388,6 +446,7 @@ impl Downloads {
             cache_keys: HashSet::new(),
             library_dirty: false,
             library_view_dirty: true,
+            library_scan: None,
             seed_refreshed_at: Instant::now(),
             seed_stats_dirty: false,
             dirty: false,
@@ -395,6 +454,105 @@ impl Downloads {
         };
         downloads.resume_seeding_sessions();
         downloads
+    }
+
+    /// 启动后台缓存扫描；已有扫描进行时直接复用，新的脏标记会在本轮结果
+    /// 应用后再补一次扫描。
+    fn start_library_scan(&mut self, reconcile_tasks: bool) {
+        if self.library_scan.is_some() {
+            return;
+        }
+        self.library_dirty = false;
+        let config = BtConfig::from_env();
+        let checks = if reconcile_tasks {
+            self.tasks
+                .iter()
+                .filter(|task| !task.record.status.paused())
+                .map(|task| {
+                    (
+                        task.record.id.clone(),
+                        task.record.media.source.clone(),
+                        task.record.playback_episode(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("mocchi-cache-scan".to_owned())
+            .spawn(move || {
+                let cache = CacheIndex::load(&config);
+                let resources = cache.resources(&config);
+                let task_complete = checks
+                    .into_iter()
+                    .map(|(id, source, episode)| {
+                        (
+                            id,
+                            cache.local_cache(&config, &source, episode).is_complete(),
+                        )
+                    })
+                    .collect();
+                let _ = tx.send(LibraryScanResult {
+                    resources,
+                    task_complete,
+                });
+            });
+        match spawned {
+            Ok(_) => {
+                self.library_scan = Some(LibraryScan {
+                    rx,
+                    reconcile_tasks,
+                });
+            }
+            Err(error) => {
+                eprintln!("[mocchi] 无法启动缓存扫描线程：{error}");
+            }
+        }
+    }
+
+    /// 非阻塞地取回已完成的缓存扫描结果；有结果时返回 true。
+    fn poll_library_scan(&mut self) -> bool {
+        let Some(scan) = self.library_scan.as_ref() else {
+            return false;
+        };
+        let result = match scan.rx.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => {
+                eprintln!("[mocchi] 缓存扫描线程意外退出");
+                self.library_scan = None;
+                self.library_dirty = false;
+                return false;
+            }
+        };
+        let scan = self.library_scan.take();
+        let reconcile_tasks = scan.is_some_and(|scan| scan.reconcile_tasks);
+        self.apply_library_scan(result, reconcile_tasks);
+        true
+    }
+
+    fn apply_library_scan(&mut self, result: LibraryScanResult, reconcile_tasks: bool) {
+        // 扫描期间如果有新的缓存变更，先应用当前结果，再补一次扫描。
+        let pending_rescan = self.library_dirty;
+        self.library_dirty = false;
+        if reconcile_tasks {
+            if reconcile_restored_tasks(&mut self.tasks, &result.task_complete) {
+                self.json.dirty = true;
+            }
+            self.resume_seeding_sessions();
+        }
+        self.resources = result.resources;
+        self.library_dirty = false;
+        self.rebuild_library_view();
+        self.seed_stats_dirty = false;
+        self.seed_refreshed_at = Instant::now();
+        self.json.bump_revision();
+        if pending_rescan {
+            self.library_dirty = true;
+            self.start_library_scan(false);
+        }
     }
 
     /// 为上次仍在做种的任务重新建立会话，校验本地分片后继续上传。
@@ -575,6 +733,7 @@ impl Downloads {
     pub fn tick(&mut self) -> bool {
         // 做种进度按 250ms 推送；缓存库重建要扫磁盘，限制到约每秒一次。
         let refresh_seed_stats = self.seed_refreshed_at.elapsed() >= SAVE_INTERVAL;
+        self.poll_library_scan();
         let mut changed = false;
         let mut completed = false;
         let mut seed_stats_changed = false;
@@ -961,17 +1120,11 @@ impl Downloads {
     }
 
     /// 重新扫描本地缓存，并按观看历史 / 下载任务里的番剧信息分组。
+    /// 扫描在后台线程执行，结果回到 tick / ensure_library_view 时再应用。
     pub fn refresh_library(&mut self) {
-        let resources = cached_resources(&BtConfig::from_env());
-        self.apply_library_snapshot(resources);
-    }
-
-    fn apply_library_snapshot(&mut self, resources: Vec<CachedResource>) {
-        self.resources = resources;
-        self.rebuild_library_view();
-        self.library_dirty = false;
-        self.seed_stats_dirty = false;
-        self.seed_refreshed_at = Instant::now();
+        self.library_dirty = true;
+        self.library_view_dirty = true;
+        self.start_library_scan(false);
         self.json.bump_revision();
     }
 
@@ -994,9 +1147,11 @@ impl Downloads {
     }
 
     fn ensure_library_view(&mut self) {
+        self.poll_library_scan();
         if self.library_dirty {
-            self.refresh_library();
-        } else if self.library_view_dirty {
+            self.start_library_scan(false);
+        }
+        if self.library_view_dirty {
             self.rebuild_library_view();
         }
     }
@@ -1862,6 +2017,7 @@ mod tests {
             cache_keys: HashSet::new(),
             library_dirty: false,
             library_view_dirty: false,
+            library_scan: None,
             seed_refreshed_at: Instant::now(),
             seed_stats_dirty: false,
             dirty: false,
@@ -1902,6 +2058,7 @@ mod tests {
             cache_keys: HashSet::new(),
             library_dirty: false,
             library_view_dirty: false,
+            library_scan: None,
             seed_refreshed_at: Instant::now(),
             seed_stats_dirty: false,
             dirty: false,
@@ -2140,6 +2297,7 @@ mod tests {
             cache_keys: HashSet::new(),
             library_dirty: false,
             library_view_dirty: false,
+            library_scan: None,
             seed_refreshed_at: Instant::now(),
             seed_stats_dirty: false,
             dirty: false,
@@ -2196,6 +2354,7 @@ mod tests {
             cache_keys: HashSet::new(),
             library_dirty: false,
             library_view_dirty: false,
+            library_scan: None,
             seed_refreshed_at: Instant::now(),
             seed_stats_dirty: false,
             dirty: false,
@@ -2235,6 +2394,7 @@ mod tests {
             cache_keys: HashSet::new(),
             library_dirty: false,
             library_view_dirty: false,
+            library_scan: None,
             seed_refreshed_at: Instant::now(),
             seed_stats_dirty: false,
             dirty: false,
@@ -2278,6 +2438,7 @@ mod tests {
             cache_keys: HashSet::new(),
             library_dirty: false,
             library_view_dirty: false,
+            library_scan: None,
             seed_refreshed_at: Instant::now(),
             seed_stats_dirty: false,
             dirty: false,
@@ -2366,6 +2527,7 @@ mod tests {
             cache_keys: HashSet::new(),
             library_dirty: false,
             library_view_dirty: false,
+            library_scan: None,
             seed_refreshed_at: Instant::now() - Duration::from_secs(2),
             seed_stats_dirty: false,
             dirty: false,
@@ -2430,6 +2592,7 @@ mod tests {
             cache_keys: HashSet::new(),
             library_dirty: false,
             library_view_dirty: false,
+            library_scan: None,
             seed_refreshed_at: Instant::now(),
             seed_stats_dirty: false,
             dirty: false,
@@ -2495,6 +2658,7 @@ mod tests {
             cache_keys: HashSet::new(),
             library_dirty: false,
             library_view_dirty: false,
+            library_scan: None,
             seed_refreshed_at: Instant::now(),
             seed_stats_dirty: false,
             dirty: false,
@@ -2538,6 +2702,7 @@ mod tests {
             cache_keys: HashSet::new(),
             library_dirty: false,
             library_view_dirty: false,
+            library_scan: None,
             seed_refreshed_at: Instant::now(),
             seed_stats_dirty: false,
             dirty: false,
@@ -2578,6 +2743,7 @@ mod tests {
             cache_keys: HashSet::new(),
             library_dirty: false,
             library_view_dirty: false,
+            library_scan: None,
             seed_refreshed_at: Instant::now(),
             seed_stats_dirty: false,
             dirty: false,
@@ -2611,6 +2777,7 @@ mod tests {
             cache_keys: HashSet::new(),
             library_dirty: false,
             library_view_dirty: false,
+            library_scan: None,
             seed_refreshed_at: Instant::now(),
             seed_stats_dirty: false,
             dirty: false,
@@ -2635,6 +2802,57 @@ mod tests {
     }
 
     #[test]
+    fn background_scan_populates_library_on_tick() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut downloads = empty_downloads(&dir);
+        downloads.library_dirty = true;
+        let resource = cached_resource("magnet:?xt=urn:btih:scan-bg", "scan-bg", "Show");
+        let (tx, rx) = mpsc::channel();
+        tx.send(LibraryScanResult {
+            resources: vec![resource],
+            task_complete: HashMap::new(),
+        })
+        .expect("send scan result");
+        downloads.library_scan = Some(LibraryScan {
+            rx,
+            reconcile_tasks: false,
+        });
+
+        assert!(!downloads.tick());
+        assert!(!downloads.library_dirty);
+        let groups: serde_json::Value =
+            serde_json::from_str(downloads.library_json()).expect("library json");
+        assert_eq!(groups.as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn background_scan_reconciles_restored_active_task() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut downloads = empty_downloads(&dir);
+        let source = "magnet:?xt=urn:btih:scan-reconcile";
+        let task = task(source, DownloadStatus::Downloading);
+        let task_id = task.record.id.clone();
+        downloads.tasks.push(task);
+        let (tx, rx) = mpsc::channel();
+        tx.send(LibraryScanResult {
+            resources: Vec::new(),
+            task_complete: HashMap::from([(task_id, false)]),
+        })
+        .expect("send scan result");
+        downloads.library_scan = Some(LibraryScan {
+            rx,
+            reconcile_tasks: true,
+        });
+
+        downloads.tick();
+
+        let record = &downloads.tasks[0].record;
+        assert_eq!(record.status, DownloadStatus::Interrupted);
+        assert_eq!(record.error, "上次退出时下载未完成");
+        assert!(!downloads.library_dirty);
+    }
+
+    #[test]
     fn progress_only_history_change_does_not_rescan_library() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut downloads = Downloads {
@@ -2650,6 +2868,7 @@ mod tests {
             cache_keys: HashSet::new(),
             library_dirty: false,
             library_view_dirty: false,
+            library_scan: None,
             seed_refreshed_at: Instant::now(),
             seed_stats_dirty: false,
             dirty: false,
