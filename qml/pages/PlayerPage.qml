@@ -2291,6 +2291,9 @@ Item {
             if (!page.backend.ended)
                 page.cancelNext()
         }
+        function onTransferChanged() {
+            page.refreshCacheRanges()
+        }
     }
 
     Connections {

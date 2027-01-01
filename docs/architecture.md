@@ -127,7 +127,9 @@ mocchi-source   mocchi-pikpak   mocchi-bt   mocchi-danmaku
   由 QML `JSON.parse`；
 - 命令用 `#[qinvokable]`，C++ / QML 侧名称通过 `#[cxx_name]` 显式指定
   camelCase；
-- 事件用 `changed` 通知整体刷新，播放器额外用
+- 事件用 `changed` 通知整体刷新；播放器把高频字段拆成 `progressChanged`
+  （`position` / `duration`）和 `transferChanged`（`btProgress` / `btStatus` /
+  `cacheRangesJson`），避免每 100 ms 的进度刷新触发页面整体同步；另有
   `watchedThresholdReached` / `playbackEnded` 两个语义信号。
 
 QML 侧有两个定时器：

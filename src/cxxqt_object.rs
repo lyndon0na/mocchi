@@ -76,10 +76,10 @@ pub mod qobject {
         #[qproperty(QString, file_name, cxx_name = "fileName", READ, NOTIFY = changed)]
         #[qproperty(bool, playing, READ, NOTIFY = changed)]
         #[qproperty(bool, paused, READ, NOTIFY = changed)]
-        #[qproperty(f64, position, READ, NOTIFY = changed)]
-        #[qproperty(f64, duration, READ, NOTIFY = changed)]
+        #[qproperty(f64, position, READ, NOTIFY = progress_changed)]
+        #[qproperty(f64, duration, READ, NOTIFY = progress_changed)]
         #[qproperty(bool, buffering, READ, NOTIFY = changed)]
-        #[qproperty(QString, cache_ranges_json, cxx_name = "cacheRangesJson", READ, NOTIFY = changed)]
+        #[qproperty(QString, cache_ranges_json, cxx_name = "cacheRangesJson", READ, NOTIFY = transfer_changed)]
         #[qproperty(bool, has_video, cxx_name = "hasVideo", READ, NOTIFY = changed)]
         #[qproperty(QString, error, READ, NOTIFY = changed)]
         #[qproperty(i32, volume, READ, NOTIFY = changed)]
@@ -107,8 +107,8 @@ pub mod qobject {
         #[qproperty(QString, bt_peer_blacklist, cxx_name = "btPeerBlacklist", READ, NOTIFY = changed)]
         #[qproperty(bool, ended, READ, NOTIFY = changed)]
         #[qproperty(bool, bt_active, cxx_name = "btActive", READ, NOTIFY = changed)]
-        #[qproperty(f64, bt_progress, cxx_name = "btProgress", READ, NOTIFY = changed)]
-        #[qproperty(QString, bt_status, cxx_name = "btStatus", READ, NOTIFY = changed)]
+        #[qproperty(f64, bt_progress, cxx_name = "btProgress", READ, NOTIFY = transfer_changed)]
+        #[qproperty(QString, bt_status, cxx_name = "btStatus", READ, NOTIFY = transfer_changed)]
         #[qproperty(QString, bt_picker_json, cxx_name = "btPickerJson", READ, NOTIFY = changed)]
         #[qproperty(f64, bt_picker_hint, cxx_name = "btPickerHint", READ, NOTIFY = changed)]
         #[qproperty(bool, bt_picker_visible, cxx_name = "btPickerVisible", READ, NOTIFY = changed)]
@@ -133,6 +133,17 @@ pub mod qobject {
 
         #[qsignal]
         fn changed(self: Pin<&mut Self>);
+
+        /// 高频播放进度：position / duration。与 changed 分开，避免每 100ms
+        /// 的进度刷新触发播放器页整页绑定和通用同步。
+        #[qsignal]
+        #[cxx_name = "progressChanged"]
+        fn progress_changed(self: Pin<&mut Self>);
+
+        /// 传输/缓冲进度：btProgress / btStatus / cacheRangesJson。
+        #[qsignal]
+        #[cxx_name = "transferChanged"]
+        fn transfer_changed(self: Pin<&mut Self>);
 
         /// 播放进度达到“看完”阈值；QML 只负责把这一集标成已看。
         /// 注意：qsignal 不会自动转 camelCase，必须写 cxx_name，否则 QML 的 onXxx 接不到。
@@ -819,6 +830,33 @@ struct TickEffects {
     ended: Vec<PlaybackMeta>,
 }
 
+/// `tick` 中每类可见字段的变化，用来选择对应的 qsignal，避免高频进度
+/// 刷新触发通用 `changed` 绑定。
+#[derive(Default, Clone, Copy)]
+struct TickChange {
+    /// 通用状态字段变化，对应 `changed`。
+    general: bool,
+    /// position / duration 变化，对应 `progressChanged`。
+    progress: bool,
+    /// btProgress / btStatus / cacheRangesJson 变化，对应 `transferChanged`。
+    transfer: bool,
+}
+
+impl TickChange {
+    fn general() -> Self {
+        Self {
+            general: true,
+            ..Self::default()
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.general |= other.general;
+        self.progress |= other.progress;
+        self.transfer |= other.transfer;
+    }
+}
+
 fn normal_title(title: QString) -> String {
     let title = title.to_string();
     if title.trim().is_empty() {
@@ -1363,9 +1401,13 @@ impl PlayerRust {
         self.sources_json = QString::from(text.as_str());
     }
 
-    /// 应用 BT 线程回投的事件；返回是否有 QML 可见字段变化。
-    fn apply_bt_events(&mut self, bt_events: Vec<BtEvent>, effects: &mut TickEffects) -> bool {
-        let mut changed = false;
+    /// 应用 BT 线程回投的事件；返回 QML 可见字段的变化分类。
+    fn apply_bt_events(
+        &mut self,
+        bt_events: Vec<BtEvent>,
+        effects: &mut TickEffects,
+    ) -> TickChange {
+        let mut change = TickChange::default();
         for event in bt_events {
             match event {
                 BtEvent::Resolving => {
@@ -1377,7 +1419,7 @@ impl PlayerRust {
                         }
                         .as_str(),
                     );
-                    changed = true;
+                    change.transfer = true;
                 }
                 BtEvent::Candidates {
                     videos,
@@ -1432,12 +1474,12 @@ impl PlayerRust {
                                     plan.stage_deadline =
                                         Some(Instant::now() + AUTO_BT_METADATA_TIMEOUT);
                                 }
-                                changed = true;
+                                change.general = true;
                                 continue;
                             }
                         }
                         effects.auto_advance = Some(String::from("这个资源里没有找到当前集"));
-                        changed = true;
+                        change.general = true;
                         continue;
                     }
                     self.bt_picker_hint = episode_hint.map(f64::from).unwrap_or(0.0);
@@ -1451,7 +1493,7 @@ impl PlayerRust {
                         .as_str(),
                     );
                     self.error = QString::default();
-                    changed = true;
+                    change.general = true;
                 }
                 BtEvent::Streaming {
                     url,
@@ -1561,11 +1603,11 @@ impl PlayerRust {
                             }
                         }
                     }
-                    changed = true;
+                    change.general = true;
                 }
                 BtEvent::Downloading { file_name, .. } => {
                     self.file_name = QString::from(file_name.as_str());
-                    changed = true;
+                    change.general = true;
                 }
                 BtEvent::Subtitles { paths, note } => {
                     let count = paths.len();
@@ -1583,7 +1625,7 @@ impl PlayerRust {
                     };
                     self.bt_status =
                         QString::from(bt_status_text(self.bt_speed, &self.bt_note).as_str());
-                    changed = true;
+                    change.transfer = true;
                 }
                 BtEvent::Progress {
                     bytes,
@@ -1632,7 +1674,7 @@ impl PlayerRust {
                             }
                         }
                     }
-                    changed = true;
+                    change.transfer = true;
                 }
                 BtEvent::Failed(reason) => {
                     if let Some(session) = self.bt.take() {
@@ -1660,7 +1702,7 @@ impl PlayerRust {
                             effects.auto_advance = Some(reason.clone());
                         }
                     }
-                    changed = true;
+                    change.general = true;
                 }
                 BtEvent::Stopped => {
                     if self.bt_active {
@@ -1677,12 +1719,12 @@ impl PlayerRust {
                             self.buffering = false;
                             self.current = None;
                         }
-                        changed = true;
+                        change.general = true;
                     }
                 }
             }
         }
-        changed
+        change
     }
 
     /// 应用 PikPak 取链线程回投的事件。
@@ -2447,8 +2489,8 @@ impl PlayerRust {
     }
 
     /// 轮询 mpv 的实时状态，并记录自然播完的剧集。
-    fn poll_mpv(&mut self, effects: &mut TickEffects) -> bool {
-        let mut changed = false;
+    fn poll_mpv(&mut self, effects: &mut TickEffects) -> TickChange {
+        let mut change = TickChange::default();
         // 当前实际档位（自动档位可能被降档）：只在本会话存活期间有效。
         let (effective, reason) = match embed::anime4k_status() {
             Some((tier, reason)) if self.has_video => (tier.index(), reason),
@@ -2456,18 +2498,18 @@ impl PlayerRust {
         };
         if self.anime4k_effective != effective {
             self.anime4k_effective = effective;
-            changed = true;
+            change.general = true;
         }
         if self.anime4k_reason.to_string() != reason {
             self.anime4k_reason = QString::from(reason.as_str());
-            changed = true;
+            change.general = true;
         }
         if self.has_video {
             let position = embed::position().unwrap_or(0.0);
             let duration = embed::duration().unwrap_or(0.0);
             if self.playing && self.is_short_stream_video(duration) {
                 self.reject_short_stream(duration, effects);
-                return true;
+                return TickChange::general();
             }
             let paused = embed::is_paused();
             let buffering = embed::buffering();
@@ -2481,31 +2523,31 @@ impl PlayerRust {
                 );
             if (self.position - position).abs() > 0.001 {
                 self.position = position;
-                changed = true;
+                change.progress = true;
             }
             if (self.duration - duration).abs() > 0.001 {
                 self.duration = duration;
-                changed = true;
+                change.progress = true;
             }
             if self.paused != paused {
                 self.paused = paused;
-                changed = true;
+                change.general = true;
             }
             if self.buffering != buffering {
                 self.buffering = buffering;
-                changed = true;
+                change.general = true;
             }
             if self.volume != volume {
                 self.volume = volume;
-                changed = true;
+                change.general = true;
             }
             if self.muted != muted {
                 self.muted = muted;
-                changed = true;
+                change.general = true;
             }
             if (self.speed - speed).abs() > 0.001 {
                 self.speed = speed;
-                changed = true;
+                change.general = true;
             }
             if self.ended != ended {
                 self.ended = ended;
@@ -2523,17 +2565,20 @@ impl PlayerRust {
                         effects.ended.push(meta);
                     }
                 }
-                changed = true;
+                change.general = true;
             }
             self.observe_stream_playback();
         }
-        changed
+        change
     }
 }
 
 impl qobject::Player {
+    /// 非 tick 的低频状态变更：所有通知都发一遍，保证任何属性绑定都会刷新。
     fn notify(mut self: Pin<&mut Self>) {
         self.as_mut().changed();
+        self.as_mut().progress_changed();
+        self.as_mut().transfer_changed();
     }
 
     fn notify_watched(mut self: Pin<&mut Self>, meta: &PlaybackMeta) {
@@ -4470,28 +4515,42 @@ impl qobject::Player {
             std::mem::take(&mut *queue)
         };
         let mut effects = TickEffects::default();
-        let mut changed = self
+        let mut change = self
             .as_mut()
             .rust_mut()
             .apply_bt_events(bt_events, &mut effects);
-        changed |= self
+        if self
             .as_mut()
             .rust_mut()
-            .apply_pikpak_events(pikpak_events, &mut effects);
-        changed |= self
+            .apply_pikpak_events(pikpak_events, &mut effects)
+        {
+            change.general = true;
+        }
+        if self
             .as_mut()
             .rust_mut()
-            .apply_stream_events(stream_events, &mut effects);
-        changed |= self
+            .apply_stream_events(stream_events, &mut effects)
+        {
+            change.general = true;
+        }
+        if self
             .as_mut()
             .rust_mut()
-            .apply_embed_events(events, &mut effects);
-        changed |= self
+            .apply_embed_events(events, &mut effects)
+        {
+            change.general = true;
+        }
+        if self
             .as_mut()
             .rust_mut()
-            .check_playback_deadlines(&mut effects);
-        changed |= self.as_mut().rust_mut().update_cache_ranges();
-        changed |= self.as_mut().rust_mut().poll_mpv(&mut effects);
+            .check_playback_deadlines(&mut effects)
+        {
+            change.general = true;
+        }
+        if self.as_mut().rust_mut().update_cache_ranges() {
+            change.transfer = true;
+        }
+        change.merge(self.as_mut().rust_mut().poll_mpv(&mut effects));
         for meta in effects.watched {
             self.as_mut().notify_watched(&meta);
         }
@@ -4511,8 +4570,15 @@ impl qobject::Player {
             }
         }
         self.as_mut().sync_foreground_transfers();
-        if changed {
+        if change.general {
             self.as_mut().notify();
+        } else {
+            if change.progress {
+                self.as_mut().progress_changed();
+            }
+            if change.transfer {
+                self.as_mut().transfer_changed();
+            }
         }
     }
 }
