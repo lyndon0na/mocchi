@@ -418,7 +418,8 @@ Item {
     Connections {
         target: bangumi
         function onChanged() {
-            page.syncFromBackend()
+            if (page.active)
+                page.syncFromBackend()
         }
     }
 
@@ -437,6 +438,7 @@ Item {
 
     onActiveChanged: {
         if (active) {
+            syncFromBackend()
             clockTick += 1
             ensureLoaded()
         }

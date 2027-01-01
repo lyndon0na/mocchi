@@ -106,7 +106,8 @@ Item {
     Connections {
         target: page.downloads
         function onChanged() {
-            page.sync()
+            if (page.active)
+                page.sync()
         }
     }
 

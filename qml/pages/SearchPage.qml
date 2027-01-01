@@ -614,8 +614,11 @@ Item {
     }
 
     onActiveChanged: {
-        if (active && bangumi && bangumi.loggedIn)
-            bangumi.ensureSession()
+        if (active) {
+            page.syncFromBackend()
+            if (bangumi && bangumi.loggedIn)
+                bangumi.ensureSession()
+        }
         var nsfwChanged = false
         if (active && backend && backend.showNsfw !== lastShowNsfw) {
             lastShowNsfw = backend.showNsfw
@@ -654,7 +657,8 @@ Item {
     Connections {
         target: bangumi
         function onChanged() {
-            page.syncFromBackend()
+            if (page.active)
+                page.syncFromBackend()
         }
     }
 

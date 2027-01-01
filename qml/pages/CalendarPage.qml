@@ -501,6 +501,7 @@ Item {
 
     onActiveChanged: {
         if (page.active) {
+            page.syncFromBackend()
             page.nowDate = new Date()
             page.ensureLoaded(false)
             if (!page.autoScrollDone)
@@ -523,7 +524,8 @@ Item {
     Connections {
         target: page.bangumi
         function onChanged() {
-            page.syncFromBackend()
+            if (page.active)
+                page.syncFromBackend()
         }
     }
 
