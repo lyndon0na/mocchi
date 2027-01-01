@@ -13,6 +13,10 @@ Item {
     property var backend
     property bool active: false
     property bool playerMode: false
+    /// 详情左右栏按需加载，并在离开详情/播放器后延迟卸载，避免点击或转场中
+    /// 同步销毁大块内容；快速返回时也无需重新实例化。
+    property bool contentLoaded: false
+    property bool contentLoadScheduled: false
     property int subjectId: 0
     property var subject: null
     property var episodes: []
@@ -1157,6 +1161,37 @@ Item {
                       item.id, null, item.ep_type, currentPlaybackStage())
     }
 
+    function requestContentLoaded() {
+        contentUnloadTimer.stop()
+        if (page.contentLoaded || page.contentLoadScheduled)
+            return
+        page.contentLoadScheduled = true
+        Qt.callLater(function () {
+            page.contentLoadScheduled = false
+            if (page.active || page.playerMode)
+                page.contentLoaded = true
+        })
+    }
+
+    function releaseContentWhenIdle() {
+        if (page.active || page.playerMode) {
+            requestContentLoaded()
+            return
+        }
+        page.contentLoadScheduled = false
+        contentUnloadTimer.restart()
+    }
+
+    Timer {
+        id: contentUnloadTimer
+        interval: theme ? Math.max(350, theme.motionPage) : 500
+        repeat: false
+        onTriggered: {
+            if (!page.active && !page.playerMode)
+                page.contentLoaded = false
+        }
+    }
+
     onSubjectIdChanged: {
         extrasSkeletonDelay.stop()
         extrasSkeletonArmed = false
@@ -1186,8 +1221,20 @@ Item {
         syncExtrasSkeleton()
     }
     onActiveChanged: {
-        if (active && subjectId > 0)
-            ensureSubject(subjectId)
+        if (active) {
+            requestContentLoaded()
+            if (subjectId > 0)
+                ensureSubject(subjectId)
+        } else {
+            releaseContentWhenIdle()
+        }
+    }
+
+    onPlayerModeChanged: {
+        if (page.playerMode)
+            requestContentLoaded()
+        else
+            releaseContentWhenIdle()
     }
     onActiveTypeChanged: refreshShown()
     onEpisodesChanged: syncEpisodeSkeleton()
@@ -1268,6 +1315,8 @@ Item {
     }
 
     Component.onCompleted: {
+        if (page.active || page.playerMode)
+            requestContentLoaded()
         lastSubjectJson = bangumi.subjectJson
         lastEpisodesJson = bangumi.episodesJson
         lastEpisodeStatesJson = bangumi.episodeStatesJson
@@ -1426,7 +1475,7 @@ Item {
                         width: leftFlick.width
                         height: item ? item.implicitHeight : 0
                         active: page.width > 0 && page.wideLayout && page.subject !== null
-                            && (page.active || page.playerMode)
+                            && page.contentLoaded
                         sourceComponent: sideComponent
                         onItemChanged: if (item) {
                             item.width = Qt.binding(function () { return leftFlick.width })
@@ -1457,7 +1506,7 @@ Item {
                     width: rightFlick.width
                     height: item ? item.implicitHeight : 0
                     active: page.width > 0 && page.wideLayout && page.subject !== null
-                            && (page.active || page.playerMode)
+                            && page.contentLoaded
                     sourceComponent: mainComponent
                     onItemChanged: if (item) {
                         item.width = Qt.binding(function () { return rightFlick.width })
@@ -1488,7 +1537,7 @@ Item {
                     width: narrowColumn.width
                     height: item ? item.implicitHeight : 0
                     active: page.width > 0 && !page.wideLayout && page.subject !== null
-                            && (page.active || page.playerMode)
+                            && page.contentLoaded
                     sourceComponent: sideComponent
                     onItemChanged: if (item) {
                         item.width = Qt.binding(function () { return narrowSideLoader.width })
@@ -1507,7 +1556,7 @@ Item {
                     width: narrowColumn.width
                     height: item ? item.implicitHeight : 0
                     active: page.width > 0 && !page.wideLayout && page.subject !== null
-                            && (page.active || page.playerMode)
+                            && page.contentLoaded
                     sourceComponent: mainComponent
                     onItemChanged: if (item) {
                         item.width = Qt.binding(function () { return narrowMainLoader.width })

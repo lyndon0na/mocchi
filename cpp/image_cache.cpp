@@ -59,7 +59,8 @@ extern "C" void mocchi_install_image_cache(void *engine)
 }
 
 // 页面卸载后 Qt Quick 仍会无条件保留解码过的图片/纹理；路由切换稳定后
-// 清掉不再被引用的条目，并把 glibc 里已释放的堆页还给内核。
+// 清掉不再被引用的条目。这里只做较轻的图片与遮罩缓存清理，避免在点击或
+// 转场期间打断渲染。
 extern "C" void mocchi_purge_image_cache()
 {
     // QQuickPixmap::purgeCache 是 Qt Quick 导出的私有符号；不直接包含私有头，
@@ -70,6 +71,11 @@ extern "C" void mocchi_purge_image_cache()
     if (purge)
         purge();
     mocchi_clear_rounded_mask_cache();
+}
+
+// 较重的 QML 垃圾回收与堆裁剪，只适合在页面稳定空闲或窗口失焦后执行。
+extern "C" void mocchi_trim_memory()
+{
     if (g_qmlEngine)
         g_qmlEngine->collectGarbage();
 #ifdef __GLIBC__

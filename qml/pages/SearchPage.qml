@@ -39,6 +39,8 @@ Item {
     property var feedRequestedAt: ({})
     property var feedSectionRefs: ({})
     property bool feedScanForce: false
+    property bool initialized: false
+    property bool activationScheduled: false
 
     signal openSubject(int id)
 
@@ -563,6 +565,46 @@ Item {
         resetFilters()
     }
 
+    function scheduleActivation() {
+        if (page.activationScheduled)
+            return
+        page.activationScheduled = true
+        Qt.callLater(function () {
+            page.activationScheduled = false
+            if (!page.initialized) {
+                page.initialized = true
+                lastShowNsfw = backend ? backend.showNsfw : true
+                lastSearchJson = bangumi.searchJson
+                items = parseItems(lastSearchJson)
+                lastHistoryJson = bangumi.searchHistoryJson
+                history = parseItems(lastHistoryJson)
+                lastExploreJson = bangumi.exploreJson
+                feed = parseFeed(lastExploreJson)
+                lastBrowseJson = bangumi.browseJson
+                browseItems = parseItems(lastBrowseJson)
+            }
+            if (!page.active)
+                return
+            page.syncFromBackend()
+            if (bangumi && bangumi.loggedIn)
+                bangumi.ensureSession()
+            var nsfwChanged = false
+            if (backend && backend.showNsfw !== lastShowNsfw) {
+                lastShowNsfw = backend.showNsfw
+                nsfwChanged = true
+                page.resetFeedRequests()
+                if (page.searchMode && field.text.trim().length > 0)
+                    doSearch(false)
+                else if (page.browseMode)
+                    reloadBrowse()
+            }
+            if (nsfwChanged)
+                requestFeedRefresh(true)
+            else
+                ensureFeed()
+        })
+    }
+
     function syncFromBackend() {
         var feedChanged = false
         if (bangumi.searchJson !== lastSearchJson) {
@@ -615,25 +657,8 @@ Item {
 
     onActiveChanged: {
         if (active) {
-            page.syncFromBackend()
-            if (bangumi && bangumi.loggedIn)
-                bangumi.ensureSession()
-        }
-        var nsfwChanged = false
-        if (active && backend && backend.showNsfw !== lastShowNsfw) {
-            lastShowNsfw = backend.showNsfw
-            nsfwChanged = true
-            page.resetFeedRequests()
-            if (page.searchMode && field.text.trim().length > 0)
-                doSearch(false)
-            else if (page.browseMode)
-                reloadBrowse()
-        }
-        if (nsfwChanged)
-            requestFeedRefresh(true)
-        else
-            ensureFeed()
-        if (!active) {
+            page.scheduleActivation()
+        } else {
             historyPopup.close()
             field.focus = false
         }
@@ -688,18 +713,7 @@ Item {
         onTriggered: page.reloadBrowse()
     }
 
-    Component.onCompleted: {
-        lastShowNsfw = backend ? backend.showNsfw : true
-        lastSearchJson = bangumi.searchJson
-        items = parseItems(lastSearchJson)
-        lastHistoryJson = bangumi.searchHistoryJson
-        history = parseItems(lastHistoryJson)
-        lastExploreJson = bangumi.exploreJson
-        feed = parseFeed(lastExploreJson)
-        lastBrowseJson = bangumi.browseJson
-        browseItems = parseItems(lastBrowseJson)
-        page.ensureFeed()
-    }
+    Component.onCompleted: page.scheduleActivation()
 
     ColumnLayout {
         anchors.fill: parent
@@ -1009,7 +1023,8 @@ Item {
             Layout.fillWidth: true
             Layout.rightMargin: theme.gapLg
             Layout.preferredHeight: visible
-                ? (panelColumn.implicitHeight + theme.gapMd * 2) * expand : 0
+                ? ((filterLoader.item ? filterLoader.item.implicitHeight : 0)
+                    + theme.gapMd * 2) * expand : 0
             visible: page.filtersOpen || expand > 0
             clip: true
             opacity: expand
@@ -1018,228 +1033,21 @@ Item {
             border.width: 1
             border.color: theme.hairline
 
-            ColumnLayout {
-                id: panelColumn
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.leftMargin: theme.gapMd
-                anchors.rightMargin: theme.gapMd
-                anchors.topMargin: theme.gapMd
-                spacing: theme.gapSm
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: theme.gapSm
-
-                    Label {
-                        Layout.preferredWidth: 36
-                        Layout.alignment: Qt.AlignTop
-                        Layout.topMargin: 6
-                        text: "快捷"
-                        color: theme.textMuted
-                        font.pixelSize: theme.fontMeta
-                    }
-
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: theme.gapXs
-
-                        Repeater {
-                            model: page.presetOptions
-
-                            delegate: FilterChip {
-                                theme: page.theme
-                                text: modelData.label
-                                selected: page.presetActive(modelData.key)
-                                onClicked: page.applyPreset(modelData.key)
-                            }
-                        }
-                    }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: theme.gapSm
-
-                    Label {
-                        Layout.preferredWidth: 36
-                        Layout.alignment: Qt.AlignTop
-                        Layout.topMargin: 6
-                        text: "地区"
-                        color: theme.textMuted
-                        font.pixelSize: theme.fontMeta
-                    }
-
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: theme.gapXs
-
-                        Repeater {
-                            model: page.regionOptions
-
-                            delegate: FilterChip {
-                                theme: page.theme
-                                text: modelData.label
-                                selected: page.filterRegion === modelData.value
-                                onClicked: page.selectRegion(modelData.value)
-                            }
-                        }
-                    }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: theme.gapSm
-
-                    Label {
-                        Layout.preferredWidth: 36
-                        Layout.alignment: Qt.AlignTop
-                        Layout.topMargin: 6
-                        text: "类型"
-                        color: theme.textMuted
-                        font.pixelSize: theme.fontMeta
-                    }
-
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: theme.gapXs
-
-                        Repeater {
-                            model: page.kindOptions
-
-                            delegate: FilterChip {
-                                theme: page.theme
-                                text: modelData.label
-                                selected: page.filterKind === modelData.value
-                                onClicked: page.selectKind(modelData.value)
-                            }
-                        }
-                    }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: theme.gapSm
-
-                    Label {
-                        Layout.preferredWidth: 36
-                        Layout.alignment: Qt.AlignTop
-                        Layout.topMargin: 6
-                        text: "题材"
-                        color: theme.textMuted
-                        font.pixelSize: theme.fontMeta
-                    }
-
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: theme.gapXs
-
-                        Repeater {
-                            model: page.genreOptions
-
-                            delegate: FilterChip {
-                                theme: page.theme
-                                text: modelData.label
-                                selected: page.filterTag === modelData.value
-                                onClicked: page.selectTag(modelData.value)
-                            }
-                        }
-                    }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: theme.gapSm
-
-                    Label {
-                        Layout.preferredWidth: 36
-                        Layout.alignment: Qt.AlignTop
-                        Layout.topMargin: 6
-                        text: "年份"
-                        color: theme.textMuted
-                        font.pixelSize: theme.fontMeta
-                    }
-
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: theme.gapXs
-
-                        Repeater {
-                            model: page.yearOptions
-
-                            delegate: FilterChip {
-                                theme: page.theme
-                                text: modelData.label
-                                selected: page.filterYearFrom === modelData.from
-                                    && page.filterYearTo === modelData.to
-                                onClicked: page.chooseYear(modelData)
-                            }
-                        }
-                    }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: theme.gapSm
-
-                    Label {
-                        Layout.preferredWidth: 36
-                        Layout.alignment: Qt.AlignTop
-                        Layout.topMargin: 6
-                        text: "季度"
-                        color: theme.textMuted
-                        font.pixelSize: theme.fontMeta
-                    }
-
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: theme.gapXs
-
-                        Repeater {
-                            model: page.seasonOptions
-
-                            delegate: FilterChip {
-                                theme: page.theme
-                                text: modelData.label
-                                enabled: page.singleYearSelected
-                                selected: page.filterSeason === modelData.value
-                                onClicked: page.selectSeason(modelData.value)
-                            }
-                        }
-
-                        Label {
-                            visible: !page.singleYearSelected
-                            height: 28
-                            text: "先选择单一年份"
-                            color: theme.textMuted
-                            font.pixelSize: theme.fontCaption
-                            verticalAlignment: Text.AlignVCenter
-                        }
-                    }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: theme.gapSm
-
-                    KFlatButton {
-                        text: "重置"
-                        theme: page.theme
-                        focusPolicy: Qt.NoFocus
-                        font.pixelSize: page.theme.fontBody
-                        onClicked: page.resetFiltersAndReload()
-                    }
-
-                    Item { Layout.fillWidth: true }
-
-                    KFlatButton {
-                        text: "收起"
-                        theme: page.theme
-                        focusPolicy: Qt.NoFocus
-                        font.pixelSize: page.theme.fontBody
-                        onClicked: page.filtersOpen = false
-                    }
+            Loader {
+                id: filterLoader
+                x: page.theme.gapMd
+                y: page.theme.gapMd
+                width: filterPanel.width - page.theme.gapMd * 2
+                height: item ? item.height : 0
+                active: page.filtersOpen || filterPanel.expand > 0.001
+                sourceComponent: filterPanelComponent
+                onLoaded: {
+                    item.width = Qt.binding(function () {
+                        return filterLoader.width
+                    })
+                    item.height = Qt.binding(function () {
+                        return item.implicitHeight
+                    })
                 }
             }
         }
@@ -1362,14 +1170,23 @@ Item {
                 }
             }
 
-            SubjectSkeletonGrid {
+            Loader {
+                id: resultSkeletonLoader
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.rightMargin: theme.gapLg
-                visible: page.resultItems.length === 0 && page.resultBusy
-                theme: page.theme
-                minItemWidth: 190
-                gap: theme.gapLg
+                visible: active
+                active: page.resultItems.length === 0 && page.resultBusy
+                asynchronous: true
+                sourceComponent: subjectSkeletonComponent
+                onLoaded: {
+                    item.width = Qt.binding(function () {
+                        return resultSkeletonLoader.width
+                    })
+                    item.height = Qt.binding(function () {
+                        return resultSkeletonLoader.height
+                    })
+                }
             }
         }
 
@@ -1404,6 +1221,8 @@ Item {
                         readonly property bool loaded: page.feedSectionLoaded(sectionKey)
                         readonly property var sectionItems:
                             page.feedSectionVisibleItems(sectionKey)
+                        readonly property bool nearViewport: page.active
+                            && feedSection.y < feedFlick.contentY + feedFlick.height + 160
                         visible: loaded ? sectionItems.length > 0 : true
                         width: feedColumn.width
                         spacing: page.theme.gapSm
@@ -1469,11 +1288,21 @@ Item {
                             width: parent.width
                             height: Math.max(page.feedRowHeight, feedFlick.height)
 
-                            SubjectSkeletonGrid {
+                            Loader {
+                                id: feedSectionSkeletonLoader
                                 anchors.fill: parent
-                                theme: page.theme
-                                minItemWidth: 190
-                                gap: page.theme.gapLg
+                                visible: active
+                                active: !feedSection.loaded && feedSection.nearViewport
+                                asynchronous: true
+                                sourceComponent: subjectSkeletonComponent
+                                onLoaded: {
+                                    item.width = Qt.binding(function () {
+                                        return feedSectionSkeletonLoader.width
+                                    })
+                                    item.height = Qt.binding(function () {
+                                        return feedSectionSkeletonLoader.height
+                                    })
+                                }
                             }
                         }
                     }
@@ -1481,15 +1310,24 @@ Item {
             }
         }
 
-        SubjectSkeletonGrid {
+        Loader {
+            id: emptySkeletonLoader
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.rightMargin: theme.gapLg
-            visible: !page.searchMode && !page.browseMode
+            visible: active
+            active: !page.searchMode && !page.browseMode
                 && page.feedEmptyState() && bangumi.exploreBusy
-            theme: page.theme
-            minItemWidth: 190
-            gap: theme.gapLg
+            asynchronous: true
+            sourceComponent: subjectSkeletonComponent
+            onLoaded: {
+                item.width = Qt.binding(function () {
+                    return emptySkeletonLoader.width
+                })
+                item.height = Qt.binding(function () {
+                    return emptySkeletonLoader.height
+                })
+            }
         }
 
         StatusView {
@@ -1548,6 +1386,239 @@ Item {
             detail: "调整筛选条件，或返回推荐。"
             actionText: "返回推荐"
             onAction: page.exitBrowse()
+        }
+    }
+
+
+    Component {
+        id: filterPanelComponent
+
+        ColumnLayout {
+            spacing: page.theme.gapSm
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: page.theme.gapSm
+
+                Label {
+                    Layout.preferredWidth: 36
+                    Layout.alignment: Qt.AlignTop
+                    Layout.topMargin: 6
+                    text: "快捷"
+                    color: page.theme.textMuted
+                    font.pixelSize: page.theme.fontMeta
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: page.theme.gapXs
+
+                    Repeater {
+                        model: page.presetOptions
+
+                        delegate: FilterChip {
+                            theme: page.theme
+                            text: modelData.label
+                            selected: page.presetActive(modelData.key)
+                            onClicked: page.applyPreset(modelData.key)
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: page.theme.gapSm
+
+                Label {
+                    Layout.preferredWidth: 36
+                    Layout.alignment: Qt.AlignTop
+                    Layout.topMargin: 6
+                    text: "地区"
+                    color: page.theme.textMuted
+                    font.pixelSize: page.theme.fontMeta
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: page.theme.gapXs
+
+                    Repeater {
+                        model: page.regionOptions
+
+                        delegate: FilterChip {
+                            theme: page.theme
+                            text: modelData.label
+                            selected: page.filterRegion === modelData.value
+                            onClicked: page.selectRegion(modelData.value)
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: page.theme.gapSm
+
+                Label {
+                    Layout.preferredWidth: 36
+                    Layout.alignment: Qt.AlignTop
+                    Layout.topMargin: 6
+                    text: "类型"
+                    color: page.theme.textMuted
+                    font.pixelSize: page.theme.fontMeta
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: page.theme.gapXs
+
+                    Repeater {
+                        model: page.kindOptions
+
+                        delegate: FilterChip {
+                            theme: page.theme
+                            text: modelData.label
+                            selected: page.filterKind === modelData.value
+                            onClicked: page.selectKind(modelData.value)
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: page.theme.gapSm
+
+                Label {
+                    Layout.preferredWidth: 36
+                    Layout.alignment: Qt.AlignTop
+                    Layout.topMargin: 6
+                    text: "题材"
+                    color: page.theme.textMuted
+                    font.pixelSize: page.theme.fontMeta
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: page.theme.gapXs
+
+                    Repeater {
+                        model: page.genreOptions
+
+                        delegate: FilterChip {
+                            theme: page.theme
+                            text: modelData.label
+                            selected: page.filterTag === modelData.value
+                            onClicked: page.selectTag(modelData.value)
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: page.theme.gapSm
+
+                Label {
+                    Layout.preferredWidth: 36
+                    Layout.alignment: Qt.AlignTop
+                    Layout.topMargin: 6
+                    text: "年份"
+                    color: page.theme.textMuted
+                    font.pixelSize: page.theme.fontMeta
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: page.theme.gapXs
+
+                    Repeater {
+                        model: page.yearOptions
+
+                        delegate: FilterChip {
+                            theme: page.theme
+                            text: modelData.label
+                            selected: page.filterYearFrom === modelData.from
+                                && page.filterYearTo === modelData.to
+                            onClicked: page.chooseYear(modelData)
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: page.theme.gapSm
+
+                Label {
+                    Layout.preferredWidth: 36
+                    Layout.alignment: Qt.AlignTop
+                    Layout.topMargin: 6
+                    text: "季度"
+                    color: page.theme.textMuted
+                    font.pixelSize: page.theme.fontMeta
+                }
+
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: page.theme.gapXs
+
+                    Repeater {
+                        model: page.seasonOptions
+
+                        delegate: FilterChip {
+                            theme: page.theme
+                            text: modelData.label
+                            enabled: page.singleYearSelected
+                            selected: page.filterSeason === modelData.value
+                            onClicked: page.selectSeason(modelData.value)
+                        }
+                    }
+
+                    Label {
+                        visible: !page.singleYearSelected
+                        height: 28
+                        text: "先选择单一年份"
+                        color: page.theme.textMuted
+                        font.pixelSize: page.theme.fontCaption
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: page.theme.gapSm
+
+                KFlatButton {
+                    text: "重置"
+                    theme: page.theme
+                    focusPolicy: Qt.NoFocus
+                    font.pixelSize: page.theme.fontBody
+                    onClicked: page.resetFiltersAndReload()
+                }
+
+                Item { Layout.fillWidth: true }
+
+                KFlatButton {
+                    text: "收起"
+                    theme: page.theme
+                    focusPolicy: Qt.NoFocus
+                    font.pixelSize: page.theme.fontBody
+                    onClicked: page.filtersOpen = false
+                }
+            }
+        }
+    }
+
+    Component {
+        id: subjectSkeletonComponent
+
+        SubjectSkeletonGrid {
+            theme: page.theme
+            minItemWidth: 190
+            gap: page.theme.gapLg
         }
     }
 

@@ -24,6 +24,8 @@ Item {
     property var onDeckMap: ({})
     property int clockTick: 0
     property double lastOnDeckRequestAt: 0
+    property bool initialized: false
+    property bool activationScheduled: false
     signal openSubject(int id)
     signal playRequested(var item)
     signal loginRequested()
@@ -366,6 +368,28 @@ Item {
         return activeType === 3 ? "还没有在看的番剧" : "这个分类还没有番剧"
     }
 
+    function scheduleActivation() {
+        if (page.activationScheduled)
+            return
+        page.activationScheduled = true
+        Qt.callLater(function () {
+            page.activationScheduled = false
+            if (!page.active)
+                return
+            if (!page.initialized) {
+                page.initialized = true
+                lastCollectionsJson = bangumi.collectionsJson
+                lastOnDeckJson = bangumi.onDeckJson || "[]"
+                onDeckMap = parseOnDeck(lastOnDeckJson)
+                items = parseItems(lastCollectionsJson)
+            } else {
+                page.syncFromBackend()
+            }
+            page.clockTick += 1
+            page.ensureLoaded()
+        })
+    }
+
     function syncFromBackend() {
         var becameReady = false
         if (bangumi.loggedIn !== lastLoggedIn) {
@@ -428,20 +452,13 @@ Item {
         lastLoggedIn = bangumi.loggedIn
         lastRestoring = bangumi.restoring
         lastBusy = bangumi.busy
-        lastCollectionsJson = bangumi.collectionsJson
-        lastOnDeckJson = bangumi.onDeckJson || "[]"
-        onDeckMap = parseOnDeck(lastOnDeckJson)
         lastCollectionNotice = bangumi.collectionNotice || ""
-        items = parseItems(lastCollectionsJson)
-        ensureLoaded()
+        page.scheduleActivation()
     }
 
     onActiveChanged: {
-        if (active) {
-            syncFromBackend()
-            clockTick += 1
-            ensureLoaded()
-        }
+        if (active)
+            page.scheduleActivation()
     }
 
     ColumnLayout {
@@ -688,15 +705,44 @@ Item {
                 onAction: page.clearSearch()
             }
 
-            Flickable {
-                id: flick
-                anchors.fill: parent
+            SubjectCard {
+                id: cardMetrics
+                visible: false
+                width: Math.max(0, grid.cellWidth - grid.gap)
+                height: implicitHeight
+                theme: page.theme
+                showMeta: true
+                item: ({
+                    id: 0,
+                    eps: 12,
+                    ep_status: 0,
+                    score: 0,
+                    title: "度量",
+                    date: "",
+                    platform: "",
+                    card_move: false,
+                    card_waiting: false
+                })
+            }
+
+            GridView {
+                id: grid
+                readonly property real gap: page.theme ? page.theme.gapLg : 16
+                readonly property int columns: Math.max(1, Math.floor(
+                    (width + gap) / (190 + gap)))
+
+                x: 0
+                y: 0
+                width: parent.width - gap
+                height: parent.height
                 visible: bangumi.loggedIn && page.items.length > 0
                     && page.displayItems.length > 0
                 clip: true
-                contentWidth: width
-                contentHeight: grid.height + theme.gapLg
-                    + (loadMoreFooter.visible ? loadMoreFooter.height + theme.gapLg : 0)
+                boundsBehavior: Flickable.StopAtBounds
+                cellWidth: columns > 0 ? (width + gap) / columns : 0
+                cellHeight: cardMetrics.implicitHeight + gap
+                cacheBuffer: Math.max(360, cardMetrics.implicitHeight)
+                model: page.displayItems
                 ScrollBar.vertical: KScrollBar { theme: page.theme }
 
                 function maybeLoadMore() {
@@ -712,40 +758,29 @@ Item {
                 onContentHeightChanged: maybeLoadMore()
                 onHeightChanged: maybeLoadMore()
 
-                FluidFlow {
-                    id: grid
-                    x: 0
-                    width: parent.width - theme.gapLg
-                    minItemWidth: 190
-                    spacing: theme.gapLg
+                delegate: SubjectCard {
+                    required property var modelData
 
-                    Repeater {
-                        model: page.displayItems
-
-                        delegate: SubjectCard {
-                            width: grid.itemWidth
-                            item: modelData
-                            theme: page.theme
-                            showMeta: true
-                            showAirStatus: page.shouldShowAirStatus(modelData)
-                            moving: page.bangumi
-                                ? page.bangumi.movingSubjectId === modelData.id
-                                : false
-                            moveBusy: page.bangumi
-                                ? page.bangumi.movingSubjectId > 0 : false
-                            onClicked: page.openSubject(modelData.id)
-                            onPlayRequested: page.playItem(modelData)
-                            onMoveRequested: page.moveItemToWatched(modelData)
-                        }
-                    }
+                    width: Math.max(0, grid.cellWidth - grid.gap)
+                    height: cardMetrics.implicitHeight
+                    item: modelData
+                    theme: page.theme
+                    showMeta: true
+                    showAirStatus: page.shouldShowAirStatus(modelData)
+                    moving: page.bangumi
+                        ? page.bangumi.movingSubjectId === modelData.id
+                        : false
+                    moveBusy: page.bangumi
+                        ? page.bangumi.movingSubjectId > 0 : false
+                    onClicked: page.openSubject(modelData.id)
+                    onPlayRequested: page.playItem(modelData)
+                    onMoveRequested: page.moveItemToWatched(modelData)
                 }
 
-                Item {
-                    id: loadMoreFooter
-                    visible: bangumi.collectionsHasMore
-                    y: grid.height + theme.gapLg
+                footer: Item {
                     width: grid.width
                     height: visible ? 44 : 0
+                    visible: bangumi.collectionsHasMore
 
                     KFlatButton {
                         anchors.centerIn: parent

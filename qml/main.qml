@@ -87,13 +87,32 @@ ApplicationWindow {
     property real pageFadeFrom: 0
     /// 只额外保留上一个页面，兼顾返回动画/搜索状态与整页卸载后的内存占用。
     property int retainedRoute: -1
+    /// 已退出但延迟到转场结束后再卸载的页面，避免点击时同步销毁整棵页面树。
+    property var retiringRoutes: []
     property int lastTrackedRoute: 0
+    readonly property int memoryCleanupDelay: 1500
+    readonly property int memoryTrimDelay: 3500
     property string pendingSearchQuery: ""
     property bool myAnimeWatchingPending: false
     property bool loginDialogLoaded: false
     property bool loginDialogOpenPending: false
     property bool pikpakLoginDialogLoaded: false
     property bool pikpakLoginDialogOpenPending: false
+
+    function isSidebarLoaderRoute(route) {
+        return route === 1 || route === 4 || route === 5
+            || route === 6 || route === 7
+    }
+
+    function pageLoaderActive(route) {
+        return root.route === route || root.retainedRoute === route
+            || root.retiringRoutes.indexOf(route) >= 0
+    }
+
+    function scheduleMemoryCleanup() {
+        imageCachePurgeTimer.restart()
+        memoryTrimTimer.restart()
+    }
 
     function navigate(index) {
         if (index === 3 && route !== 3)
@@ -283,24 +302,54 @@ ApplicationWindow {
             root.syncWindowDecoration(true)
             windowDecorationTimer.restart()
         }
+        var hiddenOrMinimized = root.visibility === Window.Minimized
+            || root.visibility === Window.Hidden
+        if (hiddenOrMinimized)
+            backgroundCleanupTimer.restart()
+        else if (root.active)
+            backgroundCleanupTimer.stop()
+    }
+
+    onActiveChanged: {
+        if (!root.active)
+            backgroundCleanupTimer.restart()
+        else
+            backgroundCleanupTimer.stop()
     }
 
     onRouteChanged: {
         var previous = root.lastTrackedRoute
         root.lastTrackedRoute = root.route
+        var oldRetained = root.retainedRoute
         if (previous !== root.route) {
+            // 先把旧页面放入 retiringRoutes，避免更新 retainedRoute 的瞬间
+            // 让 Loader 失活后又被重新激活，导致整页被同步卸载再实例化。
+            var nextRetiring = []
+            for (var r = 0; r < root.retiringRoutes.length; ++r) {
+                var oldRoute = root.retiringRoutes[r]
+                if (root.isSidebarLoaderRoute(oldRoute)
+                        && nextRetiring.indexOf(oldRoute) < 0)
+                    nextRetiring.push(oldRoute)
+            }
+            if (root.isSidebarLoaderRoute(previous)
+                    && nextRetiring.indexOf(previous) < 0)
+                nextRetiring.push(previous)
+            if (oldRetained >= 0 && nextRetiring.indexOf(oldRetained) < 0)
+                nextRetiring.push(oldRetained)
+            root.retiringRoutes = nextRetiring
             // 回到继续页时卸载其它页面和详情页内容，让图片缓存与场景图释放
-            // 已访问页面占用的内存。
+            // 已访问页面占用的内存；真正卸载延后到 retiringRoutes 过期。
             if (root.route === 0 || root.route === 3) {
                 root.retainedRoute = -1
-            } else if (previous === 1 || previous === 4 || previous === 5
-                       || previous === 6 || previous === 7) {
+            } else if (root.isSidebarLoaderRoute(previous)) {
                 root.retainedRoute = previous
             } else {
                 root.retainedRoute = -1
             }
+            if (nextRetiring.length > 0)
+                retireTimer.restart()
         }
-        imageCachePurgeTimer.restart()
+        root.scheduleMemoryCleanup()
         var wasFullscreen = root.visibility === Window.FullScreen
         if (route !== 3) {
             if (playerPageLoader.item)
@@ -328,8 +377,42 @@ ApplicationWindow {
 
     Timer {
         id: imageCachePurgeTimer
-        interval: 250
+        interval: root.memoryCleanupDelay
+        repeat: false
         onTriggered: backend.purgeImageCache()
+    }
+
+    // QML GC 与 malloc_trim 明显比图片清理更重，等页面真正空闲更久再执行。
+    Timer {
+        id: memoryTrimTimer
+        interval: root.memoryTrimDelay
+        repeat: false
+        onTriggered: backend.trimMemory()
+    }
+
+    // 窗口失焦 / 最小化时用户已经看不到界面，可以更快完成较重回收。
+    Timer {
+        id: backgroundCleanupTimer
+        interval: 450
+        repeat: false
+        onTriggered: {
+            var hiddenOrMinimized = root.visibility === Window.Minimized
+                || root.visibility === Window.Hidden
+            if (root.active && !hiddenOrMinimized)
+                return
+            imageCachePurgeTimer.stop()
+            memoryTrimTimer.stop()
+            backend.purgeImageCache()
+            backend.trimMemory()
+        }
+    }
+
+    // 转场动画结束后再卸载已经离开的页面，避免点击时同步销毁整页内容。
+    Timer {
+        id: retireTimer
+        interval: Math.max(350, theme.motionPage + 100)
+        repeat: false
+        onTriggered: root.retiringRoutes = []
     }
 
     ParallelAnimation {
@@ -565,7 +648,7 @@ ApplicationWindow {
                         id: searchPageLoader
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        active: root.route === 1 || root.retainedRoute === 1
+                        active: root.pageLoaderActive(1)
                         sourceComponent: searchPageComponent
                         onLoaded: {
                             item.width = Qt.binding(function () {
@@ -602,7 +685,7 @@ ApplicationWindow {
                         id: settingsPageLoader
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        active: root.route === 4 || root.retainedRoute === 4
+                        active: root.pageLoaderActive(4)
                         sourceComponent: settingsPageComponent
                         onLoaded: {
                             item.width = Qt.binding(function () {
@@ -618,7 +701,7 @@ ApplicationWindow {
                         id: myAnimePageLoader
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        active: root.route === 5 || root.retainedRoute === 5
+                        active: root.pageLoaderActive(5)
                         sourceComponent: myAnimePageComponent
                         onLoaded: {
                             item.width = Qt.binding(function () {
@@ -638,7 +721,7 @@ ApplicationWindow {
                         id: downloadsPageLoader
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        active: root.route === 6 || root.retainedRoute === 6
+                        active: root.pageLoaderActive(6)
                         sourceComponent: downloadsPageComponent
                         onLoaded: {
                             item.width = Qt.binding(function () {
@@ -654,7 +737,7 @@ ApplicationWindow {
                         id: calendarPageLoader
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        active: root.route === 7 || root.retainedRoute === 7
+                        active: root.pageLoaderActive(7)
                         sourceComponent: calendarPageComponent
                         onLoaded: {
                             item.width = Qt.binding(function () {
@@ -688,7 +771,7 @@ ApplicationWindow {
             if (root.route === 3)
                 root.syncWindowDecoration(true)
         }
-        onActiveChanged: if (!active) imageCachePurgeTimer.restart()
+        onActiveChanged: if (!active) root.scheduleMemoryCleanup()
     }
 
     Component {

@@ -114,11 +114,15 @@ Item {
     Component.onCompleted: page.sync()
 
     onActiveChanged: {
-        if (active && page.downloads) {
+        if (!active || !page.downloads)
+            return
+        Qt.callLater(function () {
+            if (!page.active || !page.downloads)
+                return
             page.downloads.refresh()
             page.sync()
             page.ensureSelection()
-        }
+        })
     }
 
     ColumnLayout {

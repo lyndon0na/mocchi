@@ -33,6 +33,9 @@ Item {
     property bool lastLoggedIn: false
     property double lastRefreshAt: 0
     property string lastRefreshHistoryJson: ""
+    property bool rebuildPending: false
+    property bool rebuildScheduled: false
+    property double lastRebuildAt: 0
     property color coverPrimary: "transparent"
     property color coverSecondary: "transparent"
     property bool hasCoverColor: false
@@ -723,6 +726,24 @@ Item {
         page.hideItem(item)
     }
 
+    function requestRebuild() {
+        page.rebuildPending = true
+        if (page.active)
+            page.scheduleRebuild()
+    }
+
+    function scheduleRebuild() {
+        if (page.rebuildScheduled)
+            return
+        page.rebuildScheduled = true
+        Qt.callLater(function () {
+            page.rebuildScheduled = false
+            if (!page.active || !page.rebuildPending)
+                return
+            page.rebuild()
+        })
+    }
+
     /// 隐藏之后，只有「新集播出」或「重新播放」比隐藏时间更晚才放回来。
     function isHiddenItem(subjectId, reactivatedAt) {
         var hiddenAt = page.hiddenMap[subjectId]
@@ -1166,6 +1187,8 @@ Item {
         })
         completedItems = completed
         page.syncDerivedViews(result, continues, completed)
+        page.rebuildPending = false
+        page.lastRebuildAt = Date.now()
         page.ensurePreviewSubject()
         page.scheduleAiringTimer()
     }
@@ -1193,7 +1216,7 @@ Item {
             return
         lastContinueJson = text
         lastHiddenJson = hidden
-        rebuild()
+        page.requestRebuild()
     }
 
     function requestRefresh(force) {
@@ -1227,7 +1250,7 @@ Item {
         if (text !== lastOnDeckJson || backlogText !== lastBacklogJson) {
             lastOnDeckJson = text
             lastBacklogJson = backlogText
-            rebuild()
+            page.requestRebuild()
         }
         var notice = bangumi.collectionNotice || ""
         if (notice !== lastCollectionNotice) {
@@ -1262,7 +1285,7 @@ Item {
         lastLoggedIn = bangumi ? bangumi.loggedIn === true : false
         lastCollectionNotice = bangumi ? (bangumi.collectionNotice || "") : ""
         lastRefreshHistoryJson = backend ? backend.continueJson : "[]"
-        rebuild()
+        page.requestRebuild()
         refreshCoverPalette()
         if (bangumi && bangumi.loggedIn)
             bangumi.ensureSession()
@@ -1273,12 +1296,16 @@ Item {
     onPreviewCoverSourceChanged: page.refreshCoverPalette()
 
     onActiveChanged: {
-        if (!active)
+        if (!active) {
+            airingTimer.stop()
             return
+        }
         if (bangumi && bangumi.loggedIn)
             bangumi.ensureSession()
-        rebuild()
-        scheduleAiringTimer()
+        if (page.rebuildPending || Date.now() - page.lastRebuildAt > 30000)
+            page.requestRebuild()
+        else
+            scheduleAiringTimer()
         ensurePreviewSubject()
         refreshCoverPalette()
         var historyChanged = backend
@@ -1305,8 +1332,10 @@ Item {
     onWindowActiveChanged: {
         if (!active || !windowActive)
             return
-        rebuild()
-        scheduleAiringTimer()
+        if (page.rebuildPending || Date.now() - page.lastRebuildAt > 30000)
+            page.requestRebuild()
+        else
+            scheduleAiringTimer()
         requestRefresh(false)
     }
 
@@ -1317,7 +1346,7 @@ Item {
         onTriggered: {
             if (!page.active || !page.windowActive)
                 return
-            page.rebuild()
+            page.requestRebuild()
             // 待看番的已播集还没补时，下一集信息只有重新取数才会前进。
             page.requestRefresh(true)
         }

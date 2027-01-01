@@ -993,263 +993,247 @@ Item {
                     anchors.margins: 1
                     clip: true
 
-                    Flickable {
+                    ListView {
                         id: boardFlick
                         anchors.fill: parent
                         clip: true
-                        contentWidth: width
-                        contentHeight: timelineContent.height + page.boardPad
                         boundsBehavior: Flickable.StopAtBounds
                         flickableDirection: Flickable.VerticalFlick
+                        spacing: 0
+                        cacheBuffer: 420
+                        model: page.weekModel.rows
                         ScrollBar.vertical: KScrollBar { theme: page.theme }
 
-                        Item {
-                            id: timelineContent
-                            width: boardFlick.width
-                            height: rowsColumn.height
+                        delegate: Item {
+                            id: timeRow
+                            required property var modelData
+                            required property int index
 
-                            Item {
-                                id: rowsColumn
-                                width: parent.width
-                                height: page.weekModel.contentHeight || 0
+                            width: ListView.view.width
+                            height: timeRow.modelData.height
 
-                                Repeater {
-                                    model: page.weekModel.rows
+                            Rectangle {
+                                visible: timeRow.index > 0
+                                x: page.boardPad
+                                y: 0
+                                width: Math.max(0,
+                                    page.boardInnerWidth
+                                        - page.boardPad * 2)
+                                height: 1
+                                color: page.theme.hairline
+                                opacity: 0.55
+                            }
 
-                                    delegate: Item {
-                                        id: timeRow
-                                        required property var modelData
-                                        required property int index
+                            Column {
+                                x: page.boardPad
+                                y: 8
+                                width: page.timeAxisWidth - 6
+                                spacing: 1
 
-                                        width: rowsColumn.width
-                                        height: timeRow.modelData.height
-                                        y: timeRow.modelData.y
+                                Text {
+                                    anchors.right: parent.right
+                                    text: timeRow.modelData.label
+                                    color: timeRow.modelData.isCurrent
+                                        ? page.theme.danger
+                                        : page.theme.textSecondary
+                                    font.pixelSize: page.theme.fontCaption
+                                    font.bold: timeRow.modelData.isCurrent
+                                        || timeRow.modelData.isUntimed
+                                    font.family: "monospace"
+                                    textFormat: Text.PlainText
+                                }
 
-                                        Rectangle {
-                                            visible: timeRow.index > 0
-                                            x: page.boardPad
-                                            y: 0
-                                            width: Math.max(0,
-                                                page.boardInnerWidth
-                                                    - page.boardPad * 2)
-                                            height: 1
-                                            color: page.theme.hairline
-                                            opacity: 0.55
-                                        }
+                                Text {
+                                    visible: timeRow.modelData.isUntimed
+                                    anchors.right: parent.right
+                                    text: "无时刻"
+                                    color: page.theme.textMuted
+                                    font.pixelSize: Math.max(9,
+                                        page.theme.fontCaption - 2)
+                                    textFormat: Text.PlainText
+                                }
+                            }
 
-                                        Column {
-                                            x: page.boardPad
-                                            y: 8
-                                            width: page.timeAxisWidth - 6
-                                            spacing: 1
+                            Repeater {
+                                model: timeRow.modelData.days
 
-                                            Text {
-                                                anchors.right: parent.right
-                                                text: timeRow.modelData.label
-                                                color: timeRow.modelData.isCurrent
-                                                    ? page.theme.danger
-                                                    : page.theme.textSecondary
-                                                font.pixelSize: page.theme.fontCaption
-                                                font.bold: timeRow.modelData.isCurrent
-                                                    || timeRow.modelData.isUntimed
-                                                font.family: "monospace"
-                                                textFormat: Text.PlainText
-                                            }
+                                delegate: Item {
+                                    id: dayCell
+                                    required property var modelData
+                                    required property int index
 
-                                            Text {
-                                                visible: timeRow.modelData.isUntimed
-                                                anchors.right: parent.right
-                                                text: "无时刻"
-                                                color: page.theme.textMuted
-                                                font.pixelSize: Math.max(9,
-                                                    page.theme.fontCaption - 2)
-                                                textFormat: Text.PlainText
-                                            }
-                                        }
+                                    x: page.boardPad + page.timeAxisWidth
+                                        + index * page.timelineDayWidth
+                                    y: 0
+                                    width: page.timelineDayWidth
+                                    height: timeRow.height
+
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        color: index === page.weekModel.todayIndex
+                                            ? (timeRow.modelData.isCurrent
+                                                ? page.theme.dangerSurface
+                                                : page.theme.selected)
+                                            : "transparent"
+                                    }
+
+                                    Rectangle {
+                                        x: 0
+                                        y: 0
+                                        width: 1
+                                        height: parent.height
+                                        color: page.theme.hairline
+                                        opacity: 0.55
+                                    }
+
+                                    Column {
+                                        x: 5
+                                        y: page.rowTopPad
+                                        width: Math.max(0, parent.width - 10)
+                                        spacing: page.chipGap
 
                                         Repeater {
-                                            model: timeRow.modelData.days
+                                            model: dayCell.modelData
 
-                                            delegate: Item {
-                                                id: dayCell
+                                            delegate: Button {
+                                                id: chip
                                                 required property var modelData
-                                                required property int index
 
-                                                x: page.boardPad + page.timeAxisWidth
-                                                    + index * page.timelineDayWidth
-                                                y: 0
-                                                width: page.timelineDayWidth
-                                                height: timeRow.height
+                                                readonly property var entry: modelData
+                                                readonly property var item:
+                                                    entry && entry.item
+                                                        ? entry.item : ({})
+                                                readonly property string titleText:
+                                                    page.itemTitle(item)
+                                                readonly property bool isLive:
+                                                    entry.isToday
+                                                        && entry.state === "live"
+                                                readonly property bool isPast:
+                                                    entry.isToday
+                                                        && entry.state === "past"
+                                                readonly property bool isFixedSlot:
+                                                    entry.exact !== true
+                                                readonly property bool hidesNsfwCover:
+                                                    item.nsfw === true
+                                                        && page.theme.nsfwBlur
 
-                                                Rectangle {
-                                                    anchors.fill: parent
-                                                    color: index === page.weekModel.todayIndex
-                                                        ? (timeRow.modelData.isCurrent
-                                                            ? page.theme.dangerSurface
-                                                            : page.theme.selected)
-                                                        : "transparent"
+                                                width: parent.width
+                                                height: page.chipHeight
+                                                leftPadding: 4
+                                                rightPadding: 4
+                                                topPadding: 2
+                                                bottomPadding: 2
+                                                flat: true
+                                                hoverEnabled: true
+                                                focusPolicy: Qt.TabFocus
+
+                                                opacity: isPast ? 0.48 : 1.0
+
+                                                Accessible.role: Accessible.Button
+                                                Accessible.name:
+                                                    page.chipAccessibleName(entry)
+                                                Accessible.onPressAction: chip.clicked()
+
+                                                ToolTip.visible: hovered
+                                                ToolTip.delay: 450
+                                                ToolTip.text: page.chipTooltip(entry)
+
+                                                onClicked: {
+                                                    if (item.id > 0)
+                                                        page.openSubject(item.id)
+                                                    else
+                                                        page.searchRequested(
+                                                            page.itemTitle(item))
                                                 }
 
-                                                Rectangle {
-                                                    x: 0
-                                                    y: 0
-                                                    width: 1
-                                                    height: parent.height
-                                                    color: page.theme.hairline
-                                                    opacity: 0.55
-                                                }
+                                                background: Rectangle {
+                                                    radius: 6
+                                                    color: chip.isLive
+                                                        ? page.theme.dangerSurface
+                                                        : chip.isFixedSlot
+                                                            ? page.theme.chipSurface
+                                                            : page.theme.surfaceRaised
+                                                    border.width: 1
+                                                    border.color: chip.isLive
+                                                        ? page.theme.danger
+                                                        : chip.activeFocus
+                                                            ? page.theme.accent
+                                                            : chip.hovered
+                                                                ? Qt.rgba(
+                                                                    page.theme.accent.r,
+                                                                    page.theme.accent.g,
+                                                                    page.theme.accent.b,
+                                                                    0.55)
+                                                                : page.theme.hairline
 
-                                                Column {
-                                                    x: 5
-                                                    y: page.rowTopPad
-                                                    width: Math.max(0, parent.width - 10)
-                                                    spacing: page.chipGap
-
-                                                    Repeater {
-                                                        model: dayCell.modelData
-
-                                                        delegate: Button {
-                                                            id: chip
-                                                            required property var modelData
-
-                                                            readonly property var entry: modelData
-                                                            readonly property var item:
-                                                                entry && entry.item
-                                                                    ? entry.item : ({})
-                                                            readonly property string titleText:
-                                                                page.itemTitle(item)
-                                                            readonly property bool isLive:
-                                                                entry.isToday
-                                                                    && entry.state === "live"
-                                                            readonly property bool isPast:
-                                                                entry.isToday
-                                                                    && entry.state === "past"
-                                                            readonly property bool isFixedSlot:
-                                                                entry.exact !== true
-                                                            readonly property bool hidesNsfwCover:
-                                                                item.nsfw === true
-                                                                    && page.theme.nsfwBlur
-
-                                                            width: parent.width
-                                                            height: page.chipHeight
-                                                            leftPadding: 4
-                                                            rightPadding: 4
-                                                            topPadding: 2
-                                                            bottomPadding: 2
-                                                            flat: true
-                                                            hoverEnabled: true
-                                                            focusPolicy: Qt.TabFocus
-
-                                                            opacity: isPast ? 0.48 : 1.0
-
-                                                            Accessible.role: Accessible.Button
-                                                            Accessible.name:
-                                                                page.chipAccessibleName(entry)
-                                                            Accessible.onPressAction: chip.clicked()
-
-                                                            ToolTip.visible: hovered
-                                                            ToolTip.delay: 450
-                                                            ToolTip.text: page.chipTooltip(entry)
-
-                                                            onClicked: {
-                                                                if (item.id > 0)
-                                                                    page.openSubject(item.id)
-                                                                else
-                                                                    page.searchRequested(
-                                                                        page.itemTitle(item))
-                                                            }
-
-                                                            background: Rectangle {
-                                                                radius: 6
-                                                                color: chip.isLive
-                                                                    ? page.theme.dangerSurface
-                                                                    : chip.isFixedSlot
-                                                                        ? page.theme.chipSurface
-                                                                        : page.theme.surfaceRaised
-                                                                border.width: 1
-                                                                border.color: chip.isLive
-                                                                    ? page.theme.danger
-                                                                    : chip.activeFocus
-                                                                        ? page.theme.accent
-                                                                        : chip.hovered
-                                                                            ? Qt.rgba(
-                                                                                page.theme.accent.r,
-                                                                                page.theme.accent.g,
-                                                                                page.theme.accent.b,
-                                                                                0.55)
-                                                                            : page.theme.hairline
-
-                                                                Behavior on color {
-                                                                    ColorAnimation {
-                                                                        duration: page.theme.motionFast
-                                                                    }
-                                                                }
-                                                            }
-
-                                                            contentItem: RowLayout {
-                                                                spacing: 4
-
-                                                                Rectangle {
-                                                                    Layout.preferredWidth: 20
-                                                                    Layout.preferredHeight: 28
-                                                                    Layout.alignment: Qt.AlignVCenter
-                                                                    radius: 3
-                                                                    color: page.theme.chipSurface
-                                                                    clip: true
-
-                                                                    Text {
-                                                                        anchors.centerIn: parent
-                                                                        visible: !posterImage.visible
-                                                                        text: page.posterGlyph(chip.item)
-                                                                        color: page.theme.textSecondary
-                                                                        font.pixelSize: 11
-                                                                        font.bold: true
-                                                                        textFormat: Text.PlainText
-                                                                    }
-
-                                                                    Image {
-                                                                        id: posterImage
-                                                                        anchors.fill: parent
-                                                                        visible: status === Image.Ready
-                                                                        source: chip.item.cover
-                                                                            && !chip.hidesNsfwCover
-                                                                            ? chip.item.cover : ""
-                                                                        sourceSize.width: 40
-                                                                        sourceSize.height: 56
-                                                                        asynchronous: true
-                                                                        cache: true
-                                                                        fillMode: Image.PreserveAspectCrop
-                                                                        horizontalAlignment: Image.AlignHCenter
-                                                                        verticalAlignment: Image.AlignVCenter
-                                                                    }
-
-                                                                    Rectangle {
-                                                                        anchors.fill: parent
-                                                                        radius: 3
-                                                                        color: "transparent"
-                                                                        border.width: 1
-                                                                        border.color: Qt.rgba(0, 0, 0, 0.14)
-                                                                    }
-                                                                }
-
-                                                                Text {
-                                                                    Layout.fillWidth: true
-                                                                    Layout.fillHeight: true
-                                                                    text: chip.titleText
-                                                                    color: chip.isFixedSlot
-                                                                        ? page.theme.textSecondary
-                                                                        : page.theme.textPrimary
-                                                                    font.pixelSize: page.theme.fontCaption
-                                                                    font.bold: chip.isLive
-                                                                    wrapMode: Text.Wrap
-                                                                    maximumLineCount: 2
-                                                                    elide: Text.ElideRight
-                                                                    verticalAlignment: Text.AlignVCenter
-                                                                    lineHeight: 1.05
-                                                                    textFormat: Text.PlainText
-                                                                }
-                                                            }
+                                                    Behavior on color {
+                                                        ColorAnimation {
+                                                            duration: page.theme.motionFast
                                                         }
+                                                    }
+                                                }
+
+                                                contentItem: RowLayout {
+                                                    spacing: 4
+
+                                                    Rectangle {
+                                                        Layout.preferredWidth: 20
+                                                        Layout.preferredHeight: 28
+                                                        Layout.alignment: Qt.AlignVCenter
+                                                        radius: 3
+                                                        color: page.theme.chipSurface
+                                                        clip: true
+
+                                                        Text {
+                                                            anchors.centerIn: parent
+                                                            visible: !posterImage.visible
+                                                            text: page.posterGlyph(chip.item)
+                                                            color: page.theme.textSecondary
+                                                            font.pixelSize: 11
+                                                            font.bold: true
+                                                            textFormat: Text.PlainText
+                                                        }
+
+                                                        Image {
+                                                            id: posterImage
+                                                            anchors.fill: parent
+                                                            visible: status === Image.Ready
+                                                            source: chip.item.cover
+                                                                && !chip.hidesNsfwCover
+                                                                ? chip.item.cover : ""
+                                                            sourceSize.width: 40
+                                                            sourceSize.height: 56
+                                                            asynchronous: true
+                                                            cache: true
+                                                            fillMode: Image.PreserveAspectCrop
+                                                            horizontalAlignment: Image.AlignHCenter
+                                                            verticalAlignment: Image.AlignVCenter
+                                                        }
+
+                                                        Rectangle {
+                                                            anchors.fill: parent
+                                                            radius: 3
+                                                            color: "transparent"
+                                                            border.width: 1
+                                                            border.color: Qt.rgba(0, 0, 0, 0.14)
+                                                        }
+                                                    }
+
+                                                    Text {
+                                                        Layout.fillWidth: true
+                                                        Layout.fillHeight: true
+                                                        text: chip.titleText
+                                                        color: chip.isFixedSlot
+                                                            ? page.theme.textSecondary
+                                                            : page.theme.textPrimary
+                                                        font.pixelSize: page.theme.fontCaption
+                                                        font.bold: chip.isLive
+                                                        wrapMode: Text.Wrap
+                                                        maximumLineCount: 2
+                                                        elide: Text.ElideRight
+                                                        verticalAlignment: Text.AlignVCenter
+                                                        lineHeight: 1.05
+                                                        textFormat: Text.PlainText
                                                     }
                                                 }
                                             }
@@ -1257,70 +1241,86 @@ Item {
                                     }
                                 }
                             }
-
-                            Rectangle {
-                                id: nowLine
-                                visible: page.weekModel.hasTimed
-                                    && page.weekModel.nowLineY >= 0
-                                x: page.boardPad + page.timeAxisWidth
-                                y: page.weekModel.nowLineY
-                                width: Math.max(0, timelineContent.width - x
-                                    - page.boardPad)
-                                height: 2
-                                radius: 1
-                                color: page.theme.danger
-                                opacity: 0.9
-                                z: 4
-                            }
-
-                            Rectangle {
-                                id: nowPill
-                                visible: nowLine.visible
-                                x: page.boardPad
-                                y: Math.max(0, page.weekModel.nowLineY - height / 2)
-                                width: Math.max(page.timeAxisWidth,
-                                    nowPillText.implicitWidth + 12)
-                                height: 18
-                                radius: 9
-                                color: page.theme.danger
-                                z: 5
-
-                                Text {
-                                    id: nowPillText
-                                    anchors.centerIn: parent
-                                    text: "现在 " + page.nowLabel
-                                    color: page.liveTextColor
-                                    font.pixelSize: Math.max(9,
-                                        page.theme.fontCaption - 2)
-                                    font.bold: true
-                                    font.family: "monospace"
-                                    textFormat: Text.PlainText
-                                }
-                            }
-
-                            Rectangle {
-                                visible: nowLine.visible
-                                x: page.boardPad + page.timeAxisWidth
-                                    + (page.weekModel.todayIndex + 0.5)
-                                        * page.timelineDayWidth - 5
-                                y: page.weekModel.nowLineY - 4
-                                width: 10
-                                height: 10
-                                radius: 5
-                                color: page.theme.danger
-                                border.width: 2
-                                border.color: page.theme.surfaceRaised
-                                z: 6
-                            }
                         }
+                        footer: Item {
+                            width: boardFlick.width
+                            height: page.boardPad
+                        }
+                    }
+
+                    Rectangle {
+                        id: nowLine
+                        visible: page.weekModel.hasTimed
+                            && page.weekModel.nowLineY >= 0
+                            && page.weekModel.nowLineY >= boardFlick.contentY
+                            && page.weekModel.nowLineY <= boardFlick.contentY + boardFlick.height
+                        x: page.boardPad + page.timeAxisWidth
+                        y: page.weekModel.nowLineY - boardFlick.contentY
+                        width: Math.max(0, boardFlick.width - x - page.boardPad)
+                        height: 2
+                        radius: 1
+                        color: page.theme.danger
+                        opacity: 0.9
+                        z: 4
+                    }
+
+                    Rectangle {
+                        id: nowPill
+                        visible: nowLine.visible
+                        x: page.boardPad
+                        y: Math.max(0, page.weekModel.nowLineY - height / 2)
+                            - boardFlick.contentY
+                        width: Math.max(page.timeAxisWidth,
+                            nowPillText.implicitWidth + 12)
+                        height: 18
+                        radius: 9
+                        color: page.theme.danger
+                        z: 5
+
+                        Text {
+                            id: nowPillText
+                            anchors.centerIn: parent
+                            text: "现在 " + page.nowLabel
+                            color: page.liveTextColor
+                            font.pixelSize: Math.max(9,
+                                page.theme.fontCaption - 2)
+                            font.bold: true
+                            font.family: "monospace"
+                            textFormat: Text.PlainText
+                        }
+                    }
+
+                    Rectangle {
+                        visible: nowLine.visible
+                        x: page.boardPad + page.timeAxisWidth
+                            + (page.weekModel.todayIndex + 0.5)
+                                * page.timelineDayWidth - 5
+                        y: page.weekModel.nowLineY - 4 - boardFlick.contentY
+                        width: 10
+                        height: 10
+                        radius: 5
+                        color: page.theme.danger
+                        border.width: 2
+                        border.color: page.theme.surfaceRaised
+                        z: 6
                     }
                 }
             }
 
-            AiringScheduleSkeleton {
+            Loader {
+                id: skeletonLoader
                 anchors.fill: parent
-                visible: page.showSkeleton
-                theme: page.theme
+                active: page.showSkeleton
+                asynchronous: true
+                sourceComponent: airingScheduleSkeletonComponent
+                onLoaded: {
+                    item.width = Qt.binding(function () {
+                        return skeletonLoader.width
+                    })
+                    item.height = Qt.binding(function () {
+                        return skeletonLoader.height
+                    })
+                }
             }
 
             StatusView {
@@ -1344,4 +1344,13 @@ Item {
             }
         }
     }
+
+    Component {
+        id: airingScheduleSkeletonComponent
+
+        AiringScheduleSkeleton {
+            theme: page.theme
+        }
+    }
+
 }

@@ -2,7 +2,7 @@ import QtQuick
 import io.mocchi 1.0
 
 // 无卡片横向海报架：每个分区一行，超出宽度时横向滚动。
-Flickable {
+ListView {
     id: shelf
 
     property var items: []
@@ -17,34 +17,27 @@ Flickable {
     signal itemOpenRequested(var item)
     signal itemRemoveRequested(var item)
 
-    implicitHeight: coverHeight + 54
-    contentWidth: row.width
-    contentHeight: height
+    orientation: ListView.Horizontal
+    spacing: 16
     clip: true
-    flickableDirection: Flickable.HorizontalFlick
     boundsBehavior: Flickable.StopAtBounds
+    flickableDirection: Flickable.HorizontalFlick
+    cacheBuffer: 280
+    model: shelf.items
+    implicitHeight: coverHeight + 54
 
-    Row {
-        id: row
-        height: parent.height
-        spacing: 16
-
-        Repeater {
-            model: shelf.items
-
-            delegate: HomePosterTile {
-                width: shelf.tileWidth
-                item: modelData
-                selected: shelf.selectedKey.length > 0
-                    && (modelData.ref || "") === shelf.selectedKey
-                playable: modelData.poster_playable === true
-                removable: shelf.showRemove
-                theme: shelf.theme
-                onClicked: shelf.itemOpenRequested(modelData)
-                onPlayRequested: shelf.itemPlayRequested(modelData)
-                onRemoveRequested: shelf.itemRemoveRequested(modelData)
-            }
-        }
+    delegate: HomePosterTile {
+        width: shelf.tileWidth
+        height: shelf.coverHeight + 47
+        item: modelData
+        selected: shelf.selectedKey.length > 0
+            && (modelData.ref || "") === shelf.selectedKey
+        playable: modelData.poster_playable === true
+        removable: shelf.showRemove
+        theme: shelf.theme
+        onClicked: shelf.itemOpenRequested(modelData)
+        onPlayRequested: shelf.itemPlayRequested(modelData)
+        onRemoveRequested: shelf.itemRemoveRequested(modelData)
     }
 
     WheelHandler {

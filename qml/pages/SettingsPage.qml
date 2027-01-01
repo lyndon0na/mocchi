@@ -25,13 +25,21 @@ Item {
     }
 
     onActiveChanged: {
-        if (active)
-            ensureSessions()
+        if (!active)
+            return
+        Qt.callLater(function () {
+            if (page.active)
+                page.ensureSessions()
+        })
     }
 
     Component.onCompleted: {
-        if (page.active)
-            page.ensureSessions()
+        if (page.active) {
+            Qt.callLater(function () {
+                if (page.active)
+                    page.ensureSessions()
+            })
+        }
     }
 
     SettingsCatalog {

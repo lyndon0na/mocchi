@@ -15,6 +15,7 @@ use mocchi_source::{StreamRelease, StreamTarget};
 
 extern "C" {
     fn mocchi_purge_image_cache();
+    fn mocchi_trim_memory();
 }
 
 use crate::cache_scan::{CacheRangeScanner, CacheScanJob};
@@ -449,6 +450,11 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "purgeImageCache"]
         fn purge_image_cache(self: &Self);
+
+        /// 在空闲时触发 QML GC 并裁剪堆内存；不要放在点击/转场路径上。
+        #[qinvokable]
+        #[cxx_name = "trimMemory"]
+        fn trim_memory(self: &Self);
 
         /// 从下载页打开一条已完成/部分完成的资源；仍走 BT 本地缓存。
         #[qinvokable]
@@ -4240,6 +4246,10 @@ impl qobject::Player {
 
     pub fn purge_image_cache(self: &Self) {
         unsafe { mocchi_purge_image_cache() };
+    }
+
+    pub fn trim_memory(self: &Self) {
+        unsafe { mocchi_trim_memory() };
     }
 
     pub fn stop_keep_downloading(mut self: Pin<&mut Self>) {
