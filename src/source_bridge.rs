@@ -953,6 +953,7 @@ fn candidate_preview_json(releases: &[Release], preferences: &PlanPreferences) -
                 "groupKey": candidate.group_key,
                 "groupLabel": candidate.group_label,
                 "iconUrl": candidate.icon_url,
+                "subjectUrl": candidate.subject_url,
                 "channel": candidate.channel,
                 "detail": candidate.detail,
                 "preferred": candidate.preferred,
@@ -3168,5 +3169,25 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(names.contains(&"One"));
         assert!(names.contains(&"Two"));
+    }
+
+    #[test]
+    fn candidate_preview_exposes_source_subject_url() {
+        let release = mocchi_source::stream_release(
+            "测试源",
+            "Show",
+            Some(1),
+            "线路A",
+            mocchi_source::StreamRelease {
+                source_ref: "sub:test:a".to_owned(),
+                factory_id: "web-selector".to_owned(),
+                channel: "线路A".to_owned(),
+                subject_url: "https://source.example/subject/1".to_owned(),
+                ..mocchi_source::StreamRelease::default()
+            },
+        );
+        let text = candidate_preview_json(&[release], &PlanPreferences::default()).to_string();
+        let parsed: serde_json::Value = serde_json::from_str(&text).expect("preview json");
+        assert_eq!(parsed[0]["subjectUrl"], "https://source.example/subject/1");
     }
 }

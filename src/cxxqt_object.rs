@@ -1399,6 +1399,7 @@ impl PlayerRust {
                     "groupKey": candidate.group_key,
                     "groupLabel": candidate.group_label,
                     "iconUrl": candidate.icon_url,
+                    "subjectUrl": candidate.subject_url,
                     "channel": candidate.channel,
                     "detail": candidate.detail,
                     "preferred": candidate.preferred,

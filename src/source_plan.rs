@@ -30,6 +30,8 @@ pub struct PlannedSource {
     pub group_key: String,
     pub group_label: String,
     pub icon_url: String,
+    /// 流媒体来源站的本番剧详情页（缺失时为站点首页）；用于点击来源标题打开。
+    pub subject_url: String,
     /// 流媒体线路名。
     pub channel: String,
     /// 流媒体线路的补充信息（分辨率、字幕等）。
@@ -199,6 +201,9 @@ pub fn from_releases_with_preferences(
         let icon_url = stream
             .map(|stream| stream.icon_url.trim().to_owned())
             .unwrap_or_default();
+        let subject_url = stream
+            .map(|stream| sanitized_page_url(&stream.subject_url))
+            .unwrap_or_default();
         let channel = stream
             .map(|stream| {
                 let channel = stream.channel.trim();
@@ -211,11 +216,8 @@ pub fn from_releases_with_preferences(
             .unwrap_or("")
             .to_owned();
         let detail = stream.map(|_| stream_detail(release)).unwrap_or_default();
-        let preferred = is_stream
-            && !group_key.is_empty()
-            && group_key == preferred_stream_source;
-        let demoted = is_stream
-            && stream_route_recently_demoted(&group_key, &channel, preferences);
+        let preferred = is_stream && !group_key.is_empty() && group_key == preferred_stream_source;
+        let demoted = is_stream && stream_route_recently_demoted(&group_key, &channel, preferences);
         entries.push(Candidate {
             is_stream,
             score: release.score,
@@ -229,6 +231,7 @@ pub fn from_releases_with_preferences(
                 group_key,
                 group_label,
                 icon_url,
+                subject_url,
                 channel,
                 detail,
                 episode: EpisodeRef::from_optional(release.episode, release.source_episode)
@@ -380,6 +383,19 @@ fn stream_bonus(group_key: &str, channel: &str, preferences: &PlanPreferences) -
     let average_bonus =
         scores.iter().map(|score| score.bonus).sum::<i32>() as f64 / scores.len() as f64;
     average_bonus.round() as i32
+}
+
+/// 只透传 http(s) 网页地址，其余协议或无效地址一律丢弃。
+fn sanitized_page_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    url::Url::parse(trimmed)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
+        .map(|_| trimmed.to_owned())
+        .unwrap_or_default()
 }
 
 pub fn magnet_for_infohash(infohash: &str) -> Option<String> {
@@ -605,6 +621,30 @@ mod tests {
         assert_eq!(sources.len(), 1);
         assert!(sources[0].source.contains("0123456789abcdef"));
         assert_eq!(sources[0].episode, Some(3));
+    }
+
+    #[test]
+    fn stream_candidates_carry_sanitized_subject_page_url() {
+        let mut valid = stream_release("sub:test:a", "line-a");
+        valid.stream.as_mut().expect("stream").subject_url =
+            "https://source.example/subject/42".to_owned();
+        let sources = from_releases(&[valid], 10);
+        assert_eq!(sources[0].subject_url, "https://source.example/subject/42");
+
+        let mut invalid = stream_release("sub:test:b", "line-b");
+        invalid.stream.as_mut().expect("stream").subject_url = "javascript:alert(1)".to_owned();
+        let sources = from_releases(&[invalid], 10);
+        assert_eq!(sources[0].subject_url, "");
+
+        let sources = from_releases(
+            &[release(
+                "0123456789abcdef0123456789abcdef01234567",
+                "INTERNAL",
+                "",
+            )],
+            10,
+        );
+        assert_eq!(sources[0].subject_url, "");
     }
 
     #[test]
@@ -857,12 +897,8 @@ mod tests {
             ..PlanPreferences::default()
         };
 
-        let sources = from_releases_with_preferences(
-            &[preferred, alternative],
-            10,
-            10,
-            &preferences,
-        );
+        let sources =
+            from_releases_with_preferences(&[preferred, alternative], 10, 10, &preferences);
 
         assert_eq!(sources[0].group_key, "sub:test:a");
         assert!(sources[0].preferred);
@@ -897,12 +933,8 @@ mod tests {
             ..PlanPreferences::default()
         };
 
-        let sources = from_releases_with_preferences(
-            &[preferred, alternative],
-            10,
-            10,
-            &preferences,
-        );
+        let sources =
+            from_releases_with_preferences(&[preferred, alternative], 10, 10, &preferences);
 
         assert_eq!(sources[0].group_key, "sub:test:b");
         assert!(!sources[0].demoted);

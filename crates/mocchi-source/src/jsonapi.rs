@@ -984,6 +984,22 @@ fn is_absolute_http_url(url: &str) -> bool {
         .is_some_and(|parsed| matches!(parsed.scheme(), "http" | "https") && parsed.has_host())
 }
 
+/// 把订阅配置里的网页地址模板解析成绝对 http(s) 地址；无效时丢弃，
+/// 避免把规则里异常的值直接交给界面打开。
+fn resolve_page_url(base_url: &str, raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if is_absolute_http_url(trimmed) {
+        return trimmed.to_owned();
+    }
+    resolve_request_url(base_url, trimmed)
+        .ok()
+        .filter(|url| is_absolute_http_url(url))
+        .unwrap_or_default()
+}
+
 fn template_regex() -> &'static Regex {
     static TEMPLATE: OnceLock<Regex> = OnceLock::new();
     TEMPLATE.get_or_init(|| {
@@ -1546,12 +1562,15 @@ fn make_release(
         "channel": channel_name,
         "channel_match": channel_match,
     });
+    let subject_url = resolve_page_url(&config.base_url, &subject.url);
+    let episode_url = resolve_page_url(&config.base_url, &episode.url);
     let stream = StreamRelease {
         source_ref: source_ref.to_owned(),
         factory_id: "json-api".to_owned(),
         token,
         channel: channel_name.clone(),
         icon_url: icon_url.to_owned(),
+        subject_url,
         resolution,
         languages,
         url: String::new(),
@@ -1566,6 +1585,7 @@ fn make_release(
     );
     release.episode = Some(release_episode);
     release.source_episode = Some(release_episode);
+    release.page_url = episode_url;
     release
 }
 
@@ -1966,6 +1986,12 @@ mod tests {
             );
             assert_eq!(stream.token["subject_id"], "s7");
             assert_eq!(stream.token["episode_name"], "2 第2话");
+            assert_eq!(stream.subject_url, "https://watch.example.test/subject/s7");
+            let episode_id = stream.token["episode_id"].as_str().expect("episode id");
+            assert_eq!(
+                release.page_url,
+                format!("https://watch.example.test/episode/{episode_id}")
+            );
         }
     }
 
@@ -2305,6 +2331,7 @@ mod tests {
             token,
             channel: channel.to_owned(),
             icon_url: String::new(),
+            subject_url: String::new(),
             resolution: "1080P".to_owned(),
             languages: vec!["CHS".to_owned()],
             url: String::new(),

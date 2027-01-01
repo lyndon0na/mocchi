@@ -411,6 +411,11 @@ Item {
             ? "image://sourceicon/" + encodeURIComponent(text) : ""
     }
 
+    function sourcePageUrl(url) {
+        var text = String(url || "").trim()
+        return /^https?:\/\//i.test(text) ? text : ""
+    }
+
     function candidateKey(item) {
         var key = (item.key || "").trim()
         if (key.length > 0)
@@ -438,6 +443,7 @@ Item {
                         candidateIndex: -1,
                         label: String(item.groupLabel || "流媒体源"),
                         iconUrl: String(item.iconUrl || ""),
+                        subjectUrl: "",
                         title: "",
                         active: false,
                         indent: false,
@@ -445,6 +451,11 @@ Item {
                     }
                     groups[slot] = group
                     entries.push(group)
+                }
+                if (group.subjectUrl.length === 0) {
+                    var subjectUrl = sourcePageUrl(item.subjectUrl)
+                    if (subjectUrl.length > 0)
+                        group.subjectUrl = subjectUrl
                 }
                 group.children.push({
                     rowType: "item",
@@ -479,6 +490,7 @@ Item {
                     candidateIndex: -1,
                     label: entry.label,
                     iconUrl: entry.iconUrl,
+                    subjectUrl: entry.subjectUrl,
                     title: "",
                     active: false,
                     indent: false
@@ -3252,21 +3264,30 @@ Item {
                 readonly property bool isHeader: modelData.rowType === "group"
                 readonly property string providerIconUrl:
                     page.sourceIconUrl(modelData.iconUrl)
+                readonly property string subjectUrl: isHeader
+                    ? page.sourcePageUrl(modelData.subjectUrl) : ""
+                readonly property bool hasSubjectUrl: subjectUrl.length > 0
 
-                text: modelData.failed
-                    ? modelData.label + "（不可用）" : modelData.label
+                text: isHeader && hasSubjectUrl
+                    ? modelData.label + "  ↗"
+                    : (modelData.failed
+                        ? modelData.label + "（不可用）" : modelData.label)
                 elideText: true
                 sectionHeader: isHeader
                 nested: !!modelData.indent
                 icon.source: providerIconUrl
                 icon.width: isHeader && providerIconUrl.length > 0 ? 16 : 0
                 icon.height: isHeader && providerIconUrl.length > 0 ? 16 : 0
-                enabled: !isHeader && !modelData.failed
+                enabled: isHeader ? hasSubjectUrl : !modelData.failed
                 checkable: !isHeader
                 checked: !isHeader && !!modelData.active
                 onTriggered: {
-                    if (!isHeader && !modelData.failed)
+                    if (isHeader) {
+                        if (hasSubjectUrl)
+                            Qt.openUrlExternally(subjectUrl)
+                    } else if (!modelData.failed) {
                         page.chooseSource(modelData.candidateIndex)
+                    }
                 }
             }
         }

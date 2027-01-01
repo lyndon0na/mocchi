@@ -1054,6 +1054,7 @@ impl KazumiProvider {
     ) -> Vec<Release> {
         let mut releases = Vec::new();
         let playback_headers = playback_headers_value(&self.rule);
+        let subject_url = subject_page_url(&self.rule, &subject.source);
         for road in roads {
             for episode in road.episodes {
                 let Some(matched) = episode_match(&episode.name, episode.position, targets) else {
@@ -1076,6 +1077,7 @@ impl KazumiProvider {
                     token,
                     channel: road.name.clone(),
                     icon_url: self.rule.icon_url(),
+                    subject_url: subject_url.clone(),
                     resolution: "1080P".to_owned(),
                     languages: vec!["CHS".to_owned()],
                     url: String::new(),
@@ -1686,6 +1688,42 @@ fn normalize_episode_url(base_url: &str, raw: &str) -> String {
         return String::new();
     }
     resolve_http_url(base_url, trimmed).unwrap_or_default()
+}
+
+/// 来源站点的本番剧详情页地址。
+///
+/// XPath 搜索的 `source` 是番剧详情页地址；API 搜索的 `source` 往往只是传给
+/// 章节接口的参数，只有明确是绝对地址或站内路径时才当作详情页，否则回退到
+/// 站点首页，保证来源标题始终有可打开的地址。
+fn subject_page_url(rule: &KazumiRule, source: &str) -> String {
+    let base_url = rule.base_url();
+    let raw = source.trim();
+    let detail = if raw.is_empty() {
+        String::new()
+    } else if rule.search_mode() == "api" {
+        if raw.starts_with("http://") || raw.starts_with("https://") || raw.starts_with('/') {
+            normalize_episode_url(&base_url, raw)
+        } else {
+            String::new()
+        }
+    } else {
+        normalize_episode_url(&base_url, raw)
+    };
+    if is_web_page_url(&detail) {
+        return detail;
+    }
+    let homepage = normalize_episode_url(&base_url, &base_url);
+    if is_web_page_url(&homepage) {
+        homepage
+    } else {
+        String::new()
+    }
+}
+
+fn is_web_page_url(value: &str) -> bool {
+    Url::parse(value.trim())
+        .ok()
+        .is_some_and(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
 }
 
 fn playback_headers_value(rule: &KazumiRule) -> Value {
@@ -3021,7 +3059,55 @@ mod tests {
         season2.assert_calls(1);
         season1.assert_calls(0);
         assert_eq!(outcome.releases.len(), 1);
-        assert_eq!(outcome.releases[0].anime_title, "葬送的芙莉莲 第二季");
+        let release = &outcome.releases[0];
+        assert_eq!(release.anime_title, "葬送的芙莉莲 第二季");
+        assert_eq!(
+            release.stream.as_ref().expect("stream").subject_url,
+            format!("{base}/v/2")
+        );
+    }
+
+    #[test]
+    fn subject_page_url_resolves_detail_page_and_falls_back_to_homepage() {
+        let xpath_rule = KazumiRule::from_value(&json!({
+            "api": 5,
+            "type": "anime",
+            "name": "详情页测试",
+            "version": "1",
+            "baseURL": "https://example.test/anime/",
+            "searchMode": "xpath"
+        }))
+        .expect("xpath rule");
+        assert_eq!(
+            subject_page_url(&xpath_rule, "/v/42"),
+            "https://example.test/v/42"
+        );
+        assert_eq!(
+            subject_page_url(&xpath_rule, ""),
+            "https://example.test/anime/"
+        );
+
+        let api_rule = KazumiRule::from_value(&json!({
+            "api": 5,
+            "type": "anime",
+            "name": "API 测试",
+            "version": "1",
+            "baseURL": "https://api.example.test/",
+            "searchMode": "api"
+        }))
+        .expect("api rule");
+        assert_eq!(
+            subject_page_url(&api_rule, "subject-id-only"),
+            "https://api.example.test/"
+        );
+        assert_eq!(
+            subject_page_url(&api_rule, "https://www.example.test/anime/7"),
+            "https://www.example.test/anime/7"
+        );
+        assert_eq!(
+            subject_page_url(&api_rule, "/anime/8"),
+            "https://api.example.test/anime/8"
+        );
     }
 
     #[test]

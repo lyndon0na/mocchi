@@ -762,6 +762,7 @@ impl WebSelectorProvider {
         };
         let mut seen_urls = HashSet::new();
         let mut releases = Vec::new();
+        let subject_url = subject_page_url(&self.config.final_base_url(), &subject.url);
 
         for group in groups {
             for episode in group.episodes {
@@ -786,6 +787,7 @@ impl WebSelectorProvider {
                     token,
                     channel: channel.clone(),
                     icon_url: self.icon_url.clone(),
+                    subject_url: subject_url.clone(),
                     resolution: resolution.clone(),
                     languages: languages.clone(),
                     url: String::new(),
@@ -1579,6 +1581,25 @@ fn compile_optional_regex(pattern: &str, context: &str) -> Result<Option<Regex>,
     }
 }
 
+/// 本番剧详情页；解析不到时回退到站点根地址，仍不可用则留空。
+fn subject_page_url(base_url: &str, subject_url: &str) -> String {
+    let valid = |value: &str| {
+        Url::parse(value.trim()).ok().is_some_and(|parsed| {
+            matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
+        })
+    };
+    let detail = subject_url.trim();
+    if valid(detail) {
+        return detail.to_owned();
+    }
+    let base = base_url.trim();
+    if valid(base) {
+        base.to_owned()
+    } else {
+        String::new()
+    }
+}
+
 fn guess_base_url(search_url: &str) -> String {
     if let Ok(mut url) = Url::parse(search_url) {
         url.set_path("/");
@@ -2074,6 +2095,8 @@ mod tests {
             stream.token["subject_url"].as_str(),
             Some(expected_subject_url.as_str())
         );
+        assert_eq!(stream.subject_url, expected_subject_url);
+        assert_eq!(release.page_url, expected_episode_url);
     }
 
     #[test]

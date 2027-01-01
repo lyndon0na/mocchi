@@ -29,6 +29,10 @@ pub struct StreamRelease {
     /// 来源图标地址；为空时界面显示占位图。
     #[serde(default)]
     pub icon_url: String,
+    /// 来源站点的本番剧详情页；用于在界面上点击来源标题打开原站页面。
+    /// 拿不到番剧页时可回退到站点首页，两种都不可用则为空。
+    #[serde(default)]
+    pub subject_url: String,
     #[serde(default)]
     pub resolution: String,
     /// 字幕语言标签，例如 `CHS`。

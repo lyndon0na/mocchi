@@ -293,6 +293,17 @@ Rectangle {
             ? "image://sourceicon/" + encodeURIComponent(text) : ""
     }
 
+    function sourcePageUrl(url) {
+        var text = String(url || "").trim()
+        return /^https?:\/\//i.test(text) ? text : ""
+    }
+
+    function openSourcePage(url) {
+        var target = sourcePageUrl(url)
+        if (target.length > 0)
+            Qt.openUrlExternally(target)
+    }
+
     function channelName(value) {
         var text = String(value || "").trim()
         if (text.length === 0)
@@ -1202,6 +1213,9 @@ Rectangle {
                         readonly property bool group: modelData.rowType === "group"
                         readonly property bool activeGroup: group
                             && !!modelData.activeGroup
+                        readonly property string subjectUrl: group
+                            ? panel.sourcePageUrl(modelData.subjectUrl) : ""
+                        readonly property bool hasSubjectUrl: subjectUrl.length > 0
                         readonly property bool active: !group && !!modelData.active
                         readonly property bool failed: !group && !!modelData.failed
                         readonly property bool showDivider: !!modelData.divider
@@ -1233,11 +1247,35 @@ Rectangle {
 
                             RowLayout {
                                 id: groupHeader
+                                objectName: "sourceGroupHeader"
                                 x: 10
                                 y: 10
                                 width: parent.width - 22
                                 height: 24
                                 spacing: 8
+
+                                Accessible.role: sourceRow.hasSubjectUrl
+                                    ? Accessible.Button : Accessible.StaticText
+                                Accessible.name: sourceRow.hasSubjectUrl
+                                    ? qsTr("打开来源页 ") + String(
+                                        sourceRow.modelData.label || "")
+                                    : String(sourceRow.modelData.label || "")
+                                Accessible.onPressAction: {
+                                    if (sourceRow.hasSubjectUrl)
+                                        panel.openSourcePage(sourceRow.subjectUrl)
+                                }
+
+                                HoverHandler {
+                                    id: groupHeaderHover
+                                    enabled: sourceRow.hasSubjectUrl
+                                    cursorShape: Qt.PointingHandCursor
+                                }
+
+                                TapHandler {
+                                    enabled: sourceRow.hasSubjectUrl
+                                    onTapped: panel.openSourcePage(
+                                        sourceRow.subjectUrl)
+                                }
 
                                 Rectangle {
                                     id: sourceIconChip
@@ -1323,6 +1361,19 @@ Rectangle {
                                         ? panel.theme.textMuted : "transparent"
                                     font.pixelSize: panel.theme
                                         ? panel.theme.fontCaption : 11
+                                }
+
+                                NavIcon {
+                                    Layout.preferredWidth: 12
+                                    Layout.preferredHeight: 12
+                                    Layout.alignment: Qt.AlignVCenter
+                                    visible: sourceRow.hasSubjectUrl
+                                    name: "external-link"
+                                    color: panel.theme
+                                        ? (groupHeaderHover.hovered
+                                            ? panel.theme.accent
+                                            : panel.theme.textMuted)
+                                        : "transparent"
                                 }
                             }
 
@@ -1675,6 +1726,7 @@ Rectangle {
                     groupKey: groupKey,
                     label: String(item.groupLabel || "").trim() || "流媒体源",
                     iconUrl: String(item.iconUrl || ""),
+                    subjectUrl: "",
                     activeGroup: false,
                     children: []
                 }
@@ -1683,6 +1735,11 @@ Rectangle {
             }
             if (group.iconUrl.length === 0 && item.iconUrl)
                 group.iconUrl = String(item.iconUrl)
+            if (group.subjectUrl.length === 0) {
+                var subjectUrl = sourcePageUrl(item.subjectUrl)
+                if (subjectUrl.length > 0)
+                    group.subjectUrl = subjectUrl
+            }
             var active = !!item.active
             var failed = !!item.failed
             if (active && !failed)
