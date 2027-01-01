@@ -1,12 +1,18 @@
 #include "cover_palette.h"
+#include "xdg.h"
 
 #include <algorithm>
 #include <cmath>
 #include <vector>
 
 #include <QBuffer>
+#include <QDir>
+#include <QFile>
 #include <QImage>
 #include <QImageReader>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMetaObject>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -15,7 +21,9 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QRunnable>
+#include <QSaveFile>
 #include <QThreadPool>
+#include <QTimer>
 #include <QUrl>
 
 extern "C" void mocchi_install_cover_palette(void *engine)
@@ -27,9 +35,71 @@ extern "C" void mocchi_install_cover_palette(void *engine)
     qmlEngine->rootContext()->setContextProperty(QStringLiteral("CoverPalette"), sampler);
 }
 
+namespace {
+
+QString palette_cache_path()
+{
+    const QString dir = QDir(MocchiXdg::cacheHome()).filePath(QStringLiteral("mocchi"));
+    QDir().mkpath(dir);
+    return QDir(dir).filePath(QStringLiteral("cover-palettes.json"));
+}
+
+} // namespace
+
 CoverPaletteSampler::CoverPaletteSampler(QNetworkAccessManager *manager, QObject *parent)
     : QObject(parent), m_manager(manager)
 {
+    loadCache();
+}
+
+void CoverPaletteSampler::loadCache()
+{
+    QFile file(palette_cache_path());
+    if (!file.open(QIODevice::ReadOnly))
+        return;
+    const QJsonDocument document = QJsonDocument::fromJson(file.readAll());
+    if (!document.isObject())
+        return;
+    const QJsonObject object = document.object();
+    for (auto it = object.constBegin(); it != object.constEnd(); ++it) {
+        const QJsonArray values = it.value().toArray();
+        if (values.size() != 2)
+            continue;
+        const QColor primary(values.at(0).toString());
+        const QColor secondary(values.at(1).toString());
+        if (!primary.isValid() || !secondary.isValid())
+            continue;
+        m_cache.insert(it.key(), Palette{primary, secondary, true});
+    }
+}
+
+void CoverPaletteSampler::scheduleSaveCache()
+{
+    if (m_saveScheduled)
+        return;
+    m_saveScheduled = true;
+    QTimer::singleShot(1500, this, [this]() {
+        m_saveScheduled = false;
+        saveCache();
+    });
+}
+
+void CoverPaletteSampler::saveCache()
+{
+    QJsonObject object;
+    for (auto it = m_cache.constBegin(); it != m_cache.constEnd(); ++it) {
+        if (!it.value().ok)
+            continue;
+        object.insert(
+            it.key(),
+            QJsonArray{it.value().primary.name(QColor::HexArgb),
+                       it.value().secondary.name(QColor::HexArgb)});
+    }
+    QSaveFile file(palette_cache_path());
+    if (!file.open(QIODevice::WriteOnly))
+        return;
+    file.write(QJsonDocument(object).toJson(QJsonDocument::Compact));
+    file.commit();
 }
 
 void CoverPaletteSampler::sample(const QString &url)
@@ -87,8 +157,10 @@ void CoverPaletteSampler::handleReply(const QString &url, QNetworkReply *reply)
             [self, url, palette]() {
                 if (!self)
                     return;
-                if (palette.ok)
+                if (palette.ok) {
                     self->m_cache.insert(url, palette);
+                    self->scheduleSaveCache();
+                }
                 self->deliver(url, palette);
             },
             Qt::QueuedConnection);

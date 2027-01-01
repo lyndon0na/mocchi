@@ -36,9 +36,13 @@ private:
     static Palette computePalette(const QByteArray &bytes);
     void handleReply(const QString &url, QNetworkReply *reply);
     void deliver(const QString &url, const Palette &palette);
+    void loadCache();
+    void scheduleSaveCache();
+    void saveCache();
 
     QNetworkAccessManager *m_manager;
     QString m_currentUrl;
     QHash<QString, Palette> m_cache;
     QSet<QString> m_pending;
+    bool m_saveScheduled = false;
 };
