@@ -17,6 +17,7 @@ Dialog {
     property string subjectCover: ""
     property int episodeNumber: 0
     property int sourceEpisode: 0
+    property int episodeOffset: 0
     property string episodeLabel: ""
     property int episodeType: 0
     property int episodeId: 0
@@ -771,7 +772,8 @@ Dialog {
         if (!source || subjectId <= 0 || episodeNumber <= 0)
             return
         var sourceNumber = effectiveSourceEpisode()
-        source.search(subjectId, episodeNumber, sourceNumber, JSON.stringify(titles || []))
+        source.search(subjectId, episodeNumber, sourceNumber, episodeOffset || 0,
+                      JSON.stringify(titles || []))
     }
 
     function play(release) {

@@ -17,6 +17,7 @@ fn main() {
             bgm_id,
             episode,
             alternate_episode: None,
+            episode_offset: 0,
             titles,
         })
         .expect("搜索失败");

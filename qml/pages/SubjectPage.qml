@@ -558,6 +558,22 @@ Item {
         return number
     }
 
+    // 条目沿用全系列连续集号时，第一话集号大于 1；流媒体合集条目靠这个偏移
+    // 判断未标季数的候选是否可能包含前面季度的分集。
+    function episodeOffsetFor(targetSubjectId) {
+        if (targetSubjectId !== subjectId)
+            return 0
+        var list = episodes || []
+        for (var i = 0; i < list.length; ++i) {
+            var item = list[i]
+            if (item && item.ep_type === 0) {
+                var first = episodeNumber(item)
+                return first > 1 ? Math.round(first - 1) : 0
+            }
+        }
+        return 0
+    }
+
     function isUnaired(item) {
         return !!item.airdate
             && item.airdate > Qt.formatDate(new Date(), "yyyy-MM-dd")
@@ -628,6 +644,7 @@ Item {
                 subjectCover: currentSubject ? currentSubject.cover : "",
                 episodeNumber: number,
                 sourceEpisode: sourceNumber,
+                episodeOffset: episodeOffsetFor(subjectId),
                 episodeType: item.ep_type,
                 episodeId: item.id,
                 episodeLabel: label,
@@ -649,6 +666,7 @@ Item {
         dialog.subjectCover = config.subjectCover
         dialog.episodeNumber = config.episodeNumber
         dialog.sourceEpisode = config.sourceEpisode
+        dialog.episodeOffset = config.episodeOffset || 0
         dialog.episodeType = config.episodeType
         dialog.episodeId = config.episodeId
         dialog.episodeLabel = config.episodeLabel
@@ -694,6 +712,7 @@ Item {
             subjectId: subjectId,
             episode: number,
             sourceEpisode: sourceNumber,
+            episodeOffset: episodeOffsetFor(subjectId),
             episodeType: episodeType === undefined ? 0 : episodeType,
             episodeId: episodeId === undefined ? 0 : episodeId,
             subjectTitle: title,
@@ -838,6 +857,7 @@ Item {
         episodeSearchMessage = "正在搜索" + autoStageLabel(stage) + "…"
         source.searchScoped(episodeRequest.subjectId, episodeRequest.episode,
                             episodeRequest.sourceEpisode,
+                            episodeRequest.episodeOffset || 0,
                             JSON.stringify(episodeRequest.titles), stage)
     }
 
@@ -983,6 +1003,7 @@ Item {
             sourceEpisode: backend.contextSourceEpisode > 0
                 ? backend.contextSourceEpisode
                 : sourceEpisodeFor(Math.round(backend.contextEpisode)),
+            episodeOffset: episodeOffsetFor(backend.contextSubjectId),
             episodeType: backend.contextEpisodeType || 0,
             episodeId: backend.contextEpisodeId || 0,
             subjectTitle: baseTitle,
@@ -1007,7 +1028,7 @@ Item {
         episodeSearchFailed = false
         episodeSearchMessage = "正在搜索本集资源…"
         source.search(request.subjectId, request.episode, request.sourceEpisode,
-                      JSON.stringify(request.titles))
+                      request.episodeOffset || 0, JSON.stringify(request.titles))
     }
 
     function finishSourceList() {
@@ -1084,6 +1105,7 @@ Item {
             subjectCover: request.cover,
             episodeNumber: request.episode,
             sourceEpisode: request.sourceEpisode,
+            episodeOffset: request.episodeOffset || 0,
             episodeType: 0,
             episodeId: request.episodeId || 0,
             episodeLabel: request.episodeLabel,

@@ -743,6 +743,7 @@ mod tests {
             bgm_id: 400602,
             episode,
             alternate_episode: None,
+            episode_offset: 0,
             titles: titles.iter().map(|title| (*title).to_owned()).collect(),
         }
     }

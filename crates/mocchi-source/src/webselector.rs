@@ -577,6 +577,7 @@ impl WebSelectorProvider {
         }
 
         let episodes = query.episodes();
+        let season = crate::title::query_season(titles.iter().copied());
         let name_count = auto_match.search_use_subject_names_count.max(1) as usize;
         let search_user_agent = self.config.search_user_agent();
         let mut first_error = None;
@@ -585,15 +586,28 @@ impl WebSelectorProvider {
         let mut seen_subjects = HashSet::new();
         let mut subjects_tried = 0usize;
 
+        let mut search_keywords = Vec::new();
         for title in titles.iter().take(name_count).copied() {
-            if deadline.saturating_duration_since(Instant::now()).is_zero() {
-                return Err(SourceError::Timeout);
-            }
-            let keyword = search_keyword(
+            search_keywords.push(search_keyword(
                 title,
                 auto_match.search_remove_special,
                 auto_match.search_use_only_first_word,
-            );
+            ));
+            if season.is_some() {
+                if let Some(base) = crate::title::base_title(title) {
+                    search_keywords.push(search_keyword(
+                        &base,
+                        auto_match.search_remove_special,
+                        auto_match.search_use_only_first_word,
+                    ));
+                }
+            }
+        }
+
+        for keyword in search_keywords {
+            if deadline.saturating_duration_since(Instant::now()).is_zero() {
+                return Err(SourceError::Timeout);
+            }
             let keyword = keyword.trim();
             if keyword.is_empty() {
                 continue;
@@ -620,15 +634,26 @@ impl WebSelectorProvider {
                 }
             };
             let entries = parse_search_entries(&body, &self.config)?;
-            let mut matched: Vec<&SearchSubject> = entries
+            let mut matched: Vec<(u8, &SearchSubject)> = entries
                 .iter()
-                .filter(|entry| title_matches(&entry.name, &titles))
+                .filter_map(|entry| {
+                    if !title_matches(&entry.name, &titles) {
+                        return None;
+                    }
+                    let rank =
+                        crate::title::season_rank(&entry.name, season, query.episode_offset)?;
+                    Some((rank, entry))
+                })
                 .collect();
+            let Some(best_rank) = matched.iter().map(|(rank, _)| *rank).max() else {
+                continue;
+            };
+            matched.retain(|(rank, _)| *rank == best_rank);
             if auto_match.prefer_shorter_name {
-                matched.sort_by_key(|entry| entry.name.chars().count());
+                matched.sort_by_key(|(_, entry)| entry.name.chars().count());
             }
 
-            for subject in matched.into_iter().take(MAX_SUBJECTS_TO_TRY) {
+            for (_, subject) in matched.into_iter().take(MAX_SUBJECTS_TO_TRY) {
                 if subjects_tried >= MAX_SUBJECTS_TO_TRY {
                     break;
                 }
@@ -1918,6 +1943,7 @@ mod tests {
             bgm_id: 0,
             episode,
             alternate_episode: None,
+            episode_offset: 0,
             titles: vec![title.to_owned()],
         }
     }
@@ -2015,7 +2041,7 @@ mod tests {
         );
 
         let outcome = provider(arguments)
-            .search(&query("葬送的芙莉莲 第二季", Some(2)))
+            .search(&query("葬送的芙莉莲", Some(2)))
             .expect("搜索应成功");
         search_mock.assert_calls(1);
         detail_mock.assert_calls(1);
@@ -2233,6 +2259,124 @@ mod tests {
         assert_eq!(
             stream.token["subject_url"].as_str(),
             Some(expected_subject_url.as_str())
+        );
+    }
+
+    #[test]
+    fn season_query_prefers_explicit_season_entry_over_shorter_base_title() {
+        let server = MockServer::start();
+        let base = server.base_url();
+        let search_mock = server.mock(|when, then| {
+            when.method(GET)
+                .path("/search")
+                .query_param("q", "葬送的芙莉莲");
+            then.status(200).body(
+                r#"<html><body>
+                <a class="result" href="/subject/season1" title="葬送的芙莉莲">第一季</a>
+                <a class="result" href="/subject/season2" title="葬送的芙莉莲 第二季">第二季</a>
+                <a class="result" href="/subject/season3" title="葬送的芙莉莲 第三季">第三季</a>
+                </body></html>"#,
+            );
+        });
+        let season2_mock = server.mock(|when, then| {
+            when.method(GET).path("/subject/season2");
+            then.status(200).body(
+                r#"<div id="glist-1">
+                  <div class="module-blocklist scroll-box scroll-box-y"><div>
+                    <a href="/play/season2-1">第1话</a>
+                  </div></div>
+                </div>"#,
+            );
+        });
+        let season1_mock = server.mock(|when, then| {
+            when.method(GET).path("/subject/season1");
+            then.status(200).body("<html></html>");
+        });
+        let season3_mock = server.mock(|when, then| {
+            when.method(GET).path("/subject/season3");
+            then.status(200).body("<html></html>");
+        });
+        let arguments = web_arguments(
+            json!({}),
+            json!({
+                "searchUrl": format!("{base}/search?q={{keyword}}"),
+                "searchUseOnlyFirstWord": true,
+                "requestInterval": 0,
+                "subjectFormatId": "a",
+                "selectorSubjectFormatA": {"selectLists": "a.result"},
+                "channelFormatId": "no-channel",
+            }),
+        );
+
+        let outcome = provider(arguments)
+            .search(&query("葬送的芙莉莲 第二季", Some(1)))
+            .expect("搜索应成功");
+        search_mock.assert_calls(1);
+        season2_mock.assert_calls(1);
+        season1_mock.assert_calls(0);
+        season3_mock.assert_calls(0);
+        assert_eq!(outcome.releases.len(), 1);
+        let stream = outcome.releases[0].stream.as_ref().unwrap();
+        let expected_subject_url = format!("{base}/subject/season2");
+        assert_eq!(
+            stream.token["subject_url"].as_str(),
+            Some(expected_subject_url.as_str())
+        );
+    }
+
+    #[test]
+    fn season_search_falls_back_to_base_title_when_rule_keeps_season() {
+        let server = MockServer::start();
+        let base = server.base_url();
+        let full = server.mock(|when, then| {
+            when.method(GET)
+                .path("/search")
+                .query_param("q", "葬送的芙莉莲 第二季");
+            then.status(200).body("<html></html>");
+        });
+        let fallback = server.mock(|when, then| {
+            when.method(GET)
+                .path("/search")
+                .query_param("q", "葬送的芙莉莲");
+            then.status(200).body(
+                r#"<html><body>
+                <a class="result" href="/subject/season2" title="葬送的芙莉莲 第二季">第二季</a>
+                </body></html>"#,
+            );
+        });
+        let detail = server.mock(|when, then| {
+            when.method(GET).path("/subject/season2");
+            then.status(200).body(
+                r#"<div id="glist-1">
+                  <div class="module-blocklist scroll-box scroll-box-y"><div>
+                    <a href="/play/season2-1">第1话</a>
+                  </div></div>
+                </div>"#,
+            );
+        });
+        let arguments = web_arguments(
+            json!({}),
+            json!({
+                "searchUrl": format!("{base}/search?q={{keyword}}"),
+                "searchUseOnlyFirstWord": false,
+                "searchRemoveSpecial": false,
+                "requestInterval": 0,
+                "subjectFormatId": "a",
+                "selectorSubjectFormatA": {"selectLists": "a.result"},
+                "channelFormatId": "no-channel",
+            }),
+        );
+
+        let outcome = provider(arguments)
+            .search(&query("葬送的芙莉莲 第二季", Some(1)))
+            .expect("搜索应成功");
+        full.assert_calls(1);
+        fallback.assert_calls(1);
+        detail.assert_calls(1);
+        assert_eq!(outcome.releases.len(), 1);
+        assert_eq!(
+            outcome.releases[0].stream.as_ref().unwrap().token["subject_url"],
+            format!("{base}/subject/season2")
         );
     }
 

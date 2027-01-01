@@ -467,6 +467,7 @@ mod tests {
             bgm_id: 0,
             episode: Some(3),
             alternate_episode: None,
+            episode_offset: 0,
             titles: vec![],
         }
     }
@@ -644,6 +645,7 @@ mod tests {
             bgm_id: 0,
             episode: Some(55),
             alternate_episode: Some(3),
+            episode_offset: 0,
             titles: vec![],
         })
         .expect("search");

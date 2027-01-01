@@ -46,6 +46,46 @@ pub(crate) fn season_matches(title: &str, expected: u32) -> bool {
     parse_season(title).is_none_or(|season| season == expected)
 }
 
+/// 流媒体候选与查询季数的匹配程度。
+///
+/// - `Some(2)`：查询明确要求第 N 季（N > 1），候选标题也明确写了第 N 季；
+/// - `Some(1)`：查询未限定季数、第一季查询，或跨季连续集号查询遇到未标季数的
+///   合并条目（站点合集可能把多季放进同一个基础标题，靠集号对到目标集）；
+/// - `None`：候选标题明确标注为其它季，或续作查询遇到未标季数的同系列条目
+///   （站点通常把未标季数的条目当作第一季，不能拿它冒充续作）。
+pub(crate) fn season_rank(title: &str, expected: Option<u32>, episode_offset: u32) -> Option<u8> {
+    let Some(expected) = expected else {
+        return Some(1);
+    };
+    match parse_season(title) {
+        Some(season) if season == expected => Some(if expected > 1 { 2 } else { 1 }),
+        Some(_) => None,
+        None if expected == 1 => Some(1),
+        None if episode_offset > 0 => Some(1),
+        None => None,
+    }
+}
+
+/// 去掉标题里的季数标记，得到用于搜索兜底的基础标题。
+pub(crate) fn base_title(title: &str) -> Option<String> {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let stripped = strip_season_markers(trimmed);
+    let mut base = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+    base = base
+        .trim_matches(|character: char| {
+            character.is_whitespace()
+                || matches!(
+                    character,
+                    '-' | '–' | '—' | ':' | '：' | '·' | '/' | '／' | ',' | '，'
+                )
+        })
+        .to_owned();
+    (!base.is_empty() && base != trimmed).then_some(base)
+}
+
 /// 候选标题是否指向查询中的任一标题。
 ///
 /// 先把标题按别名分隔符拆段，剔除开头的字幕组与元数据方括号，再去掉季数
@@ -848,6 +888,37 @@ mod tests {
         assert!(season_matches("Kusuriya no Hitorigoto - 08", 3));
         assert!(!season_matches("Kusuriya no Hitorigoto S2 - 08", 3));
         assert!(!season_matches("药屋少女的呢喃 第二季", 3));
+    }
+
+    #[test]
+    fn season_rank_prefers_explicit_matches_and_rejects_other_seasons() {
+        assert_eq!(season_rank("葬送的芙莉莲 第二季", Some(2), 0), Some(2));
+        assert_eq!(season_rank("葬送的芙莉莲", Some(2), 0), None);
+        assert_eq!(season_rank("葬送的芙莉莲", Some(2), 26), Some(1));
+        assert_eq!(season_rank("葬送的芙莉莲 第二季", Some(2), 26), Some(2));
+        assert_eq!(season_rank("葬送的芙莉莲 第三季", Some(2), 26), None);
+        assert_eq!(season_rank("葬送的芙莉莲", Some(1), 0), Some(1));
+        assert_eq!(season_rank("葬送的芙莉莲 第一季", Some(1), 0), Some(1));
+        assert_eq!(season_rank("葬送的芙莉莲 第二季", Some(1), 26), None);
+        assert_eq!(season_rank("葬送的芙莉莲", None, 0), Some(1));
+        assert_eq!(season_rank("葬送的芙莉莲 最终季", None, 0), Some(1));
+    }
+
+    #[test]
+    fn base_title_strips_season_markers_for_fallback_search() {
+        assert_eq!(
+            base_title("葬送的芙莉莲 第二季").as_deref(),
+            Some("葬送的芙莉莲")
+        );
+        assert_eq!(
+            base_title("葬送のフリーレン 第2期").as_deref(),
+            Some("葬送のフリーレン")
+        );
+        assert_eq!(
+            base_title("Sousou no Frieren Season 2").as_deref(),
+            Some("Sousou no Frieren")
+        );
+        assert_eq!(base_title("葬送的芙莉莲"), None);
     }
 
     #[test]

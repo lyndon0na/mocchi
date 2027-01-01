@@ -490,6 +490,7 @@ impl SearchContext<'_> {
                 note: Some("没有可用于搜索的标题".to_owned()),
             });
         }
+        let season = crate::title::query_season(query.titles.iter().map(String::as_str));
 
         let mut first_error = None;
         let mut any_success = false;
@@ -497,7 +498,7 @@ impl SearchContext<'_> {
             if deadline.saturating_duration_since(Instant::now()).is_zero() {
                 return Err(SourceError::Timeout);
             }
-            match self.search_keyword(&keyword, query, deadline) {
+            match self.search_keyword(&keyword, query, season, deadline) {
                 Ok(releases) => {
                     any_success = true;
                     if !releases.is_empty() {
@@ -529,6 +530,7 @@ impl SearchContext<'_> {
         &self,
         keyword: &str,
         query: &SourceQuery,
+        season: Option<u32>,
         deadline: Instant,
     ) -> Result<Vec<Release>, SourceError> {
         let mut subjects = fetch_search_subjects(
@@ -542,13 +544,24 @@ impl SearchContext<'_> {
             subjects.sort_by_key(|subject| subject.name.chars().count());
         }
 
+        let mut matched_subjects: Vec<(u8, SubjectInfo, String)> = Vec::new();
+        for subject in subjects {
+            let Some((rank, matched_name)) =
+                matching_subject_name(&subject, &query.titles, season, query.episode_offset)
+            else {
+                continue;
+            };
+            matched_subjects.push((rank, subject, matched_name));
+        }
+        let Some(best_rank) = matched_subjects.iter().map(|(rank, _, _)| *rank).max() else {
+            return Ok(Vec::new());
+        };
+        matched_subjects.retain(|(rank, _, _)| *rank == best_rank);
+
         let requested_episodes = query.episodes();
         let mut releases = Vec::new();
         let mut seen = HashSet::new();
-        for mut subject in subjects {
-            let Some(matched_name) = matching_subject_name(&subject, &query.titles) else {
-                continue;
-            };
+        for (_, mut subject, matched_name) in matched_subjects {
             subject.name = matched_name;
             let channels = match fetch_channels(
                 self.agent,
@@ -1380,6 +1393,7 @@ fn matching_release_episode(episode: &EpisodeInfo, requested: &[u32]) -> Option<
 
 fn keywords_for(query: &SourceQuery, auto_match: &AutoMatchConfig) -> Vec<String> {
     let limit = auto_match.search_use_subject_names_count.max(1);
+    let has_season = crate::title::query_season(query.titles.iter().map(String::as_str)).is_some();
     let mut seen = HashSet::new();
     let mut keywords = Vec::new();
     for title in query
@@ -1396,6 +1410,18 @@ fn keywords_for(query: &SourceQuery, auto_match: &AutoMatchConfig) -> Vec<String
         );
         if !keyword.is_empty() && seen.insert(keyword.to_lowercase()) {
             keywords.push(keyword);
+        }
+        if has_season {
+            if let Some(base) = crate::title::base_title(title) {
+                let keyword = search_keyword(
+                    &base,
+                    auto_match.search_remove_special,
+                    auto_match.search_use_only_first_word,
+                );
+                if !keyword.is_empty() && seen.insert(keyword.to_lowercase()) {
+                    keywords.push(keyword);
+                }
+            }
         }
     }
     keywords
@@ -1449,15 +1475,30 @@ fn title_matches(candidate: &str, query_title: &str) -> bool {
     candidate.contains(&query_title) || query_title.contains(&candidate)
 }
 
-fn matching_subject_name(subject: &SubjectInfo, query_titles: &[String]) -> Option<String> {
-    std::iter::once(subject.name.as_str())
-        .chain(subject.aliases.iter().map(String::as_str))
-        .find(|candidate| {
-            query_titles
-                .iter()
-                .any(|title| title_matches(candidate, title.as_str()))
-        })
-        .map(str::to_owned)
+fn matching_subject_name(
+    subject: &SubjectInfo,
+    query_titles: &[String],
+    season: Option<u32>,
+    episode_offset: u32,
+) -> Option<(u8, String)> {
+    let mut best: Option<(u8, String)> = None;
+    for candidate in
+        std::iter::once(subject.name.as_str()).chain(subject.aliases.iter().map(String::as_str))
+    {
+        if !query_titles
+            .iter()
+            .any(|title| title_matches(candidate, title.as_str()))
+        {
+            continue;
+        }
+        let Some(rank) = crate::title::season_rank(candidate, season, episode_offset) else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|(best_rank, _)| rank > *best_rank) {
+            best = Some((rank, candidate.to_owned()));
+        }
+    }
+    best
 }
 
 fn make_release(
@@ -1776,6 +1817,7 @@ mod tests {
             bgm_id: 0,
             episode: Some(episode),
             alternate_episode: alternate,
+            episode_offset: 0,
             titles: vec![title.to_owned()],
         }
     }
@@ -1925,6 +1967,175 @@ mod tests {
             assert_eq!(stream.token["subject_id"], "s7");
             assert_eq!(stream.token["episode_name"], "2 第2话");
         }
+    }
+
+    #[test]
+    fn search_filters_other_seasons_and_prefers_explicit_season_match() {
+        let server = MockServer::start();
+        let arguments = fixture_arguments(&server.base_url());
+        server.mock(|when, then| {
+            when.method(httpmock::Method::POST).path("/search");
+            then.status(200).json_body(json!({
+                "data": [
+                    {"id": "s2", "title": "葬送的芙莉莲 第二季"},
+                    {"id": "s1", "title": "葬送的芙莉莲"}
+                ]
+            }));
+        });
+        let subject_s2 = server.mock(|when, then| {
+            when.method(httpmock::Method::POST)
+                .path("/subject")
+                .json_body(json!({"subject_id": "s2"}));
+            then.status(200).json_body(json!({
+                "channels": [{
+                    "name": "线路A",
+                    "episodes": [{"id": "s2e1", "title": "第1话", "sort": 1, "kind": "main"}]
+                }]
+            }));
+        });
+        let subject_s1 = server.mock(|when, then| {
+            when.method(httpmock::Method::POST)
+                .path("/subject")
+                .json_body(json!({"subject_id": "s1"}));
+            then.status(200).json_body(json!({
+                "channels": [{
+                    "name": "线路A",
+                    "episodes": [{"id": "s1e1", "title": "第1话", "sort": 1, "kind": "main"}]
+                }]
+            }));
+        });
+
+        let provider = make_provider(&arguments);
+        let first = provider
+            .search(&search_query("葬送的芙莉莲", 1, None))
+            .expect("first season search");
+        subject_s1.assert_calls(1);
+        subject_s2.assert_calls(0);
+        assert_eq!(first.releases.len(), 1);
+        assert_eq!(
+            first.releases[0].stream.as_ref().expect("stream").token["subject_id"],
+            "s1"
+        );
+
+        let second = provider
+            .search(&search_query("葬送的芙莉莲 第二季", 1, None))
+            .expect("second season search");
+        subject_s2.assert_calls(1);
+        subject_s1.assert_calls(1);
+        assert_eq!(second.releases.len(), 1);
+        assert_eq!(
+            second.releases[0].stream.as_ref().expect("stream").token["subject_id"],
+            "s2"
+        );
+    }
+
+    #[test]
+    fn season_search_falls_back_to_base_title_when_rule_keeps_season() {
+        let server = MockServer::start();
+        let mut arguments = fixture_arguments(&server.base_url());
+        arguments["searchConfig"]["autoMatch"] = json!({
+            "enabled": true,
+            "searchUseOnlyFirstWord": false,
+            "searchRemoveSpecial": false,
+            "searchUseSubjectNamesCount": 1
+        });
+        let full = server.mock(|when, then| {
+            when.method(httpmock::Method::POST)
+                .path("/search")
+                .json_body(json!({
+                    "keyword": "葬送的芙莉莲 第二季",
+                    "page": 1,
+                    "pageSize": 20
+                }));
+            then.status(200).json_body(json!({"data": []}));
+        });
+        let base = server.mock(|when, then| {
+            when.method(httpmock::Method::POST)
+                .path("/search")
+                .json_body(json!({
+                    "keyword": "葬送的芙莉莲",
+                    "page": 1,
+                    "pageSize": 20
+                }));
+            then.status(200)
+                .json_body(json!({"data": [{"id": "s2", "title": "葬送的芙莉莲 第二季"}]}));
+        });
+        let subject = server.mock(|when, then| {
+            when.method(httpmock::Method::POST)
+                .path("/subject")
+                .json_body(json!({"subject_id": "s2"}));
+            then.status(200).json_body(json!({
+                "channels": [{
+                    "name": "线路A",
+                    "episodes": [{"id": "s2e1", "title": "第1话", "sort": 1, "kind": "main"}]
+                }]
+            }));
+        });
+
+        let provider = make_provider(&arguments);
+        let outcome = provider
+            .search(&search_query("葬送的芙莉莲 第二季", 1, None))
+            .expect("search");
+        full.assert_calls(1);
+        base.assert_calls(1);
+        subject.assert_calls(1);
+        assert_eq!(outcome.releases.len(), 1);
+        assert_eq!(
+            outcome.releases[0].stream.as_ref().expect("stream").token["subject_id"],
+            "s2"
+        );
+    }
+
+    #[test]
+    fn continuous_episode_offset_allows_unmarked_combined_entry() {
+        let server = MockServer::start();
+        let arguments = fixture_arguments(&server.base_url());
+        let search = server.mock(|when, then| {
+            when.method(httpmock::Method::POST).path("/search");
+            then.status(200)
+                .json_body(json!({"data": [{"id": "combined", "title": "光阴之外"}]}));
+        });
+        let subject = server.mock(|when, then| {
+            when.method(httpmock::Method::POST)
+                .path("/subject")
+                .json_body(json!({"subject_id": "combined"}));
+            then.status(200).json_body(json!({
+                "channels": [{
+                    "name": "线路A",
+                    "episodes": [
+                        {"id": "e26", "title": "第26话", "sort": 26, "kind": "main"},
+                        {"id": "e27", "title": "第27话", "sort": 27, "kind": "main"}
+                    ]
+                }]
+            }));
+        });
+
+        let provider = make_provider(&arguments);
+        let outcome = provider
+            .search(&SourceQuery {
+                bgm_id: 0,
+                episode: Some(27),
+                alternate_episode: None,
+                episode_offset: 26,
+                titles: vec!["光阴之外 第二季".to_owned()],
+            })
+            .expect("search");
+        search.assert_calls(1);
+        subject.assert_calls(1);
+        assert_eq!(outcome.releases.len(), 1);
+        assert_eq!(outcome.releases[0].episode, Some(27));
+        assert_eq!(outcome.releases[0].title, "光阴之外 · 27 第27话");
+
+        let rejected = provider
+            .search(&SourceQuery {
+                bgm_id: 0,
+                episode: Some(27),
+                alternate_episode: None,
+                episode_offset: 0,
+                titles: vec!["光阴之外 第二季".to_owned()],
+            })
+            .expect("search");
+        assert!(rejected.releases.is_empty());
     }
 
     #[test]

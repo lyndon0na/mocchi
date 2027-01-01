@@ -56,7 +56,7 @@ impl SearchScope {
 }
 
 type SearchCache = HashMap<
-    (i32, i32, i32, SourceProviders, u64, SearchScope),
+    (i32, i32, i32, i32, SourceProviders, u64, SearchScope),
     (Instant, (Vec<Release>, Option<String>)),
 >;
 
@@ -107,6 +107,7 @@ pub mod qobject {
             subject_id: i32,
             episode: i32,
             source_episode: i32,
+            episode_offset: i32,
             titles_json: QString,
         );
 
@@ -117,6 +118,7 @@ pub mod qobject {
             subject_id: i32,
             episode: i32,
             source_episode: i32,
+            episode_offset: i32,
             titles_json: QString,
             scope: QString,
         );
@@ -270,6 +272,7 @@ enum Command {
         subject_id: i32,
         episode: i32,
         source_episode: i32,
+        episode_offset: i32,
         titles: Vec<String>,
         generation: u64,
         enabled: SourceProviders,
@@ -462,12 +465,14 @@ impl qobject::Source {
         subject_id: i32,
         episode: i32,
         source_episode: i32,
+        episode_offset: i32,
         titles_json: QString,
     ) {
         self.as_mut().start_search(
             subject_id,
             episode,
             source_episode,
+            episode_offset,
             titles_json,
             SearchScope::All,
         );
@@ -478,6 +483,7 @@ impl qobject::Source {
         subject_id: i32,
         episode: i32,
         source_episode: i32,
+        episode_offset: i32,
         titles_json: QString,
         scope: QString,
     ) {
@@ -485,6 +491,7 @@ impl qobject::Source {
             subject_id,
             episode,
             source_episode,
+            episode_offset,
             titles_json,
             SearchScope::parse(&scope.to_string()),
         );
@@ -495,6 +502,7 @@ impl qobject::Source {
         subject_id: i32,
         episode: i32,
         source_episode: i32,
+        episode_offset: i32,
         titles_json: QString,
         scope: SearchScope,
     ) {
@@ -526,6 +534,7 @@ impl qobject::Source {
                 subject_id,
                 episode,
                 source_episode,
+                episode_offset,
                 titles,
                 generation: rust.generation,
                 enabled: rust.prefs.prefs().providers(),
@@ -2332,6 +2341,7 @@ fn spawn(events: Arc<Mutex<Vec<Event>>>, mut worker: SourceWorker) -> Sender<Com
                         subject_id,
                         episode,
                         source_episode,
+                        episode_offset,
                         titles,
                         generation,
                         enabled,
@@ -2341,6 +2351,7 @@ fn spawn(events: Arc<Mutex<Vec<Event>>>, mut worker: SourceWorker) -> Sender<Com
                             subject_id,
                             episode,
                             source_episode,
+                            episode_offset,
                             enabled,
                             worker.revision,
                             scope,
@@ -2359,6 +2370,7 @@ fn spawn(events: Arc<Mutex<Vec<Event>>>, mut worker: SourceWorker) -> Sender<Com
                                     alternate_episode: (source_episode > 0
                                         && source_episode != episode)
                                         .then_some(source_episode as u32),
+                                    episode_offset: episode_offset.max(0) as u32,
                                     titles: normalize_titles(titles),
                                 };
                                 let providers = worker.collect_providers(enabled, scope);

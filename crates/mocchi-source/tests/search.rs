@@ -154,6 +154,7 @@ fn parses_anibt_json_fields() {
             bgm_id: 400602,
             episode: Some(3),
             alternate_episode: None,
+            episode_offset: 0,
             titles: vec![],
         })
         .expect("搜索应成功");
@@ -206,6 +207,7 @@ fn keeps_both_exact_and_batch_with_exact_first_when_quality_is_equal() {
             bgm_id: 400602,
             episode: Some(3),
             alternate_episode: None,
+            episode_offset: 0,
             titles: vec![],
         })
         .expect("搜索应成功");
@@ -251,6 +253,7 @@ fn falls_back_to_batch_covering_episode() {
             bgm_id: 400602,
             episode: Some(3),
             alternate_episode: None,
+            episode_offset: 0,
             titles: vec![],
         })
         .expect("搜索应成功");
@@ -290,6 +293,7 @@ fn falls_back_to_title_search() {
             bgm_id: 400602,
             episode: Some(3),
             alternate_episode: None,
+            episode_offset: 0,
             titles: vec!["葬送的芙莉莲".to_owned()],
         })
         .expect("搜索应成功");
@@ -328,6 +332,7 @@ fn falls_back_to_title_search_when_bgm_id_is_unknown() {
             bgm_id: 999999,
             episode: Some(1),
             alternate_episode: None,
+            episode_offset: 0,
             titles: vec!["日常".to_owned()],
         })
         .expect("搜索应成功");
@@ -384,6 +389,7 @@ fn title_fallback_filters_later_seasons_for_first_season_query() {
             bgm_id: 394260,
             episode: Some(2),
             alternate_episode: None,
+            episode_offset: 0,
             titles: vec!["Boku no Kokoro no Yabai Yatsu".to_owned()],
         })
         .expect("搜索应成功");
@@ -440,6 +446,7 @@ fn title_fallback_rejects_other_anime_with_a_shared_title_word() {
             bgm_id: 9912,
             episode: Some(1),
             alternate_episode: None,
+            episode_offset: 0,
             titles: vec!["日常".to_owned(), "Nichijou".to_owned()],
         })
         .expect("搜索应成功");
@@ -487,6 +494,7 @@ fn title_fallback_continues_after_one_alias_fails() {
             bgm_id: 9912,
             episode: Some(1),
             alternate_episode: None,
+            episode_offset: 0,
             titles: vec!["First".to_owned(), "Second".to_owned()],
         })
         .expect("一个别名失败后应继续尝试下一个");
@@ -533,6 +541,7 @@ fn queries_both_episode_numberings_when_they_differ() {
             bgm_id: 568244,
             episode: Some(55),
             alternate_episode: Some(3),
+            episode_offset: 0,
             titles: vec![],
         })
         .expect("搜索应成功");
@@ -572,6 +581,7 @@ fn tolerates_null_optional_anibt_fields() {
             bgm_id: 400602,
             episode: Some(3),
             alternate_episode: None,
+            episode_offset: 0,
             titles: vec![],
         })
         .expect("搜索应成功");
@@ -608,6 +618,7 @@ fn uses_magnet_from_anibt_json_without_downloading_torrent() {
             bgm_id: 400602,
             episode: Some(3),
             alternate_episode: None,
+            episode_offset: 0,
             titles: vec![],
         })
         .expect("搜索应成功");
@@ -632,6 +643,7 @@ fn reports_rate_limit() {
             bgm_id: 400602,
             episode: Some(3),
             alternate_episode: None,
+            episode_offset: 0,
             titles: vec![],
         })
         .unwrap_err();

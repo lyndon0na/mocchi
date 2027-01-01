@@ -18,6 +18,7 @@ fn query(title: &str, episode: u32) -> SourceQuery {
         bgm_id: 400602,
         episode: Some(episode),
         alternate_episode: None,
+        episode_offset: 0,
         titles: vec![title.to_owned()],
     }
 }
@@ -27,6 +28,7 @@ fn query_with_alternate(title: &str, episode: u32, alternate: u32) -> SourceQuer
         bgm_id: 568244,
         episode: Some(episode),
         alternate_episode: Some(alternate),
+        episode_offset: 0,
         titles: vec![title.to_owned()],
     }
 }
@@ -554,6 +556,7 @@ fn searches_every_title_alias_and_merges_the_results() {
             bgm_id: 0,
             episode: Some(1),
             alternate_episode: None,
+            episode_offset: 0,
             titles: vec!["Alias One".to_owned(), "Alias Two".to_owned()],
         })
         .expect("搜索应成功");

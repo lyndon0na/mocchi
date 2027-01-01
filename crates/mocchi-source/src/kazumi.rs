@@ -705,34 +705,76 @@ impl Provider for KazumiProvider {
                 };
             }
             let keyword = collapse_whitespace(title);
-            if keyword.is_empty() || !seen_keywords.insert(keyword.to_ascii_lowercase()) {
+            if keyword.is_empty() {
                 continue;
             }
-            let candidates = match self.search_candidates(&keyword, deadline, &anti) {
-                Ok(candidates) => {
-                    any_success = true;
-                    candidates
+            let mut keywords = vec![keyword];
+            if season.is_some_and(|season| season > 1) {
+                if let Some(base) = crate::title::base_title(title) {
+                    let base = collapse_whitespace(&base);
+                    if !base.is_empty()
+                        && !keywords
+                            .iter()
+                            .any(|existing| existing.eq_ignore_ascii_case(&base))
+                    {
+                        keywords.push(base);
+                    }
                 }
-                Err(error) => {
-                    if first_error.is_none() {
-                        first_error = Some(error.clone());
-                    }
-                    if is_fatal_error(&error) {
-                        return Err(error);
-                    }
+            }
+            let keyword_count = keywords.len();
+            let mut matched: Vec<(u8, SearchCandidate)> = Vec::new();
+            let mut seen_sources = HashSet::new();
+            for (index, keyword) in keywords.into_iter().enumerate() {
+                if deadline.saturating_duration_since(Instant::now()).is_zero() {
+                    return if any_success {
+                        Ok(SearchOutcome {
+                            releases: Vec::new(),
+                            note: Some(format!("{}：Kazumi 规则搜索超时", self.rule.name())),
+                        })
+                    } else {
+                        Err(SourceError::Timeout)
+                    };
+                }
+                if !seen_keywords.insert(keyword.to_ascii_lowercase()) {
                     continue;
                 }
-            };
-            let matched: Vec<SearchCandidate> = candidates
-                .into_iter()
-                .filter(|candidate| {
-                    title_matches(&candidate.name, &titles)
-                        && season.is_none_or(|season| {
-                            crate::title::season_matches(&candidate.name, season)
-                        })
-                })
-                .collect();
-            for subject in matched.into_iter().take(MAX_SUBJECTS_TO_TRY) {
+                let candidates = match self.search_candidates(&keyword, deadline, &anti) {
+                    Ok(candidates) => {
+                        any_success = true;
+                        candidates
+                    }
+                    Err(error) => {
+                        if first_error.is_none() {
+                            first_error = Some(error.clone());
+                        }
+                        if is_fatal_error(&error) {
+                            return Err(error);
+                        }
+                        continue;
+                    }
+                };
+                for candidate in candidates {
+                    if !title_matches(&candidate.name, &titles) {
+                        continue;
+                    }
+                    let Some(rank) =
+                        crate::title::season_rank(&candidate.name, season, query.episode_offset)
+                    else {
+                        continue;
+                    };
+                    if seen_sources.insert(candidate.source.clone()) {
+                        matched.push((rank, candidate));
+                    }
+                }
+                if matched.iter().any(|(rank, _)| *rank >= 2) || index + 1 == keyword_count {
+                    break;
+                }
+            }
+            if matched.is_empty() {
+                continue;
+            }
+            matched.sort_by_key(|(rank, _)| std::cmp::Reverse(*rank));
+            for (_, subject) in matched.into_iter().take(MAX_SUBJECTS_TO_TRY) {
                 if deadline.saturating_duration_since(Instant::now()).is_zero() {
                     return Err(SourceError::Timeout);
                 }
@@ -2915,6 +2957,72 @@ fn compare_predicate_values(left: &str, right: &str, operator: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn season_search_falls_back_to_base_title_and_prefers_matching_season() {
+        use httpmock::prelude::*;
+
+        let server = MockServer::start();
+        let base = server.base_url();
+        let original = server.mock(|when, then| {
+            when.method(GET)
+                .path("/search")
+                .query_param("wd", "葬送的芙莉莲 第二季");
+            then.status(200).body("<html></html>");
+        });
+        let fallback = server.mock(|when, then| {
+            when.method(GET)
+                .path("/search")
+                .query_param("wd", "葬送的芙莉莲");
+            then.status(200).body(
+                r#"<html><body>
+                <div class="item"><a class="name" href="/v/1">葬送的芙莉莲</a></div>
+                <div class="item"><a class="name" href="/v/2">葬送的芙莉莲 第二季</a></div>
+                </body></html>"#,
+            );
+        });
+        let season1 = server.mock(|when, then| {
+            when.method(GET).path("/v/1");
+            then.status(200)
+                .body(r#"<html><body><a href="/play/1-1">第1集</a></body></html>"#);
+        });
+        let season2 = server.mock(|when, then| {
+            when.method(GET).path("/v/2");
+            then.status(200)
+                .body(r#"<html><body><a href="/play/2-1">第1集</a></body></html>"#);
+        });
+        let rule = KazumiRule::from_value(&json!({
+            "api": 5,
+            "name": "季数测试",
+            "version": "1",
+            "baseURL": format!("{base}/"),
+            "searchMode": "xpath",
+            "chapterMode": "xpath",
+            "searchURL": format!("{base}/search?wd=@keyword"),
+            "searchList": "//div[@class='item']",
+            "searchName": ".//a",
+            "searchResult": ".//a",
+            "chapterRoads": "",
+            "chapterResult": "//a"
+        }))
+        .expect("rule");
+        let provider = build_provider("kz:season", &rule).expect("provider");
+        let outcome = provider
+            .search(&SourceQuery {
+                bgm_id: 0,
+                episode: Some(1),
+                alternate_episode: None,
+                episode_offset: 0,
+                titles: vec!["葬送的芙莉莲 第二季".to_owned()],
+            })
+            .expect("search");
+        original.assert_calls(1);
+        fallback.assert_calls(1);
+        season2.assert_calls(1);
+        season1.assert_calls(0);
+        assert_eq!(outcome.releases.len(), 1);
+        assert_eq!(outcome.releases[0].anime_title, "葬送的芙莉莲 第二季");
+    }
 
     #[test]
     fn validates_minimal_rule_and_rejects_high_api_level() {

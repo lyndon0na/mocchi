@@ -54,6 +54,10 @@ pub struct SourceQuery {
     ///
     /// 与 `episode` 相同时会被忽略；搜索会同时接受两套编号。
     pub alternate_episode: Option<u32>,
+    /// Bangumi 本季第一话的集号减一；非零表示条目沿用跨季连续集号。
+    ///
+    /// 站点把多季合集放在未标季数的条目里时，只有连续集号能对准其中的本篇集数。
+    pub episode_offset: u32,
     /// 备用标题（中文名、原名、别名），只在按 `bgm_id` 查不到时使用。
     pub titles: Vec<String>,
 }

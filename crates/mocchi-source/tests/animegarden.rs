@@ -15,6 +15,7 @@ fn query(bgm_id: i32, episode: u32) -> SourceQuery {
         bgm_id,
         episode: Some(episode),
         alternate_episode: None,
+        episode_offset: 0,
         titles: vec!["上伊那牡丹，酒醉身姿似百合花般".to_owned()],
     }
 }
