@@ -85,13 +85,10 @@ ApplicationWindow {
     property int pageSlide: 0
     property int pageLift: theme.motionPageLift
     property real pageFadeFrom: 0
-    property bool searchPageLoaded: false
+    /// 只额外保留上一个页面，兼顾返回动画/搜索状态与整页卸载后的内存占用。
+    property int retainedRoute: -1
+    property int lastTrackedRoute: 0
     property string pendingSearchQuery: ""
-    property bool settingsPageLoaded: false
-    property bool myAnimePageLoaded: false
-    property bool downloadsPageLoaded: false
-    property bool calendarPageLoaded: false
-    property bool playerPageLoaded: false
     property bool myAnimeWatchingPending: false
     property bool loginDialogLoaded: false
     property bool loginDialogOpenPending: false
@@ -289,6 +286,18 @@ ApplicationWindow {
     }
 
     onRouteChanged: {
+        var previous = root.lastTrackedRoute
+        root.lastTrackedRoute = root.route
+        if (previous !== root.route) {
+            if (root.route === 3) {
+                root.retainedRoute = -1
+            } else if (previous === 1 || previous === 4 || previous === 5
+                       || previous === 6 || previous === 7) {
+                root.retainedRoute = previous
+            } else {
+                root.retainedRoute = -1
+            }
+        }
         var wasFullscreen = root.visibility === Window.FullScreen
         if (route !== 3) {
             if (playerPageLoader.item)
@@ -547,10 +556,9 @@ ApplicationWindow {
                         id: searchPageLoader
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        active: root.route === 1 || root.searchPageLoaded
+                        active: root.route === 1 || root.retainedRoute === 1
                         sourceComponent: searchPageComponent
                         onLoaded: {
-                            root.searchPageLoaded = true
                             item.width = Qt.binding(function () {
                                 return searchPageLoader.width
                             })
@@ -585,10 +593,9 @@ ApplicationWindow {
                         id: settingsPageLoader
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        active: root.route === 4 || root.settingsPageLoaded
+                        active: root.route === 4 || root.retainedRoute === 4
                         sourceComponent: settingsPageComponent
                         onLoaded: {
-                            root.settingsPageLoaded = true
                             item.width = Qt.binding(function () {
                                 return settingsPageLoader.width
                             })
@@ -602,10 +609,9 @@ ApplicationWindow {
                         id: myAnimePageLoader
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        active: root.route === 5 || root.myAnimePageLoaded
+                        active: root.route === 5 || root.retainedRoute === 5
                         sourceComponent: myAnimePageComponent
                         onLoaded: {
-                            root.myAnimePageLoaded = true
                             item.width = Qt.binding(function () {
                                 return myAnimePageLoader.width
                             })
@@ -623,10 +629,9 @@ ApplicationWindow {
                         id: downloadsPageLoader
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        active: root.route === 6 || root.downloadsPageLoaded
+                        active: root.route === 6 || root.retainedRoute === 6
                         sourceComponent: downloadsPageComponent
                         onLoaded: {
-                            root.downloadsPageLoaded = true
                             item.width = Qt.binding(function () {
                                 return downloadsPageLoader.width
                             })
@@ -640,10 +645,9 @@ ApplicationWindow {
                         id: calendarPageLoader
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        active: root.route === 7 || root.calendarPageLoaded
+                        active: root.route === 7 || root.retainedRoute === 7
                         sourceComponent: calendarPageComponent
                         onLoaded: {
-                            root.calendarPageLoaded = true
                             item.width = Qt.binding(function () {
                                 return calendarPageLoader.width
                             })
@@ -661,10 +665,11 @@ ApplicationWindow {
         id: playerPageLoader
         anchors.fill: parent
         visible: root.playerMode
-        active: root.playerMode || root.playerPageLoaded
+        // 离开播放器后等视频/取链状态清空再卸载，避免在 mpv 还持有 surface 时拆页。
+        active: root.playerMode || backend.hasVideo || backend.preparing
+            || backend.resolving || backend.streamResolving
         sourceComponent: playerPageComponent
         onLoaded: {
-            root.playerPageLoaded = true
             item.width = Qt.binding(function () {
                 return playerPageLoader.width
             })
