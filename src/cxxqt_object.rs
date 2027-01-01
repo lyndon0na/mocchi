@@ -13,6 +13,10 @@ use mocchi_bt::{
 };
 use mocchi_source::{StreamRelease, StreamTarget};
 
+extern "C" {
+    fn mocchi_purge_image_cache();
+}
+
 use crate::cache_scan::{CacheRangeScanner, CacheScanJob};
 use crate::downloads::{self, DownloadDraft, ForegroundTransfers};
 use crate::history::{is_finished, HistoryItem, HistoryStore};
@@ -440,6 +444,11 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "stopKeepDownloading"]
         fn stop_keep_downloading(self: Pin<&mut Self>);
+
+        /// 释放 Qt Quick 图片缓存中已不再被引用或显示的图片。
+        #[qinvokable]
+        #[cxx_name = "purgeImageCache"]
+        fn purge_image_cache(self: &Self);
 
         /// 从下载页打开一条已完成/部分完成的资源；仍走 BT 本地缓存。
         #[qinvokable]
@@ -4227,6 +4236,10 @@ impl qobject::Player {
         } else {
             self.as_mut().notify();
         }
+    }
+
+    pub fn purge_image_cache(self: &Self) {
+        unsafe { mocchi_purge_image_cache() };
     }
 
     pub fn stop_keep_downloading(mut self: Pin<&mut Self>) {

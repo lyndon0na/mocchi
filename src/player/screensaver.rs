@@ -8,7 +8,7 @@
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
-use ashpd::zbus::{block_on, Connection};
+use zbus::{block_on, Connection};
 
 const SERVICE: &str = "org.freedesktop.ScreenSaver";
 const PATH: &str = "/ScreenSaver";

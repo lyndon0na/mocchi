@@ -41,3 +41,5 @@ private:
 
     friend class RoundedMaskTextureProvider;
 };
+
+extern "C" void mocchi_clear_rounded_mask_cache();

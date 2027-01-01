@@ -2335,6 +2335,9 @@ Item {
             page.danmakuPanelOpen = false
             page.closeDanmakuTitleDialog()
             page.syncedEpisodeContextId = 0
+            page.lastDanmakuRequestKey = ""
+            if (page.danmaku)
+                page.danmaku.clear()
             hideTimer.stop()
             trackMenu.close()
             sourceMenu.close()

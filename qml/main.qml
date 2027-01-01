@@ -289,7 +289,9 @@ ApplicationWindow {
         var previous = root.lastTrackedRoute
         root.lastTrackedRoute = root.route
         if (previous !== root.route) {
-            if (root.route === 3) {
+            // 回到继续页时卸载其它页面和详情页内容，让图片缓存与场景图释放
+            // 已访问页面占用的内存。
+            if (root.route === 0 || root.route === 3) {
                 root.retainedRoute = -1
             } else if (previous === 1 || previous === 4 || previous === 5
                        || previous === 6 || previous === 7) {
@@ -298,6 +300,7 @@ ApplicationWindow {
                 root.retainedRoute = -1
             }
         }
+        imageCachePurgeTimer.restart()
         var wasFullscreen = root.visibility === Window.FullScreen
         if (route !== 3) {
             if (playerPageLoader.item)
@@ -321,6 +324,12 @@ ApplicationWindow {
             if (!root.playerMode)
                 backend.stopKeepDownloading()
         }
+    }
+
+    Timer {
+        id: imageCachePurgeTimer
+        interval: 250
+        onTriggered: backend.purgeImageCache()
     }
 
     ParallelAnimation {
@@ -679,6 +688,7 @@ ApplicationWindow {
             if (root.route === 3)
                 root.syncWindowDecoration(true)
         }
+        onActiveChanged: if (!active) imageCachePurgeTimer.restart()
     }
 
     Component {

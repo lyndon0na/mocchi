@@ -1,4 +1,5 @@
 #include "image_cache.h"
+#include "rounded_mask_item.h"
 #include "xdg.h"
 
 #include <QDir>
@@ -6,7 +7,14 @@
 #include <QNetworkDiskCache>
 #include <QQmlApplicationEngine>
 #include <QQmlEngine>
+#include <QPointer>
 #include <QQmlNetworkAccessManagerFactory>
+
+#include <dlfcn.h>
+
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 namespace {
 
@@ -35,11 +43,36 @@ public:
 
 } // namespace
 
+namespace {
+QPointer<QQmlEngine> g_qmlEngine;
+}
+
 extern "C" void mocchi_install_image_cache(void *engine)
 {
     if (!engine)
         return;
     static ImageCacheAccessManagerFactory factory;
-    static_cast<QQmlEngine *>(static_cast<QQmlApplicationEngine *>(engine))
-        ->setNetworkAccessManagerFactory(&factory);
+    auto *qml_engine =
+        static_cast<QQmlEngine *>(static_cast<QQmlApplicationEngine *>(engine));
+    g_qmlEngine = qml_engine;
+    qml_engine->setNetworkAccessManagerFactory(&factory);
+}
+
+// 页面卸载后 Qt Quick 仍会无条件保留解码过的图片/纹理；路由切换稳定后
+// 清掉不再被引用的条目，并把 glibc 里已释放的堆页还给内核。
+extern "C" void mocchi_purge_image_cache()
+{
+    // QQuickPixmap::purgeCache 是 Qt Quick 导出的私有符号；不直接包含私有头，
+    // 避免构建依赖 Qt 私有开发头路径。符号缺失时保持原有缓存行为。
+    using PurgeFn = void (*)();
+    static const PurgeFn purge = reinterpret_cast<PurgeFn>(
+        dlsym(RTLD_DEFAULT, "_ZN12QQuickPixmap10purgeCacheEv"));
+    if (purge)
+        purge();
+    mocchi_clear_rounded_mask_cache();
+    if (g_qmlEngine)
+        g_qmlEngine->collectGarbage();
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
 }

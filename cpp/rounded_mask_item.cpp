@@ -22,20 +22,26 @@ QString maskKey(int width, int height, int radius)
     return QStringLiteral("%1x%2/%3").arg(width).arg(height).arg(radius);
 }
 
+QMutex maskImageCacheMutex;
+QCache<QString, QImage> maskImageCache;
+bool maskImageCacheInitialized = false;
+
+struct SharedMaskTexture;
+
+QMutex maskTextureCacheMutex;
+QHash<QString, std::weak_ptr<SharedMaskTexture>> maskTextureCache;
+
 QImage sharedMaskImage(int width, int height, int radius)
 {
-    static QMutex cacheMutex;
-    static QCache<QString, QImage> cache;
-    static bool initialized = false;
     const QString key = maskKey(width, height, radius);
-    QMutexLocker locker(&cacheMutex);
-    if (!initialized) {
+    QMutexLocker locker(&maskImageCacheMutex);
+    if (!maskImageCacheInitialized) {
         // 遮罩可能因为窗口布局前的临时尺寸而很大（例如卡片初始宽度等于整页），
         // 预算过小会导致 QCache 拒绝插入并让每张卡片各持有一份大 QImage。
-        cache.setMaxCost(64 * 1024);
-        initialized = true;
+        maskImageCache.setMaxCost(64 * 1024);
+        maskImageCacheInitialized = true;
     }
-    if (const QImage *cached = cache.object(key))
+    if (const QImage *cached = maskImageCache.object(key))
         return *cached;
 
     QImage image(width, height, QImage::Format_ARGB32_Premultiplied);
@@ -52,7 +58,7 @@ QImage sharedMaskImage(int width, int height, int radius)
     painter.end();
 
     const int cost = qMax(1, image.sizeInBytes() / 1024);
-    cache.insert(key, new QImage(image), cost);
+    maskImageCache.insert(key, new QImage(image), cost);
     return image;
 }
 
@@ -83,14 +89,12 @@ std::shared_ptr<SharedMaskTexture> acquireMaskTexture(
     int radius,
     const QImage &image)
 {
-    static QMutex cacheMutex;
-    static QHash<QString, std::weak_ptr<SharedMaskTexture>> cache;
     const QString baseKey = maskKey(width, height, radius);
     const QString key = QStringLiteral("%1:%2").arg(
         reinterpret_cast<quintptr>(window), 0, 16).arg(baseKey);
 
-    QMutexLocker locker(&cacheMutex);
-    if (auto existing = cache.value(key).lock()) {
+    QMutexLocker locker(&maskTextureCacheMutex);
+    if (auto existing = maskTextureCache.value(key).lock()) {
         if (existing->window == window && existing->texture)
             return existing;
     }
@@ -103,11 +107,28 @@ std::shared_ptr<SharedMaskTexture> acquireMaskTexture(
     shared->texture->setMipmapFiltering(QSGTexture::None);
     shared->texture->setHorizontalWrapMode(QSGTexture::ClampToEdge);
     shared->texture->setVerticalWrapMode(QSGTexture::ClampToEdge);
-    cache.insert(key, shared);
+    maskTextureCache.insert(key, shared);
     return shared;
 }
 
 } // namespace
+
+extern "C" void mocchi_clear_rounded_mask_cache()
+{
+    {
+        QMutexLocker locker(&maskImageCacheMutex);
+        maskImageCache.clear();
+    }
+    {
+        QMutexLocker locker(&maskTextureCacheMutex);
+        for (auto it = maskTextureCache.begin(); it != maskTextureCache.end();) {
+            if (it.value().expired())
+                it = maskTextureCache.erase(it);
+            else
+                ++it;
+        }
+    }
+}
 
 class RoundedMaskTextureProvider final : public QSGTextureProvider
 {

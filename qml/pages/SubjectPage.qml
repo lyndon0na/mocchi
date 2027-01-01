@@ -1426,6 +1426,7 @@ Item {
                         width: leftFlick.width
                         height: item ? item.implicitHeight : 0
                         active: page.width > 0 && page.wideLayout && page.subject !== null
+                            && (page.active || page.playerMode)
                         sourceComponent: sideComponent
                         onItemChanged: if (item) {
                             item.width = Qt.binding(function () { return leftFlick.width })
@@ -1456,6 +1457,7 @@ Item {
                     width: rightFlick.width
                     height: item ? item.implicitHeight : 0
                     active: page.width > 0 && page.wideLayout && page.subject !== null
+                            && (page.active || page.playerMode)
                     sourceComponent: mainComponent
                     onItemChanged: if (item) {
                         item.width = Qt.binding(function () { return rightFlick.width })
@@ -1486,6 +1488,7 @@ Item {
                     width: narrowColumn.width
                     height: item ? item.implicitHeight : 0
                     active: page.width > 0 && !page.wideLayout && page.subject !== null
+                            && (page.active || page.playerMode)
                     sourceComponent: sideComponent
                     onItemChanged: if (item) {
                         item.width = Qt.binding(function () { return narrowSideLoader.width })
@@ -1504,6 +1507,7 @@ Item {
                     width: narrowColumn.width
                     height: item ? item.implicitHeight : 0
                     active: page.width > 0 && !page.wideLayout && page.subject !== null
+                            && (page.active || page.playerMode)
                     sourceComponent: mainComponent
                     onItemChanged: if (item) {
                         item.width = Qt.binding(function () { return narrowMainLoader.width })

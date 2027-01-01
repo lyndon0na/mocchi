@@ -11,7 +11,7 @@ mocchi-danmaku = { path = "crates/mocchi-danmaku" }
 mocchi-pikpak = { path = "crates/mocchi-pikpak" }
 mocchi-source = { path = "crates/mocchi-source" }
 mocchi-xdg = { path = "crates/mocchi-xdg" }
-ashpd = "0.11"
+zbus = "5"
 cxx = "1"
 cxx-qt = "0.10"
 cxx-qt-lib = { version = "0.10", features = ["qt_gui", "qt_qml"] }
