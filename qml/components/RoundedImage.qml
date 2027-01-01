@@ -1,7 +1,8 @@
 import QtQuick
 import QtQuick.Effects
+import io.mocchi.mask 1.0
 
-// 圆角图片：Qt Quick 的 clip 只裁矩形，图片圆角必须走 offscreen mask。
+// 圆角图片：Qt Quick 的 clip 只裁矩形，图片圆角通过共享遮罩纹理裁剪。
 // 这里集中处理遮罩采样和边缘抗锯齿，页面里不要再手写这一套。
 Item {
     id: root
@@ -29,6 +30,12 @@ Item {
             ? win.devicePixelRatio
             : (Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1)
     }
+    // 遮罩按物理像素尺寸生成并在同尺寸卡片间共享纹理，不再为每张图片
+    // 创建离屏 layer 和 4x MSAA 纹理。
+    readonly property int maskWidth: Math.max(1, Math.ceil(image.width * root.pixelRatio))
+    readonly property int maskHeight: Math.max(1, Math.ceil(image.height * root.pixelRatio))
+    readonly property int maskRadius: Math.max(0, Math.round(
+        Math.max(0, root.radius - root.borderWidth) * root.pixelRatio))
 
     Rectangle {
         anchors.fill: parent
@@ -53,22 +60,13 @@ Item {
             ? Math.max(1, Math.ceil(image.height * root.pixelRatio)) : 0
     }
 
-    Item {
+    RoundedMask {
         id: mask
         anchors.fill: image
         visible: false
-        layer.enabled: true
-        // 16x 适合单张大图；这里是几十张卡片的网格，4x MSAA 配合
-        // maskSpread 已经足够，避免每张卡都占一份大 MSAA 纹理。
-        layer.samples: 4
-        layer.smooth: true
-
-        Rectangle {
-            anchors.fill: parent
-            radius: Math.max(0, root.radius - root.borderWidth)
-            color: "white"
-            antialiasing: true
-        }
+        pixelWidth: root.maskWidth
+        pixelHeight: root.maskHeight
+        radius: root.maskRadius
     }
 
     MultiEffect {

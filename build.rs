@@ -95,6 +95,7 @@ const CPP_FILES: &[&str] = &[
     "cpp/image_cache.cpp",
     "cpp/xdg.cpp",
     "cpp/source_icon_provider.cpp",
+    "cpp/rounded_mask_item.cpp",
     "cpp/cover_palette.cpp",
     "cpp/window_palette.cpp",
     "cpp/mpv_video_item.h",
@@ -118,6 +119,7 @@ const CPP_HEADERS: &[&str] = &[
     "cpp/image_cache.h",
     "cpp/xdg.h",
     "cpp/source_icon_provider.h",
+    "cpp/rounded_mask_item.h",
     "cpp/cover_palette.h",
     "cpp/embed_ffi.h",
     "cpp/protocol/color-management-v1-client-protocol.h",
@@ -216,6 +218,7 @@ fn main() {
         builder = builder.cpp_file(*file);
     }
     // 手写的 QObject 头文件需要显式交给 cxx-qt-build 跑 moc。
+    builder = builder.cpp_file("cpp/rounded_mask_item.h");
     builder = builder.cpp_file("cpp/cover_palette.h");
     builder = builder.cpp_file("cpp/window_palette.h");
     builder.build();

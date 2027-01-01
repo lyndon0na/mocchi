@@ -37,6 +37,7 @@ extern "C" {
     fn mocchi_install_app_icon();
     fn mocchi_install_image_cache(engine: *mut std::ffi::c_void);
     fn mocchi_install_source_icon_provider(engine: *mut std::ffi::c_void);
+    fn mocchi_install_rounded_mask_item(engine: *mut std::ffi::c_void);
     fn mocchi_install_cover_palette(engine: *mut std::ffi::c_void);
     fn mocchi_install_window_palette(engine: *mut std::ffi::c_void);
 }
@@ -68,6 +69,7 @@ fn main() {
     let mut engine = QQmlApplicationEngine::new();
     unsafe { mocchi_install_image_cache(engine.as_ptr() as *mut std::ffi::c_void) };
     unsafe { mocchi_install_source_icon_provider(engine.as_ptr() as *mut std::ffi::c_void) };
+    unsafe { mocchi_install_rounded_mask_item(engine.as_ptr() as *mut std::ffi::c_void) };
     unsafe { mocchi_install_cover_palette(engine.as_ptr() as *mut std::ffi::c_void) };
     unsafe { mocchi_install_window_palette(engine.as_ptr() as *mut std::ffi::c_void) };
     if let Some(engine) = engine.as_mut() {

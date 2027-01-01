@@ -147,6 +147,10 @@ QML 侧有两个定时器：
 离开播放器且视频/取链状态清空后卸载播放器页，避免已访问页面永久占用场景图、
 纹理和绑定。搜索等页面状态在卸载后重新从桥接属性恢复，不保留临时滚动位置。
 
+`RoundedImage` 的圆角遮罩由 `cpp/rounded_mask_item.*` 提供：按物理像素尺寸和
+圆角半径生成共享的 `QImage`/`QSGTexture`，通过 `QSGTextureProvider` 交给
+`MultiEffect.maskSource`，避免为每张图片创建独立离屏 layer 与 4x MSAA 纹理。
+
 ## 5. 关键数据流
 
 ### 5.1 番剧浏览与写回
