@@ -1549,14 +1549,22 @@ impl SourceWorker {
 
     fn refresh_subscription_url(&mut self, raw_url: &str) -> Result<(), String> {
         let url = normalize_subscription_url(raw_url)?;
-        let id = subscription_id(&url);
+        let fetched = fetch_subscription(&url).map_err(|error| error.message());
+        self.apply_subscription_fetch(&url, fetched)
+    }
+
+    fn apply_subscription_fetch(
+        &mut self,
+        url: &str,
+        fetched: Result<AnimekoSubscription, String>,
+    ) -> Result<(), String> {
+        let id = subscription_id(url);
         let existing = self.subscriptions.iter().position(|subscription| {
             subscription.record.id == id || subscription.record.url == url
         });
-        let fetched = match fetch_subscription(&url) {
+        let fetched = match fetched {
             Ok(fetched) => fetched,
-            Err(error) => {
-                let message = error.message();
+            Err(message) => {
                 if let Some(index) = existing {
                     self.subscriptions[index].record.error = message.clone();
                     let _ = self.persist_subscriptions();
@@ -1570,11 +1578,11 @@ impl SourceWorker {
             .map(|index| self.subscriptions[index].record.clone())
             .unwrap_or_else(|| SubscriptionRecord {
                 id: id.clone(),
-                url: url.clone(),
+                url: url.to_owned(),
                 ..SubscriptionRecord::default()
             });
         record.id = id;
-        record.url = url;
+        record.url = url.to_owned();
         record.snapshot_json = Some(snapshot_json);
         record.updated_at = crate::store::now_secs();
         record.error = String::new();
@@ -1595,10 +1603,61 @@ impl SourceWorker {
             .iter()
             .map(|subscription| subscription.record.url.clone())
             .collect::<Vec<_>>();
+        if urls.len() <= 1 {
+            let mut errors = Vec::new();
+            for url in urls {
+                if let Err(error) = self.refresh_subscription_url(&url) {
+                    errors.push(error);
+                }
+            }
+            return if errors.is_empty() {
+                Ok(())
+            } else {
+                Err(errors.join("；"))
+            };
+        }
+        // 订阅之间互不依赖，并行抓取后再按原顺序应用，避免串行等待多个 15 秒超时。
+        let results = thread::scope(|scope| {
+            let handles = urls
+                .iter()
+                .map(|raw_url| {
+                    let raw_url = raw_url.clone();
+                    scope.spawn(move || {
+                        let url = match normalize_subscription_url(&raw_url) {
+                            Ok(url) => url,
+                            Err(error) => return Err((String::new(), error)),
+                        };
+                        let fetched = fetch_subscription(&url).map_err(|error| error.message());
+                        match fetched {
+                            Ok(fetched) => Ok((url, fetched)),
+                            Err(message) => Err((url, message)),
+                        }
+                    })
+                })
+                .collect::<Vec<_>>();
+            handles
+                .into_iter()
+                .map(|handle| {
+                    handle
+                        .join()
+                        .unwrap_or_else(|_| Err((String::new(), "订阅刷新线程异常".to_owned())))
+                })
+                .collect::<Vec<_>>()
+        });
         let mut errors = Vec::new();
-        for url in urls {
-            if let Err(error) = self.refresh_subscription_url(&url) {
-                errors.push(error);
+        for result in results {
+            match result {
+                Ok((url, fetched)) => {
+                    if let Err(error) = self.apply_subscription_fetch(&url, Ok(fetched)) {
+                        errors.push(error);
+                    }
+                }
+                Err((url, message)) if !url.is_empty() => {
+                    if let Err(error) = self.apply_subscription_fetch(&url, Err(message)) {
+                        errors.push(error);
+                    }
+                }
+                Err((_, message)) => errors.push(message),
             }
         }
         if errors.is_empty() {
@@ -3043,5 +3102,59 @@ mod tests {
             .expect("remove subscription");
         assert!(worker.subscriptions.is_empty());
         assert!(source_subscriptions::load_records().is_empty());
+    }
+
+    #[test]
+    fn refresh_all_subscriptions_fetches_in_parallel_and_applies_all() {
+        let _registry = stream_registry::registry_test_guard();
+        let _env = subscription_test_env();
+        let server = MockServer::start();
+        for (path, name) in [("/one.json", "One"), ("/two.json", "Two")] {
+            let body = serde_json::json!({
+                "schemaVersion": 2,
+                "name": name,
+                "mediaSources": [{
+                    "id": format!("rss-{name}"),
+                    "factoryId": "rss",
+                    "version": 1,
+                    "arguments": {
+                        "name": format!("{name} RSS"),
+                        "searchConfig": {
+                            "searchUrl": format!("https://example.com/{name}?q={{keyword}}")
+                        }
+                    }
+                }]
+            })
+            .to_string();
+            server.mock(|when, then| {
+                when.method(GET).path(path);
+                then.status(200)
+                    .header("content-type", "application/json")
+                    .body(body.as_str());
+            });
+        }
+
+        let mut worker = SourceWorker::from_state(KazumiState::default(), Vec::new());
+        for path in ["/one.json", "/two.json"] {
+            worker
+                .refresh_subscription_url(&format!("{}{}", server.base_url(), path))
+                .expect("add subscription");
+        }
+        assert_eq!(worker.subscriptions.len(), 2);
+
+        worker
+            .refresh_all_subscriptions()
+            .expect("refresh all subscriptions");
+        assert_eq!(worker.subscriptions.len(), 2);
+        let snapshot: serde_json::Value =
+            serde_json::from_str(&worker.subscription_snapshot_json()).expect("snapshot");
+        let names = snapshot
+            .as_array()
+            .expect("snapshot array")
+            .iter()
+            .filter_map(|item| item["name"].as_str())
+            .collect::<Vec<_>>();
+        assert!(names.contains(&"One"));
+        assert!(names.contains(&"Two"));
     }
 }
