@@ -23,16 +23,24 @@ Flow {
     /// 可选的列数上限：首页用来避免超宽窗口把单张卡拉得过长。
     property int maxColumns: 0
 
-    readonly property int columns: {
+    function columnCountFor(available, gap, minWidth, maxColumns) {
         // 列间距也占宽度；只按 width / minItemWidth 算会在阈值附近多塞一列，
         // 单卡反而被压到最小宽度以下。
-        var fit = Math.max(1, Math.floor(
-            (width + spacing) / Math.max(1, minItemWidth + spacing)))
-        return flow.maxColumns > 0 ? Math.min(fit, flow.maxColumns) : fit
+        var fit = Math.floor((available + gap) / Math.max(1, minWidth + gap))
+        if (!isFinite(fit) || fit < 1)
+            fit = 1
+        return maxColumns > 0 ? Math.min(fit, maxColumns) : fit
     }
+    readonly property int columns: columnCountFor(width, spacing, minItemWidth,
+                                                   maxColumns)
+    // 不要依赖 columns 属性：width 更新的第一轮求值里 columns 可能还是旧值，
+    // 会让卡片瞬间拿到整页宽度，并触发封面按整页尺寸解码。
     // Flow 换行时会把小数宽度累加，刚好铺满的最后一列可能因浮点误差被
     // 误判为放不下而整列换行；留 0.01px 余量避免右侧空出一整列。
-    readonly property real itemWidth: columns > 0
-        ? Math.max(0, (width - spacing * (columns - 1)) / columns - 0.01)
-        : width
+    readonly property real itemWidth: {
+        if (!(width > 0) || !isFinite(width))
+            return 0
+        var count = columnCountFor(width, spacing, minItemWidth, maxColumns)
+        return Math.max(0, (width - spacing * (count - 1)) / count - 0.01)
+    }
 }

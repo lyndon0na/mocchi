@@ -54,10 +54,22 @@ Item {
         smooth: true
         // 按实际物理像素同时限制宽高，让 PreserveAspectCrop 直接解码出
         // 裁剪所需尺寸，避免只限宽后按高度二次放大。
-        sourceSize.width: image.width > 0 && image.height > 0
-            ? Math.max(1, Math.ceil(image.width * root.pixelRatio)) : 0
-        sourceSize.height: image.width > 0 && image.height > 0
-            ? Math.max(1, Math.ceil(image.height * root.pixelRatio)) : 0
+        readonly property size requestedPixels: {
+            if (!(image.width > 0) || !(image.height > 0))
+                return Qt.size(0, 0)
+            var w = Math.max(1, Math.ceil(image.width * root.pixelRatio))
+            var h = Math.max(1, Math.ceil(image.height * root.pixelRatio))
+            // 布局稳定前容器可能短暂给整页尺寸；限制解码目标避免把封面放大
+            // 成数 MB 的 QImage（网络异步取消时 Qt 还会泄漏已解码的图）。
+            var limit = 768
+            var longest = Math.max(w, h)
+            if (longest > limit) {
+                w = Math.max(1, Math.round(w * limit / longest))
+                h = Math.max(1, Math.round(h * limit / longest))
+            }
+            return Qt.size(w, h)
+        }
+        sourceSize: requestedPixels
     }
 
     RoundedMask {
