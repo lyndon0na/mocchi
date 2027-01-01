@@ -30,7 +30,9 @@ QImage sharedMaskImage(int width, int height, int radius)
     const QString key = maskKey(width, height, radius);
     QMutexLocker locker(&cacheMutex);
     if (!initialized) {
-        cache.setMaxCost(4096);
+        // 遮罩可能因为窗口布局前的临时尺寸而很大（例如卡片初始宽度等于整页），
+        // 预算过小会导致 QCache 拒绝插入并让每张卡片各持有一份大 QImage。
+        cache.setMaxCost(64 * 1024);
         initialized = true;
     }
     if (const QImage *cached = cache.object(key))
@@ -141,12 +143,11 @@ private:
         int radius = qBound(0, m_item->m_radius, qMin(width, height) / 2);
         const QString key = maskKey(width, height, radius);
         if (!m_shared || m_key != key || m_shared->window != window) {
-            const QImage image = m_item->m_image.isNull()
-                ? sharedMaskImage(width, height, radius)
-                : m_item->m_image;
+            // 只在真正渲染时按最终尺寸生成遮罩；属性变化时不再为每个 QML
+            // 实例预先分配 QImage（尤其是布局稳定前的整页宽度尺寸）。
+            const QImage image = sharedMaskImage(width, height, radius);
             m_shared = acquireMaskTexture(window, width, height, radius, image);
             m_key = key;
-            m_item->clearMaskImage();
         }
         m_dirty = false;
         return m_shared ? m_shared->texture : nullptr;
@@ -174,7 +175,6 @@ RoundedMaskItem::RoundedMaskItem(QQuickItem *parent)
             m_provider->invalidate();
     });
     connect(this, &RoundedMaskItem::maskChanged, this, [this]() {
-        rebuildImage();
         if (m_provider)
             m_provider->invalidate();
     });
@@ -215,12 +215,4 @@ void RoundedMaskItem::setRadius(int value)
         return;
     m_radius = value;
     emit maskChanged();
-}
-
-void RoundedMaskItem::rebuildImage()
-{
-    const int width = qBound(1, m_pixelWidth, kMaxMaskExtent);
-    const int height = qBound(1, m_pixelHeight, kMaxMaskExtent);
-    const int radius = qBound(0, m_radius, qMin(width, height) / 2);
-    m_image = sharedMaskImage(width, height, radius);
 }

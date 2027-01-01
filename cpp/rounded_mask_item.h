@@ -1,6 +1,5 @@
 #pragma once
 
-#include <QImage>
 #include <QPointer>
 #include <QQuickItem>
 #include <QString>
@@ -35,12 +34,7 @@ signals:
     void maskChanged();
 
 private:
-    void rebuildImage();
-    const QImage &maskImage() const { return m_image; }
-    void clearMaskImage() { m_image = QImage(); }
-
     QPointer<RoundedMaskTextureProvider> m_provider;
-    QImage m_image;
     int m_pixelWidth = 1;
     int m_pixelHeight = 1;
     int m_radius = 0;
