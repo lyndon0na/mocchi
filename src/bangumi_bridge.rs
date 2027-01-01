@@ -1,6 +1,6 @@
 //! Bangumi QML 桥接。网络与 keyring 都在后台线程，GUI 线程只排空事件。
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::pin::Pin;
 use std::sync::{mpsc::Sender, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -25,6 +25,8 @@ const SESSION_RETRY_LIMIT: u8 = 3;
 const PENDING_SYNC_BACKOFF_START: u64 = 5;
 const PENDING_SYNC_BACKOFF_MAX: u64 = 60;
 const EPISODE_THUMBNAILS_ENABLED: bool = false;
+/// 追番列表第一页的短缓存：短时间内重复进出页面或切回分类不再请求网络。
+const COLLECTIONS_TTL: Duration = Duration::from_secs(60);
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -173,6 +175,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "loadCollections"]
         fn load_collections(self: Pin<&mut Self>, collection_type: i32, offset: i32);
+
+        #[qinvokable]
+        #[cxx_name = "refreshCollections"]
+        fn refresh_collections_now(self: Pin<&mut Self>);
 
         #[qinvokable]
         #[cxx_name = "rememberCollectionType"]
@@ -326,6 +332,10 @@ pub struct BangumiRust {
     collections_offset: i32,
     collections_has_more: bool,
     collection_type: i32,
+    /// 各分类第一页最近一次成功拉到的时间，用于短 TTL 复用。
+    collections_loaded_at: HashMap<i32, Instant>,
+    /// 当前有效请求对应的分类；只跟踪第一页，用于避免重复请求同一分类。
+    collections_in_flight: Option<i32>,
     subject_json: QString,
     subject_id: i32,
     characters_json: QString,
@@ -527,6 +537,8 @@ impl Default for BangumiRust {
             collections_offset: 0,
             collections_has_more: false,
             collection_type: selected_type,
+            collections_loaded_at: HashMap::new(),
+            collections_in_flight: None,
             subject_json: QString::from("null"),
             subject_id: 0,
             characters_json: QString::from("[]"),
@@ -699,6 +711,30 @@ impl BangumiRust {
         self.browse_total = cursor.total;
         self.browse_offset = cursor.offset;
         self.browse_has_more = cursor.has_more;
+    }
+
+    fn collections_loaded_recently(&self, collection_type: i32) -> bool {
+        self.collections_loaded_at
+            .get(&collection_type)
+            .is_some_and(|loaded_at| loaded_at.elapsed() < COLLECTIONS_TTL)
+    }
+
+    fn invalidate_collections_cache(&mut self) {
+        self.collections_loaded_at.clear();
+        if self.collections_in_flight.take().is_some() {
+            self.collections_generation = self.collections_generation.wrapping_add(1);
+        }
+    }
+
+    fn request_collections_page(&mut self, collection_type: i32, offset: i32) {
+        self.collections_generation = self.collections_generation.wrapping_add(1);
+        let generation = self.collections_generation;
+        self.collections_in_flight = (offset == 0).then_some(collection_type);
+        self.enqueue(Command::Collections {
+            collection_type,
+            offset,
+            generation,
+        });
     }
 
     fn merge_collection_page(&mut self, items: Vec<CollectionCard>, offset: i32, total: i32) {
@@ -1393,18 +1429,15 @@ impl BangumiRust {
         if !self.logged_in {
             return;
         }
-        self.collections_generation = self.collections_generation.wrapping_add(1);
-        let generation = self.collections_generation;
+        self.invalidate_collections_cache();
         self.collections_offset = 0;
         self.collections_has_more = false;
-        self.enqueue(Command::Collections {
-            collection_type: self.collection_type,
-            offset: 0,
-            generation,
-        });
+        let collection_type = self.collection_type;
+        self.request_collections_page(collection_type, 0);
     }
 
     fn update_collection_progress(&mut self, subject_id: i32, delta: i32) {
+        self.invalidate_collections_cache();
         if let Some(item) = self
             .collection_items
             .iter_mut()
@@ -1527,6 +1560,7 @@ impl BangumiRust {
             self.optimistic = true;
             let same_user = self.logged_in && self.username.to_string() == view.username;
             if !same_user {
+                self.invalidate_collections_cache();
                 self.snapshot.clear_collections();
                 if !previous_user.is_empty() {
                     self.snapshot.clear_episode_states(&previous_user);
@@ -1570,6 +1604,7 @@ impl BangumiRust {
             if !previous_user.is_empty() {
                 self.snapshot.clear_episode_states(&previous_user);
             }
+            self.invalidate_collections_cache();
             self.optimistic = false;
             self.logged_in = false;
             self.username = QString::default();
@@ -1862,11 +1897,10 @@ impl qobject::Bangumi {
             self.as_mut().notify();
             return;
         }
-        rust.collections_generation = rust.collections_generation.wrapping_add(1);
-        let generation = rust.collections_generation;
         let offset = offset.max(0);
         let previous_type = rust.collection_type;
-        if collection_type != previous_type {
+        let type_changed = collection_type != previous_type;
+        if type_changed {
             rust.collection_items.clear();
             rust.collections_json = QString::from("[]");
             rust.collections_total = 0;
@@ -1880,20 +1914,55 @@ impl qobject::Bangumi {
             }
         }
         rust.collection_type = collection_type;
-        if collection_type != previous_type {
+        if type_changed {
             rust.snapshot.select_type(collection_type);
         }
         if offset == 0 {
+            let loaded_recently = rust.collections_loaded_recently(collection_type);
+            let same_request_in_flight = rust.collections_in_flight == Some(collection_type);
+            if loaded_recently || same_request_in_flight {
+                if type_changed
+                    && rust
+                        .collections_in_flight
+                        .is_some_and(|in_flight| in_flight != collection_type)
+                {
+                    // 切到已缓存的分类时不再等旧分类的在途请求，避免回包覆盖新列表。
+                    rust.collections_generation = rust.collections_generation.wrapping_add(1);
+                    rust.collections_in_flight = None;
+                }
+                if loaded_recently {
+                    rust.error = QString::default();
+                    rust.status = QString::from("收藏已更新");
+                }
+                drop(rust);
+                self.as_mut().notify();
+                return;
+            }
             rust.collections_offset = 0;
             rust.collections_has_more = false;
         }
         rust.error = QString::default();
         rust.status = QString::from("正在读取收藏…");
-        rust.enqueue(Command::Collections {
-            collection_type,
-            offset,
-            generation,
-        });
+        rust.request_collections_page(collection_type, offset);
+        drop(rust);
+        self.as_mut().notify();
+    }
+
+    pub fn refresh_collections_now(mut self: Pin<&mut Self>) {
+        let mut rust = self.as_mut().rust_mut();
+        if !rust.logged_in {
+            rust.error = QString::from("请先登录 Bangumi");
+            drop(rust);
+            self.as_mut().notify();
+            return;
+        }
+        rust.invalidate_collections_cache();
+        rust.collections_offset = 0;
+        rust.collections_has_more = false;
+        rust.error = QString::default();
+        rust.status = QString::from("正在读取收藏…");
+        let collection_type = rust.collection_type;
+        rust.request_collections_page(collection_type, 0);
         drop(rust);
         self.as_mut().notify();
     }
@@ -2768,6 +2837,7 @@ impl qobject::Bangumi {
                     final_event,
                 } => {
                     if generation == rust.collections_generation {
+                        rust.collections_in_flight = None;
                         if let Some(items) = data {
                             if collection_type != rust.collection_type {
                                 rust.collection_items.clear();
@@ -2782,6 +2852,10 @@ impl qobject::Bangumi {
                                 "登录已过期，请重新登录"
                             });
                         } else {
+                            if offset == 0 {
+                                rust.collections_loaded_at
+                                    .insert(collection_type, Instant::now());
+                            }
                             rust.status = QString::from("收藏已更新");
                         }
                     }

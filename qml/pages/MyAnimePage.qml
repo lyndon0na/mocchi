@@ -290,12 +290,16 @@ Item {
         }
     }
 
-    function reload() {
+    function reload(force) {
         if (!active)
             return
         bangumi.ensureSession()
-        if (bangumi.loggedIn && bangumi.sessionChecked && !bangumi.restoring)
-            bangumi.loadCollections(activeType, 0)
+        if (bangumi.loggedIn && bangumi.sessionChecked && !bangumi.restoring) {
+            if (force === true)
+                bangumi.refreshCollections()
+            else
+                bangumi.loadCollections(activeType, 0)
+        }
         refreshSchedule(false)
     }
 
@@ -596,7 +600,7 @@ Item {
                 busy: bangumi.busy
                 succeeded: page.collectionsSucceeded
                 enabled: bangumi.loggedIn && !bangumi.busy
-                onClicked: page.reload()
+                onClicked: page.reload(true)
             }
         }
 
