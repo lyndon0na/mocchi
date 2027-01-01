@@ -729,17 +729,17 @@ Item {
                 id: grid
                 readonly property real gap: page.theme ? page.theme.gapLg : 16
                 readonly property int columns: Math.max(1, Math.floor(
-                    (width + gap) / (190 + gap)))
+                    width / (190 + gap)))
 
                 x: 0
                 y: 0
-                width: parent.width - gap
+                width: parent.width
                 height: parent.height
                 visible: bangumi.loggedIn && page.items.length > 0
                     && page.displayItems.length > 0
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
-                cellWidth: columns > 0 ? (width + gap) / columns : 0
+                cellWidth: columns > 0 ? Math.max(0, width / columns - 0.01) : 0
                 cellHeight: cardMetrics.implicitHeight + gap
                 cacheBuffer: Math.max(360, cardMetrics.implicitHeight)
                 model: page.displayItems
