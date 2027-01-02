@@ -1,7 +1,7 @@
 [package]
 name = "mocchi-sniff"
 description = "Mocchi 按需启动的 QtWebEngine 嗅探 helper"
-version = "0.2.0"
+version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 
