@@ -1,6 +1,6 @@
 # 弹幕
 
-Mocchi 的弹幕直接连接 **Bilibili** 与 **巴哈姆特動畫瘋（Bahamut）**，不需要申请弹弹play开放平台的 `AppId` 或 `AppSecret`。弹幕默认开启；播放上下文就绪后会自动匹配、拉取并缓存在本机，无需先打开弹幕面板或手动刷新。两个来源可在弹幕面板中独立开关，默认都开启；同时开启时会并行请求、汇总显示并去除跨来源重复弹幕。按当前实际播放的 Bangumi 条目与集数按需匹配，由 Rust 完成预处理和轨道布局，再交给 C++ 场景图渲染项绘制。
+Mocchi 的弹幕直接连接 **Bilibili** 与 **巴哈姆特動畫瘋（Bahamut）**。弹幕默认开启；播放上下文就绪后会自动匹配、拉取并缓存在本机，无需先打开弹幕面板或手动刷新。两个来源可在弹幕面板中独立开关，默认都开启；同时开启时会并行请求、汇总显示并去除跨来源重复弹幕。按当前实际播放的 Bangumi 条目与集数按需匹配，由 Rust 完成预处理和轨道布局，再交给 C++ 场景图渲染项绘制。
 
 ## 数据源与匹配
 
@@ -66,26 +66,3 @@ Mocchi 的弹幕直接连接 **Bilibili** 与 **巴哈姆特動畫瘋（Bahamut�
 - 特别篇/OVA：B 站不支持；巴哈仅支持手动视频 sn。
 - 巴哈的简体中文标题检索有限，自动匹配优先依赖日文原名或台译别名；手动选择标题的搜索在关键词与当前条目标题一致时会自动用别名补充候选，也可直接输入日文原名或繁体译名。没有可用的标题时只能按集手动匹配。
 - 当前未实现代理/反代配置，也未把黑边/非 16:9 视频的实际画面矩形纳入弹幕安全区；极端画幅下顶部/底部弹幕可能落在留黑区域。
-- 当前未接入自定义「弹弹play 兼容服务器」；这是后续可选方向，见下节。
-
-## 开源社区整合类项目调研（2026-12）
-
-本次实现没有复制以下项目的代码；B 站/巴哈接口按公开接口与社区资料独立实现。对比结论供后续扩展参考：
-
-| 项目 | 许可证 | 定位与数据源 | 对 Mocchi 的价值 |
-| --- | --- | --- | --- |
-| [danmu_api](https://github.com/huangxd-/danmu_api)（LogVar） | AGPL-3.0（`package.json` 写 ISC，按 AGPL 处理） | Node.js 自建弹幕聚合 API，兼容弹弹play v2；支持 B 站、巴哈、爱优腾芒、AcFun 之外的多个平台源；可 Docker / 本机 / serverless 部署 | **首选可选兼容源**：Mocchi 只需加一个可配置的兼容 base URL；需用户自行部署并设置 `SOURCE_ORDER` 包含 `bilibili`/`bahamut`，注意默认限流与 Token 路径 |
-| [misaka_danmu_server](https://github.com/l429609201/misaka_danmu_server) | AGPL-3.0 | Python/FastAPI 自托管聚合服务 + 媒体库，兼容弹弹play v2；源包以编译产物分发，需 MySQL/PostgreSQL 或 SQLite | 进阶可选；比 danmu_api 重，适合已有媒体库管理需求的用户 |
-| [Animeko](https://github.com/open-ani/animeko) | AGPL-3.0 | 跨平台客户端；弹幕主要来自弹弹play 与 Animeko 自家服务，不是可嵌入的聚合库 | 不作源；其公共弹幕服务非弹弹play v2，不能作为 Mocchi 的兼容后端 |
-| [NipaPlay-Reload](https://github.com/AimesSoft/NipaPlay-Reload) | MIT | Flutter 客户端；支持自定义弹弹play 兼容服务器 | 可参考自定义服务器配置与缓存策略，不作源 |
-| [danmaku-anywhere](https://github.com/Danmaku-Anywhere/danmaku-anywhere) | AGPL-3.0（扩展） | 浏览器扩展；声明式 dango 源清单含 Bahamut 等 | 不作源；其 dango 清单可作字段参考，不依赖公共代理 |
-| [uosc_danmaku](https://github.com/Tony15246/uosc_danmaku) | MIT | mpv Lua 弹幕插件，内置 B 站/巴哈直连解析器 | 直连思路参考；不使用其默认公共代理 |
-| [dan-any](https://github.com/ani-uni/dan-any) | LGPL-3.0-or-later | 弹幕格式转换/导出（B 站 XML/PB、巴哈 JSON、ASS 等），不做网络抓取 | 未来做 ASS 导出或格式转换时可评估 |
-| [dango](https://github.com/Danmaku-Anywhere/dango) | MIT | 声明式抓取引擎/清单，内置 Bahamut 清单 | 可作 Bahamut 匹配的参考 |
-
-结论与建议：
-
-1. **B 站 + 巴哈直连作为主路径**：无需 AppId，覆盖大多数番剧弹幕；Baha 的接口形态简单，B 站量大但需要处理 WBI 与风控。
-2. **后续可选加“自定义弹弹play兼容服务器”**：优先兼容 danmu_api（本机/局域网自建，Token 可放 URL 路径）；Mocchi 不打包 Node/Python 运行时，不默认依赖公共镜像、公共网关或其它应用的 AppId。
-3. **不要引入公共代理作为默认值**：`uosc_danmaku`、danmaku-anywhere、NipaPlay、Animeko 的公共实例都有各自的可用性与授权限制；只作为用户主动配置的可选项。
-4. **许可证边界**：danmu_api 等 AGPL 项目只通过 HTTP 对接，不复制/内嵌其代码；dan-any 为 LGPL，未来若嵌入需满足 LGPL 要求。
