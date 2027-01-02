@@ -44,6 +44,6 @@
 
 ## 下一步
 
-- M6：桌面集成与 Flatpak 本地打包（已完成；不发布 Flathub，AppImage 待做）
+- M6：桌面集成与 Flatpak 本地打包（已完成；仅分发 Flatpak，不发布 Flathub）
 - M6 之后暂无排期；真实账号、真实磁力与 KDE Wayland 真机验收仍按
   [`verification.md`](verification.md) 执行。
