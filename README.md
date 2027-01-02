@@ -100,7 +100,20 @@ toolbox run -c <项目容器名> -- cargo test --workspace
 
 ## 许可
 
-本项目以 [GPL-3.0-or-later](LICENSE) 发布，第三方许可见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。感谢 Bangumi、mpv / libmpv、rqbit、Anime4K、cxx-qt、Qt 和 KDE 等开源项目。
+本项目以 [GPL-3.0-or-later](LICENSE) 发布，第三方许可见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
+
+## 致谢
+
+感谢以下开源项目与服务：
+
+- **数据与内容**：[Bangumi](https://bgm.tv/) 及 [bangumi-data](https://github.com/bangumi-data/bangumi-data)、[@wan0ge/bangumi-data](https://github.com/wan0ge/bangumi-data)；弹幕数据来自 Bilibili 与巴哈姆特動畫瘋的公开接口；规则与订阅格式来自 [Kazumi](https://github.com/Predidit/Kazumi) 与 [Animeko](https://github.com/open-ani/animeko)。
+- **资源索引与流媒体**：AniBT、AnimeGarden、[Mikan Project](https://mikanani.me/)、[動漫花園](https://share.dmhy.org/)、[Nyaa](https://nyaa.si/)。
+- **播放与渲染**：[mpv](https://mpv.io/) / libmpv、[FFmpeg](https://ffmpeg.org/)、[libass](https://github.com/libass/libass)、[libplacebo](https://github.com/haasn/libplacebo)、[Anime4K](https://github.com/bloc97/Anime4K)。
+- **BT 下载**：[rqbit](https://github.com/ikatson/rqbit)（内嵌 `librqbit` 与 PeerFilter 补丁）。
+- **界面与语言绑定**：[Qt 6](https://www.qt.io/)、[KDE](https://kde.org/)、[cxx-qt](https://github.com/KDAB/cxx-qt)。
+- **PikPak 与接口参考**：[rclone](https://github.com/rclone/rclone)、pikpaktui、pikpak-kotlin。
+- **其他组件**：wl-proxy、[wayland-protocols](https://gitlab.freedesktop.org/wayland/wayland-protocols)、[Tabler Icons](https://github.com/tabler/tabler-icons)、Bangumi [frontend](https://github.com/bangumi/frontend)。
+- 内嵌播放的 Wayland 截帧思路参考了 Mutsumi。
 
 ## 免责声明
 
