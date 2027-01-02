@@ -28,7 +28,6 @@
 
 Mocchi 是一款为 Linux 和 Wayland 打造的原生追番客户端：用 Bangumi 管理追番进度，聚合多个资源站找番，内置播放器直接观看，还能下载缓存、写回评分与短评。界面清爽、响应迅速，和桌面环境融为一体。
 
-> **Mocchi 是一个 vibe coding 项目。** 代码、界面与文档都在 AI 的辅助下快速迭代，功能优先、持续打磨；欢迎通过 Issue 和 PR 一起把它变得更好。
 
 ### 你能用它做什么
 
@@ -57,7 +56,7 @@ Mocchi 是一款为 Linux 和 Wayland 打造的原生追番客户端：用 Bangu
 
 ## 安装与运行
 
-当前版本 `0.1.0`。从 [GitHub Release](https://github.com/lyndon0na/mocchi/releases/tag/v0.1.0) 下载 `.flatpak` 安装包后：
+从 [GitHub Release](https://github.com/lyndon0na/mocchi/releases/tag/v0.1.0) 下载 `.flatpak` 安装包后：
 
 ```sh
 flatpak install --user ./mocchi-0.1.0.flatpak
