@@ -53,7 +53,19 @@ Item {
     property bool chromeVisible: true
     property string lastSourcesJson: ""
     property var sources: []
-    readonly property var sourceMenuRows: groupCandidateRows(sources)
+    readonly property var sourceStatuses: {
+        if (source === null || source === undefined)
+            return []
+        try {
+            var value = JSON.parse(source.sourceStatusesJson || "[]")
+            return Array.isArray(value) ? value : []
+        } catch (error) {
+            return []
+        }
+    }
+    readonly property var sourceIssueRows: buildSourceIssueRows(sourceStatuses)
+    readonly property int sourceIssueCount: sourceIssueRows.length
+    readonly property var sourceMenuRows: groupCandidateRows(sources, sourceIssueRows)
     property var sourceMenuAnchor: null
     readonly property real sourceMenuPreferredWidth: {
         var itemPadding = page.theme.gapSm * 2
@@ -65,6 +77,12 @@ Item {
                 label += "（不可用）"
             widest = Math.max(widest,
                 sourceMetrics.advanceWidth(label) + itemPadding + markerWidth)
+        }
+        for (var j = 0; j < page.sourceIssueRows.length; ++j) {
+            var issue = page.sourceIssueRows[j]
+            var issueLabel = issue.label + "（" + issue.statusText + "）"
+            widest = Math.max(widest,
+                sourceMetrics.advanceWidth(issueLabel) + itemPadding + markerWidth)
         }
         return Math.min(Math.max(184, widest + page.theme.gapXs * 2),
             Math.max(184, page.width - 32))
@@ -423,9 +441,42 @@ Item {
         return "fallback:" + (item.label || "") + "\u0001" + (item.title || "")
     }
 
-    function groupCandidateRows(items) {
-        if (!Array.isArray(items))
+    function sourceStatusLabel(kind) {
+        if (kind === "needsVerification")
+            return "需验证"
+        if (kind === "empty")
+            return "未找到"
+        if (kind === "timeout")
+            return "超时"
+        return "失败"
+    }
+
+    function buildSourceIssueRows(statuses) {
+        if (!Array.isArray(statuses))
             return []
+        var rows = []
+        for (var i = 0; i < statuses.length; ++i) {
+            var item = statuses[i]
+            if (!item)
+                continue
+            var kind = String(item.kind || "")
+            var name = String(item.name || "").trim()
+            if (kind.length === 0 || kind === "found" || name.length === 0)
+                continue
+            rows.push({
+                rowKey: "issue:" + name,
+                label: name,
+                kind: kind,
+                detail: String(item.detail || ""),
+                statusText: sourceStatusLabel(kind)
+            })
+        }
+        return rows
+    }
+
+    function groupCandidateRows(items, issues) {
+        if (!Array.isArray(items))
+            items = []
         var entries = []
         var groups = {}
         for (var i = 0; i < items.length; ++i) {
@@ -499,6 +550,26 @@ Item {
                     rows.push(entry.children[c])
             } else {
                 rows.push(entry)
+            }
+        }
+        if (Array.isArray(issues)) {
+            for (var issueIndex = 0; issueIndex < issues.length; ++issueIndex) {
+                var issue = issues[issueIndex]
+                if (!issue)
+                    continue
+                rows.push({
+                    rowType: "issue",
+                    rowKey: issue.rowKey,
+                    candidateIndex: -1,
+                    label: issue.label,
+                    statusText: issue.statusText,
+                    detail: issue.detail,
+                    kind: issue.kind,
+                    title: "",
+                    active: false,
+                    failed: false,
+                    indent: false
+                })
             }
         }
         return rows
@@ -2243,6 +2314,7 @@ Item {
         usePlayContext: page.playContextCurrent
         bangumi: page.bangumi
         sources: page.sources
+        sourceStatuses: page.sourceStatuses
         searchBusy: page.episodeSearchBusy
         searchFailed: page.episodeSearchFailed
         searchMessage: page.episodeSearchMessage
@@ -2499,7 +2571,7 @@ Item {
 
             PlayerIconButton {
                 id: sourceButton
-                visible: page.sources.length > 1
+                visible: page.sources.length > 1 || page.sourceIssueCount > 0
                 theme: page.theme
                 iconName: "refresh"
                 Accessible.name: qsTr("切换资源")
@@ -3262,27 +3334,32 @@ Item {
                 required property var modelData
 
                 readonly property bool isHeader: modelData.rowType === "group"
+                readonly property bool isIssue: modelData.rowType === "issue"
                 readonly property string providerIconUrl:
                     page.sourceIconUrl(modelData.iconUrl)
                 readonly property string subjectUrl: isHeader
                     ? page.sourcePageUrl(modelData.subjectUrl) : ""
                 readonly property bool hasSubjectUrl: subjectUrl.length > 0
 
-                text: isHeader && hasSubjectUrl
-                    ? modelData.label + "  ↗"
-                    : (modelData.failed
-                        ? modelData.label + "（不可用）" : modelData.label)
+                text: isIssue
+                    ? modelData.label + "（" + modelData.statusText + "）"
+                    : (isHeader && hasSubjectUrl
+                        ? modelData.label + "  ↗"
+                        : (modelData.failed
+                            ? modelData.label + "（不可用）" : modelData.label))
                 elideText: true
                 sectionHeader: isHeader
                 nested: !!modelData.indent
                 icon.source: providerIconUrl
                 icon.width: isHeader && providerIconUrl.length > 0 ? 16 : 0
                 icon.height: isHeader && providerIconUrl.length > 0 ? 16 : 0
-                enabled: isHeader ? hasSubjectUrl : !modelData.failed
-                checkable: !isHeader
-                checked: !isHeader && !!modelData.active
+                enabled: isIssue ? false : (isHeader ? hasSubjectUrl : !modelData.failed)
+                checkable: !isHeader && !isIssue
+                checked: !isHeader && !isIssue && !!modelData.active
                 onTriggered: {
-                    if (isHeader) {
+                    if (isIssue) {
+                        return
+                    } else if (isHeader) {
                         if (hasSubjectUrl)
                             Qt.openUrlExternally(subjectUrl)
                     } else if (!modelData.failed) {

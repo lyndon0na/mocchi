@@ -27,6 +27,12 @@ impl SourceError {
             Self::Parse(reason) => format!("资源数据解析失败：{reason}"),
         }
     }
+
+    /// 是否是站点要求先完成浏览器 / 验证码挑战的失败。
+    pub fn requires_verification(&self) -> bool {
+        matches!(self, Self::Parse(reason)
+            if reason.contains("验证码") || reason.contains("需要浏览器验证"))
+    }
 }
 
 impl fmt::Display for SourceError {

@@ -17,7 +17,8 @@ use mocchi_source::{
         parse_import, resolve_github_raw_url, rule_url, KazumiCatalogItem,
     },
     parse_subscription, AniBt, AnimeGarden, AnimekoSource, AnimekoSubscription, MikanById,
-    Provider, Release, RssSite, SearchOutcome, SourceError, SourceProviders, SourceQuery, Sources,
+    Provider, Release, RssSite, SearchOutcome, SourceError, SourceProviders, SourceQuery,
+    SourceStatus, SourceStatusKind, Sources,
 };
 use serde::Serialize;
 
@@ -55,10 +56,15 @@ impl SearchScope {
     }
 }
 
-type SearchCache = HashMap<
-    (i32, i32, i32, i32, SourceProviders, u64, SearchScope),
-    (Instant, (Vec<Release>, Option<String>)),
->;
+#[derive(Debug, Clone)]
+struct CachedSearch {
+    releases: Vec<Release>,
+    note: Option<String>,
+    statuses: Vec<SourceStatus>,
+}
+
+type SearchCache =
+    HashMap<(i32, i32, i32, i32, SourceProviders, u64, SearchScope), (Instant, CachedSearch)>;
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -74,6 +80,7 @@ pub mod qobject {
         #[qproperty(QString, candidates_json, cxx_name = "candidatesJson", READ, NOTIFY = changed)]
         #[qproperty(QString, error, READ, NOTIFY = changed)]
         #[qproperty(QString, note, READ, NOTIFY = changed)]
+        #[qproperty(QString, source_statuses_json, cxx_name = "sourceStatusesJson", READ, NOTIFY = changed)]
         #[qproperty(QString, status, READ, NOTIFY = changed)]
         #[qproperty(bool, busy, READ, NOTIFY = changed)]
         #[qproperty(QString, kazumi_plugins_json, cxx_name = "kazumiPluginsJson", READ, NOTIFY = changed)]
@@ -235,6 +242,7 @@ pub struct SourceRust {
     candidates_json: QString,
     error: QString,
     note: QString,
+    source_statuses_json: QString,
     status: QString,
     busy: bool,
     kazumi_plugins_json: QString,
@@ -331,6 +339,7 @@ enum Event {
         releases: Option<Vec<Release>>,
         note: Option<String>,
         error: Option<String>,
+        statuses: Vec<SourceStatus>,
     },
     Partial {
         generation: u64,
@@ -382,6 +391,7 @@ impl Default for SourceRust {
             candidates_json: QString::from("[]"),
             error: QString::default(),
             note: QString::default(),
+            source_statuses_json: QString::from("[]"),
             status: QString::from("选择集数后搜索资源"),
             busy: false,
             kazumi_plugins_json: QString::from(kazumi_plugins_json.as_str()),
@@ -522,6 +532,7 @@ impl qobject::Source {
             rust.busy = true;
             rust.error = QString::default();
             rust.note = QString::default();
+            rust.source_statuses_json = QString::from("[]");
             rust.releases_json = QString::from("[]");
             rust.candidates_json = QString::from("[]");
             let status = match scope {
@@ -558,6 +569,7 @@ impl qobject::Source {
             rust.candidates_json = QString::from("[]");
             rust.error = QString::default();
             rust.note = QString::default();
+            rust.source_statuses_json = QString::from("[]");
             rust.status = QString::from("选择集数后搜索资源");
         }
         self.as_mut().notify();
@@ -843,6 +855,7 @@ impl qobject::Source {
                         releases,
                         note,
                         error,
+                        statuses,
                     } => {
                         if generation != rust.generation {
                             continue;
@@ -850,6 +863,7 @@ impl qobject::Source {
                         rust.busy = false;
                         rust.error = QString::from(error.unwrap_or_default().as_str());
                         rust.note = QString::from(note.unwrap_or_default().as_str());
+                        rust.source_statuses_json = source_statuses_json(&statuses);
                         match releases {
                             Some(releases) => {
                                 rust.status =
@@ -932,6 +946,31 @@ impl qobject::Source {
 fn json_qstring<T: Serialize>(value: &T) -> QString {
     let text = serde_json::to_string(value).unwrap_or_else(|_| "[]".to_owned());
     QString::from(text.as_str())
+}
+
+fn source_statuses_json(statuses: &[SourceStatus]) -> QString {
+    let items = statuses
+        .iter()
+        .map(|status| {
+            let kind = match status.kind {
+                SourceStatusKind::Found => "found",
+                SourceStatusKind::Empty => "empty",
+                SourceStatusKind::NeedsVerification => "needsVerification",
+                SourceStatusKind::Timeout => "timeout",
+                SourceStatusKind::Failed => "failed",
+            };
+            serde_json::json!({
+                "name": status.name,
+                "kind": kind,
+                "detail": status.detail,
+            })
+        })
+        .collect::<Vec<_>>();
+    QString::from(
+        serde_json::to_string(&items)
+            .unwrap_or_else(|_| "[]".to_owned())
+            .as_str(),
+    )
 }
 
 fn candidate_preview_json(releases: &[Release], preferences: &PlanPreferences) -> QString {
@@ -2360,8 +2399,11 @@ fn spawn(events: Arc<Mutex<Vec<Event>>>, mut worker: SourceWorker) -> Sender<Com
                         let cached = cache.get(&key).and_then(|(at, value)| {
                             (at.elapsed() < CACHE_TTL).then(|| value.clone())
                         });
-                        let result = match cached {
-                            Some(value) => Ok(value),
+                        let (result, statuses) = match cached {
+                            Some(value) => (
+                                Ok::<_, SourceError>((value.releases, value.note)),
+                                value.statuses,
+                            ),
                             None => {
                                 let mut titles = titles;
                                 titles.extend(airtime::cached_titles(subject_id));
@@ -2375,7 +2417,7 @@ fn spawn(events: Arc<Mutex<Vec<Event>>>, mut worker: SourceWorker) -> Sender<Com
                                     titles: normalize_titles(titles),
                                 };
                                 let providers = worker.collect_providers(enabled, scope);
-                                let outcome = if providers.is_empty() {
+                                let (outcome, statuses) = if providers.is_empty() {
                                     let note = match scope {
                                         SearchScope::All => "没有启用任何资源站，请在设置中开启",
                                         SearchScope::Bt => "没有启用 BT 资源站，请在设置中开启",
@@ -2383,7 +2425,10 @@ fn spawn(events: Arc<Mutex<Vec<Event>>>, mut worker: SourceWorker) -> Sender<Com
                                             "没有启用流媒体源，请先在扩展源中导入或启用"
                                         }
                                     };
-                                    Ok::<_, SourceError>((Vec::new(), Some(note.to_owned())))
+                                    (
+                                        Ok::<_, SourceError>((Vec::new(), Some(note.to_owned()))),
+                                        Vec::new(),
+                                    )
                                 } else {
                                     let progress =
                                         |releases: Vec<Release>, completed: usize, total: usize| {
@@ -2399,13 +2444,14 @@ fn spawn(events: Arc<Mutex<Vec<Event>>>, mut worker: SourceWorker) -> Sender<Com
                                                 },
                                             );
                                         };
-                                    Sources::from_providers(providers)
-                                        .search_with_progress(&query, &progress)
-                                        .map(|outcome| {
-                                            let mut releases = outcome.releases;
-                                            releases.truncate(RESULT_LIMIT);
-                                            (releases, outcome.note)
-                                        })
+                                    let (outcome, statuses) = Sources::from_providers(providers)
+                                        .search_with_progress_and_status(&query, &progress);
+                                    let outcome = outcome.map(|outcome| {
+                                        let mut releases = outcome.releases;
+                                        releases.truncate(RESULT_LIMIT);
+                                        (releases, outcome.note)
+                                    });
+                                    (outcome, statuses)
                                 };
                                 if let Ok(value) = &outcome {
                                     if cache.len() >= CACHE_LIMIT {
@@ -2417,9 +2463,19 @@ fn spawn(events: Arc<Mutex<Vec<Event>>>, mut worker: SourceWorker) -> Sender<Com
                                             cache.remove(&oldest);
                                         }
                                     }
-                                    cache.insert(key, (Instant::now(), value.clone()));
+                                    cache.insert(
+                                        key,
+                                        (
+                                            Instant::now(),
+                                            CachedSearch {
+                                                releases: value.0.clone(),
+                                                note: value.1.clone(),
+                                                statuses: statuses.clone(),
+                                            },
+                                        ),
+                                    );
                                 }
-                                outcome
+                                (outcome, statuses)
                             }
                         };
 
@@ -2429,12 +2485,14 @@ fn spawn(events: Arc<Mutex<Vec<Event>>>, mut worker: SourceWorker) -> Sender<Com
                                 releases: Some(releases),
                                 note,
                                 error: None,
+                                statuses,
                             },
                             Err(error) => Event::Search {
                                 generation,
                                 releases: None,
                                 note: None,
                                 error: Some(error.message()),
+                                statuses,
                             },
                         };
                         push(&events, event);
@@ -3169,6 +3227,51 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(names.contains(&"One"));
         assert!(names.contains(&"Two"));
+    }
+
+    #[test]
+    fn source_statuses_json_maps_every_status_kind() {
+        let statuses = vec![
+            SourceStatus {
+                name: "A".to_owned(),
+                kind: SourceStatusKind::Found,
+                detail: String::new(),
+            },
+            SourceStatus {
+                name: "B".to_owned(),
+                kind: SourceStatusKind::Empty,
+                detail: "没有找到".to_owned(),
+            },
+            SourceStatus {
+                name: "C".to_owned(),
+                kind: SourceStatusKind::NeedsVerification,
+                detail: "该来源需要浏览器验证".to_owned(),
+            },
+            SourceStatus {
+                name: "D".to_owned(),
+                kind: SourceStatusKind::Timeout,
+                detail: "搜索超时".to_owned(),
+            },
+            SourceStatus {
+                name: "E".to_owned(),
+                kind: SourceStatusKind::Failed,
+                detail: "请求失败".to_owned(),
+            },
+        ];
+        let text = source_statuses_json(&statuses).to_string();
+        let parsed: serde_json::Value = serde_json::from_str(&text).expect("status json");
+        let kinds = parsed
+            .as_array()
+            .expect("array")
+            .iter()
+            .map(|item| item["kind"].as_str().unwrap_or_default())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            kinds,
+            vec!["found", "empty", "needsVerification", "timeout", "failed"]
+        );
+        assert_eq!(parsed[2]["name"], "C");
+        assert_eq!(parsed[2]["detail"], "该来源需要浏览器验证");
     }
 
     #[test]

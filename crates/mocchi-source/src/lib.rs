@@ -26,7 +26,7 @@ pub mod subscription;
 mod title;
 pub mod webselector;
 
-pub use aggregate::{SourceProviders, Sources};
+pub use aggregate::{SourceProviders, SourceStatus, SourceStatusKind, Sources};
 pub use anibt::{AniBt, AniBtConfig, Provider, SearchOutcome};
 pub use animegarden::{AnimeGarden, AnimeGardenConfig};
 pub use error::SourceError;

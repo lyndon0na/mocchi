@@ -85,6 +85,23 @@ impl SourceProviders {
     }
 }
 
+/// 单个资源站在一次搜索中的结果状态，供界面展示不可用 / 需要验证的来源。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceStatusKind {
+    Found,
+    Empty,
+    NeedsVerification,
+    Timeout,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceStatus {
+    pub name: String,
+    pub kind: SourceStatusKind,
+    pub detail: String,
+}
+
 /// 六个搜源站的独立开关。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SourceProviders {
@@ -130,19 +147,33 @@ impl Sources {
         query: &SourceQuery,
         progress: &(dyn Fn(Vec<Release>, usize, usize) + Sync),
     ) -> Result<SearchOutcome, SourceError> {
-        self.search_inner(query, Some(progress))
+        self.search_report(query, Some(progress)).0
     }
 
-    fn search_inner(
+    /// 与 `search_with_progress` 相同，同时返回每个资源站的状态。
+    ///
+    /// 状态即使在某站失败时也会保留，界面据此展示未找到、超时或需要验证的来源。
+    pub fn search_with_progress_and_status(
+        &self,
+        query: &SourceQuery,
+        progress: &(dyn Fn(Vec<Release>, usize, usize) + Sync),
+    ) -> (Result<SearchOutcome, SourceError>, Vec<SourceStatus>) {
+        self.search_report(query, Some(progress))
+    }
+
+    fn search_report(
         &self,
         query: &SourceQuery,
         progress: Option<&(dyn Fn(Vec<Release>, usize, usize) + Sync)>,
-    ) -> Result<SearchOutcome, SourceError> {
+    ) -> (Result<SearchOutcome, SourceError>, Vec<SourceStatus>) {
         if self.providers.is_empty() {
-            return Ok(SearchOutcome {
-                releases: Vec::new(),
-                note: Some("没有启用任何资源站，请在设置中开启".to_owned()),
-            });
+            return (
+                Ok(SearchOutcome {
+                    releases: Vec::new(),
+                    note: Some("没有启用任何资源站，请在设置中开启".to_owned()),
+                }),
+                Vec::new(),
+            );
         }
         let deadline = Instant::now() + self.budget;
         let total = self.providers.len();
@@ -196,6 +227,8 @@ impl Sources {
         let mut notes = Vec::new();
         let mut failed = Vec::new();
         let mut timed_out = Vec::new();
+        let mut verification = Vec::new();
+        let mut statuses = Vec::new();
         let mut first_error = None;
         let mut success_count = 0;
 
@@ -203,6 +236,8 @@ impl Sources {
             match joined {
                 Ok(Ok(outcome)) => {
                     success_count += 1;
+                    let has_releases = !outcome.releases.is_empty();
+                    let status_detail = outcome.note.clone().unwrap_or_default();
                     if let Some(note) = outcome.note {
                         let note = note.trim().to_owned();
                         if !note.is_empty() && note != "没有找到本集资源" && !notes.contains(&note)
@@ -210,13 +245,39 @@ impl Sources {
                             notes.push(note);
                         }
                     }
+                    statuses.push(SourceStatus {
+                        name,
+                        kind: if has_releases {
+                            SourceStatusKind::Found
+                        } else {
+                            SourceStatusKind::Empty
+                        },
+                        detail: status_detail,
+                    });
                     releases.extend(outcome.releases);
                 }
                 Ok(Err(error)) => {
-                    if matches!(error, SourceError::Timeout) {
-                        timed_out.push(name);
+                    if error.requires_verification() {
+                        verification.push(name.clone());
+                        statuses.push(SourceStatus {
+                            name,
+                            kind: SourceStatusKind::NeedsVerification,
+                            detail: "该来源需要浏览器验证".to_owned(),
+                        });
+                    } else if matches!(error, SourceError::Timeout) {
+                        timed_out.push(name.clone());
+                        statuses.push(SourceStatus {
+                            name,
+                            kind: SourceStatusKind::Timeout,
+                            detail: "搜索超时".to_owned(),
+                        });
                     } else {
-                        failed.push(name);
+                        failed.push(name.clone());
+                        statuses.push(SourceStatus {
+                            name,
+                            kind: SourceStatusKind::Failed,
+                            detail: error.message(),
+                        });
                     }
                     if first_error.is_none() {
                         first_error = Some(error);
@@ -226,14 +287,22 @@ impl Sources {
                     if first_error.is_none() {
                         first_error = Some(SourceError::Network("资源搜索线程异常退出".to_owned()));
                     }
-                    failed.push(name);
+                    failed.push(name.clone());
+                    statuses.push(SourceStatus {
+                        name,
+                        kind: SourceStatusKind::Failed,
+                        detail: "资源搜索线程异常退出".to_owned(),
+                    });
                 }
             }
         }
 
         if success_count == 0 {
-            return Err(first_error
-                .unwrap_or_else(|| SourceError::Network("所有资源站点都不可用".to_owned())));
+            return (
+                Err(first_error
+                    .unwrap_or_else(|| SourceError::Network("所有资源站点都不可用".to_owned()))),
+                statuses,
+            );
         }
 
         let mut releases = merge_releases(releases);
@@ -257,6 +326,9 @@ impl Sources {
             notes.retain(|note| !note.contains("没有单集发布"));
         }
 
+        if !verification.is_empty() {
+            notes.push(format!("{} 需要浏览器验证", verification.join("、")));
+        }
         if !failed.is_empty() {
             notes.push(format!(
                 "{} 搜索失败，已显示其他站点结果",
@@ -274,16 +346,19 @@ impl Sources {
             notes.push("没有找到本集资源".to_owned());
         }
 
-        Ok(SearchOutcome {
-            releases,
-            note: (!notes.is_empty()).then(|| notes.join("；")),
-        })
+        (
+            Ok(SearchOutcome {
+                releases,
+                note: (!notes.is_empty()).then(|| notes.join("；")),
+            }),
+            statuses,
+        )
     }
 }
 
 impl Provider for Sources {
     fn search(&self, query: &SourceQuery) -> Result<SearchOutcome, SourceError> {
-        self.search_inner(query, None)
+        self.search_report(query, None).0
     }
 
     fn magnet(&self, release: &Release) -> Result<String, SourceError> {
@@ -611,6 +686,59 @@ mod tests {
 
         assert_eq!(outcome.releases.len(), 1);
         assert!(outcome.note.expect("note").contains("B 搜索失败"));
+    }
+
+    #[test]
+    fn exposes_statuses_and_verification_note_when_a_site_needs_captcha() {
+        let (outcome, statuses) = sources(vec![
+            (
+                "A",
+                Box::new(Fake(Ok(SearchOutcome {
+                    releases: vec![release("0123456789abcdef0123456789abcdef01234567", "Show")],
+                    note: None,
+                }))),
+            ),
+            (
+                "B",
+                Box::new(Fake(Err(SourceError::Parse(
+                    "该 Kazumi 规则需要浏览器验证（验证码 / 反爬），Mocchi 不支持 WebView 自动验证"
+                        .to_owned(),
+                )))),
+            ),
+        ])
+        .search_with_progress_and_status(&query(), &|_, _, _| {});
+
+        let outcome = outcome.expect("search");
+        assert_eq!(outcome.releases.len(), 1);
+        assert!(outcome.note.expect("note").contains("B 需要浏览器验证"));
+        assert_eq!(statuses.len(), 2);
+        assert_eq!(statuses[0].kind, SourceStatusKind::Found);
+        assert_eq!(statuses[1].name, "B");
+        assert_eq!(statuses[1].kind, SourceStatusKind::NeedsVerification);
+    }
+
+    #[test]
+    fn reports_status_for_every_provider_even_when_all_fail() {
+        let (result, statuses) = sources(vec![
+            (
+                "A",
+                Box::new(Fake(Err(SourceError::Network("offline".to_owned())))),
+            ),
+            ("B", Box::new(Fake(Err(SourceError::Timeout)))),
+            (
+                "C",
+                Box::new(Fake(Err(SourceError::Parse(
+                    "该 Kazumi 规则需要浏览器验证".to_owned(),
+                )))),
+            ),
+        ])
+        .search_with_progress_and_status(&query(), &|_, _, _| {});
+
+        assert!(result.is_err());
+        assert_eq!(statuses.len(), 3);
+        assert_eq!(statuses[0].kind, SourceStatusKind::Failed);
+        assert_eq!(statuses[1].kind, SourceStatusKind::Timeout);
+        assert_eq!(statuses[2].kind, SourceStatusKind::NeedsVerification);
     }
 
     #[test]

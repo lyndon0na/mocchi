@@ -17,6 +17,7 @@ Rectangle {
     property bool usePlayContext: false
     property var bangumi: null
     property var sources: []
+    property var sourceStatuses: []
     property bool searchBusy: false
     property bool searchFailed: false
     property string searchMessage: ""
@@ -24,7 +25,9 @@ Rectangle {
     // 资源模式：选集列表临时被候选资源列表覆盖，选完自动回到选集。
     property bool sourceMode: false
     readonly property bool gridMode: backend ? !!backend.episodeGrid : false
-    readonly property var sourceRows: buildSourceRows(sources)
+    readonly property var sourceIssueRows: buildSourceIssues(sourceStatuses)
+    readonly property int sourceIssueCount: sourceIssueRows.length
+    readonly property var sourceRows: buildSourceRows(sources, sourceIssueRows)
     readonly property var activeSource: {
         if (!Array.isArray(sources))
             return null
@@ -46,26 +49,43 @@ Rectangle {
         return (channel.length > 0 ? group + " / " + channel : group) + unavailable
     }
     readonly property string sourceCountText: {
-        if (!Array.isArray(sources) || sources.length === 0)
+        if ((!Array.isArray(sources) || sources.length === 0)
+                && sourceIssueRows.length === 0)
             return ""
         var seen = {}
+        var seenNames = {}
         var sourceCount = 0
         var lineCount = 0
-        for (var i = 0; i < sources.length; ++i) {
-            var item = sources[i]
-            if (!item)
-                continue
-            lineCount++
-            var groupKey = String(item.groupKey || "").trim()
-            if (groupKey.length === 0) {
-                sourceCount++
-            } else if (!seen[groupKey]) {
-                seen[groupKey] = true
-                sourceCount++
+        if (Array.isArray(sources)) {
+            for (var i = 0; i < sources.length; ++i) {
+                var item = sources[i]
+                if (!item)
+                    continue
+                lineCount++
+                var groupKey = String(item.groupKey || "").trim()
+                var name = String(item.groupLabel || item.label || "").trim()
+                if (groupKey.length === 0) {
+                    sourceCount++
+                    if (name.length > 0)
+                        seenNames[name] = true
+                } else if (!seen[groupKey]) {
+                    seen[groupKey] = true
+                    sourceCount++
+                    if (name.length > 0)
+                        seenNames[name] = true
+                }
             }
         }
+        for (var j = 0; j < sourceIssueRows.length; ++j) {
+            var issueName = String(sourceIssueRows[j].label || "").trim()
+            if (issueName.length === 0 || seenNames[issueName])
+                continue
+            seenNames[issueName] = true
+            sourceCount++
+        }
         return lineCount > 0
-            ? sourceCount + " 个来源 · " + lineCount + " 条线路" : ""
+            ? sourceCount + " 个来源 · " + lineCount + " 条线路"
+            : sourceCount + " 个来源"
     }
     readonly property color sourceCardBg: theme
         ? Qt.rgba(theme.textPrimary.r, theme.textPrimary.g,
@@ -1159,7 +1179,8 @@ Rectangle {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
-                visible: panel.sources.length === 0 || panel.searchBusy
+                visible: panel.searchBusy
+                    || (panel.sources.length === 0 && panel.sourceIssueCount === 0)
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
                 text: panel.searchBusy
@@ -1180,7 +1201,8 @@ Rectangle {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.rightMargin: panel.theme ? panel.theme.gapMd : 12
-                visible: panel.sources.length > 0 && !panel.searchBusy
+                visible: (panel.sources.length > 0 || panel.sourceIssueCount > 0)
+                    && !panel.searchBusy
                 color: panel.sourceCardBg
                 radius: panel.theme ? panel.theme.radiusSurface : 8
                 border.width: 1
@@ -1211,18 +1233,21 @@ Rectangle {
                         required property var modelData
 
                         readonly property bool group: modelData.rowType === "group"
+                        readonly property bool issue: modelData.rowType === "issue"
                         readonly property bool activeGroup: group
                             && !!modelData.activeGroup
                         readonly property string subjectUrl: group
                             ? panel.sourcePageUrl(modelData.subjectUrl) : ""
                         readonly property bool hasSubjectUrl: subjectUrl.length > 0
-                        readonly property bool active: !group && !!modelData.active
-                        readonly property bool failed: !group && !!modelData.failed
+                        readonly property bool active: !group && !issue
+                            && !!modelData.active
+                        readonly property bool failed: !group && !issue
+                            && !!modelData.failed
                         readonly property bool showDivider: !!modelData.divider
                         readonly property real groupHeight:
                             10 + groupHeader.height + 7 + lineFlow.height + 10
                         readonly property real contentHeight:
-                            group ? groupHeight : 54
+                            group ? groupHeight : (issue ? 58 : 54)
                         readonly property real chipMaxWidth:
                             Math.max(0, width - 38 - 12)
 
@@ -1422,7 +1447,7 @@ Rectangle {
                                             hPadding * 2
                                             + (selected
                                                 ? checkSize + itemGap : 0)
-                                            + Math.ceil(chipTextMetrics.width)
+                                            + Math.ceil(chipTextMetrics.width) + 4
                                             + (failed
                                                 ? itemGap + Math.ceil(
                                                     chipFailedMetrics.width)
@@ -1554,10 +1579,117 @@ Rectangle {
                         }
 
                         Item {
+                            id: issueRow
+                            objectName: sourceRow.issue ? "sourceIssueRow" : ""
+                            width: parent.width
+                            height: sourceRow.contentHeight
+                            visible: sourceRow.issue
+
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: sourceRow.issue
+                                ? String(sourceRow.modelData.label || "")
+                                    + "，" + String(
+                                        sourceRow.modelData.statusText || "")
+                                : ""
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 18
+                                anchors.rightMargin: 12
+                                spacing: 8
+
+                                Rectangle {
+                                    Layout.preferredWidth: 6
+                                    Layout.preferredHeight: 6
+                                    Layout.alignment: Qt.AlignVCenter
+                                    radius: 3
+                                    color: !panel.theme ? "transparent"
+                                        : (sourceRow.modelData.kind
+                                                === "needsVerification"
+                                            ? panel.theme.accent
+                                            : (sourceRow.modelData.kind
+                                                    === "empty"
+                                                ? panel.theme.textMuted
+                                                : panel.theme.danger))
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Layout.alignment: Qt.AlignVCenter
+                                    spacing: 1
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: sourceRow.modelData.label || ""
+                                        color: panel.theme
+                                            ? panel.theme.textSecondary
+                                            : "transparent"
+                                        font.pixelSize: panel.theme
+                                            ? panel.theme.fontMeta : 12
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        visible: text.length > 0
+                                        text: sourceRow.modelData.detail || ""
+                                        color: panel.theme
+                                            ? panel.theme.textMuted
+                                            : "transparent"
+                                        font.pixelSize: panel.theme
+                                            ? panel.theme.fontCaption : 11
+                                        elide: Text.ElideRight
+                                    }
+                                }
+
+                                Rectangle {
+                                    Layout.alignment: Qt.AlignVCenter
+                                    implicitWidth: issueBadgeText.implicitWidth + 14
+                                    implicitHeight: 22
+                                    radius: 6
+                                    color: sourceRow.modelData.kind
+                                            === "needsVerification"
+                                        ? (panel.theme
+                                            ? panel.theme.selected : "transparent")
+                                        : (panel.theme
+                                            ? panel.theme.chipSurface : "transparent")
+                                    border.width: 1
+                                    border.color: sourceRow.modelData.kind
+                                            === "needsVerification"
+                                        ? (panel.theme ? Qt.rgba(
+                                            panel.theme.accent.r,
+                                            panel.theme.accent.g,
+                                            panel.theme.accent.b, 0.36)
+                                            : "transparent")
+                                        : (panel.theme
+                                            ? panel.theme.hairline : "transparent")
+
+                                    Label {
+                                        id: issueBadgeText
+                                        anchors.centerIn: parent
+                                        text: sourceRow.modelData.statusText || ""
+                                        color: sourceRow.modelData.kind
+                                                === "needsVerification"
+                                            ? (panel.theme
+                                                ? panel.theme.accentText
+                                                : "transparent")
+                                            : (panel.theme
+                                                ? panel.theme.textSecondary
+                                                : "transparent")
+                                        font.pixelSize: panel.theme
+                                            ? panel.theme.fontCaption : 11
+                                        font.bold: sourceRow.modelData.kind
+                                            === "needsVerification"
+                                    }
+                                }
+                            }
+                        }
+
+                        Item {
                             id: flatRow
                             width: parent.width
                             height: 54
-                            visible: !sourceRow.group
+                            visible: !sourceRow.group && !sourceRow.issue
 
                             Rectangle {
                                 anchors.fill: parent
@@ -1696,9 +1828,46 @@ Rectangle {
         }
     }
 
-    function buildSourceRows(items) {
-        if (!Array.isArray(items))
+    function sourceStatusLabel(kind) {
+        if (kind === "needsVerification")
+            return "需验证"
+        if (kind === "empty")
+            return "未找到"
+        if (kind === "timeout")
+            return "超时"
+        return "失败"
+    }
+
+    function buildSourceIssues(statuses) {
+        if (!Array.isArray(statuses))
             return []
+        var issues = []
+        for (var i = 0; i < statuses.length; ++i) {
+            var item = statuses[i]
+            if (!item)
+                continue
+            var kind = String(item.kind || "")
+            var name = String(item.name || "").trim()
+            if (kind.length === 0 || kind === "found" || name.length === 0)
+                continue
+            issues.push({
+                rowType: "issue",
+                rowKey: "issue:" + name,
+                label: name,
+                kind: kind,
+                detail: String(item.detail || ""),
+                statusText: sourceStatusLabel(kind),
+                active: false,
+                failed: false,
+                index: -1
+            })
+        }
+        return issues
+    }
+
+    function buildSourceRows(items, issues) {
+        if (!Array.isArray(items))
+            items = []
         var entries = []
         var groups = {}
         for (var i = 0; i < items.length; ++i) {
@@ -1759,6 +1928,15 @@ Rectangle {
                 entry.count = entry.children.length
             entry.divider = e < entries.length - 1
             rows.push(entry)
+        }
+        if (Array.isArray(issues)) {
+            for (var issueIndex = 0; issueIndex < issues.length; ++issueIndex) {
+                var issue = issues[issueIndex]
+                if (!issue)
+                    continue
+                issue.divider = issueIndex < issues.length - 1
+                rows.push(issue)
+            }
         }
         return rows
     }
