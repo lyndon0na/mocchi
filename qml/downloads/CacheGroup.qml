@@ -350,7 +350,7 @@ Rectangle {
                     id: rowHover
                 }
 
-                Label {
+                ElidedLabel {
                     x: group.sideMargin
                     width: group.episodeColumnWidth
                     height: parent.height
@@ -373,7 +373,7 @@ Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 2
 
-                        Label {
+                        ElidedLabel {
                             Layout.fillWidth: true
                             text: modelData.file_name
                             color: group.theme.textPrimary
@@ -381,17 +381,9 @@ Rectangle {
                             font.bold: true
                             elide: Text.ElideRight
                             maximumLineCount: 1
-
-                            HoverHandler {
-                                id: titleHover
-                            }
-
-                            ToolTip.text: modelData.file_name
-                            ToolTip.delay: 650
-                            ToolTip.visible: titleHover.hovered
                         }
 
-                        Label {
+                        ElidedLabel {
                             Layout.fillWidth: true
                             text: group.fileDetail(modelData)
                             color: group.theme.textMuted
@@ -432,7 +424,7 @@ Rectangle {
                     verticalAlignment: Text.AlignVCenter
                 }
 
-                Label {
+                ElidedLabel {
                     x: group.statusColumnX
                     width: group.statusColumnWidth
                     height: parent.height
@@ -443,18 +435,12 @@ Rectangle {
                     elide: Text.ElideRight
                     maximumLineCount: 1
                     verticalAlignment: Text.AlignVCenter
-
-                    HoverHandler {
-                        id: statusHover
-                    }
-
-                    ToolTip.text: modelData.seeding
-                                  ? group.seedDiagnostics(modelData)
-                                    + " · " + group.peerText(modelData.peers,
-                                                             modelData.leechers)
-                                  : ""
-                    ToolTip.delay: 650
-                    ToolTip.visible: statusHover.hovered && modelData.seeding
+                    tooltipText: modelData.seeding
+                        ? text + " · " + group.seedDiagnostics(modelData)
+                            + " · " + group.peerText(modelData.peers,
+                                                     modelData.leechers)
+                        : text
+                    tooltipAlways: modelData.seeding
                 }
 
                 RowLayout {
@@ -524,7 +510,7 @@ Rectangle {
             Layout.rightMargin: group.theme.gapMd
             spacing: group.theme.gapSm
 
-            Label {
+            ElidedLabel {
                 text: group.fileItems.length + " 个文件 · "
                       + group.formatBytes(group.item ? group.item.total_bytes : 0)
                 color: group.theme.textMuted
@@ -534,7 +520,7 @@ Rectangle {
 
             Item { Layout.fillWidth: true }
 
-            Label {
+            ElidedLabel {
                 text: group.footerTransferText()
                 visible: text.length > 0
                 color: group.theme.textSecondary
@@ -657,7 +643,7 @@ Rectangle {
         contentItem: ColumnLayout {
             spacing: group.theme.gapMd
 
-            Label {
+            ElidedLabel {
                 Layout.fillWidth: true
                 text: group.pendingDelete ? group.pendingDelete.file_name : ""
                 color: group.theme.textPrimary

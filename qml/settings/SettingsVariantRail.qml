@@ -155,7 +155,7 @@ Item {
                     font.bold: true
                 }
 
-                Label {
+                ElidedLabel {
                     Layout.fillWidth: true
                     text: "更改即时生效并自动保存"
                     color: root.theme.textMuted
@@ -262,7 +262,7 @@ Item {
                                     }
                                 }
 
-                                Label {
+                                ElidedLabel {
                                     Layout.fillWidth: true
                                     Layout.alignment: Qt.AlignVCenter
                                     text: navItem.modelData.label

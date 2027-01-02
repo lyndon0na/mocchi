@@ -271,7 +271,7 @@ Rectangle {
                     }
                 }
 
-                Label {
+                ElidedLabel {
                     Layout.fillWidth: true
                     text: row.displayTitle()
                     color: row.theme.textPrimary
@@ -282,7 +282,7 @@ Rectangle {
                 }
             }
 
-            Label {
+            ElidedLabel {
                 Layout.fillWidth: true
                 text: row.subtitleText()
                 visible: text.length > 0
@@ -318,7 +318,7 @@ Rectangle {
                 }
             }
 
-            Label {
+            ElidedLabel {
                 Layout.fillWidth: true
                 text: row.statusText()
                 color: row.item && row.item.status === "failed"
@@ -326,18 +326,11 @@ Rectangle {
                 font.pixelSize: row.theme.fontMeta
                 elide: Text.ElideRight
                 maximumLineCount: 1
-
-                HoverHandler {
-                    id: statusHover
-                }
-
-                ToolTip.text: row.item && row.item.status === "seeding"
-                              ? row.seedDiagnostics(row.item) : ""
-                ToolTip.delay: 650
-                ToolTip.visible: statusHover.hovered
-                                 && row.item !== null
-                                 && row.item !== undefined
-                                 && row.item.status === "seeding"
+                tooltipText: row.item && row.item.status === "seeding"
+                    ? text + " · " + row.seedDiagnostics(row.item) : text
+                tooltipAlways: row.item !== null
+                    && row.item !== undefined
+                    && row.item.status === "seeding"
             }
         }
 

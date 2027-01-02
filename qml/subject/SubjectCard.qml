@@ -359,7 +359,7 @@ Item {
             }
         }
 
-        Label {
+        ElidedLabel {
             id: titleLabel
             width: parent.width
             text: card.item.title || ""
@@ -374,7 +374,7 @@ Item {
             elide: Text.ElideRight
         }
 
-        Label {
+        ElidedLabel {
             width: parent.width
             visible: !card.showMeta && card.infoText.length > 0
             text: card.infoText
@@ -389,7 +389,7 @@ Item {
             visible: card.showMeta
             spacing: theme.gapSm
 
-            Label {
+            ElidedLabel {
                 Layout.fillWidth: true
                 text: {
                     var total = card.item.eps || 0

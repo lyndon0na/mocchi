@@ -21,7 +21,7 @@ Rectangle {
         anchors.rightMargin: theme.gapSm
         spacing: theme.gapSm
 
-        Label {
+        ElidedLabel {
             Layout.fillWidth: true
             text: banner.text
             color: theme.danger

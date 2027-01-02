@@ -273,7 +273,7 @@ Item {
                                 }
                             }
 
-                            Label {
+                            ElidedLabel {
                                 id: subscriptionUrlLabel
                                 Layout.fillWidth: true
                                 Layout.alignment: Qt.AlignVCenter
@@ -319,7 +319,7 @@ Item {
                             Layout.fillWidth: true
                             spacing: 4
 
-                            Label {
+                            ElidedLabel {
                                 Layout.fillWidth: true
                                 Layout.alignment: Qt.AlignVCenter
                                 text: String(
@@ -329,14 +329,6 @@ Item {
                                 font.pixelSize: root.theme
                                     ? root.theme.fontCaption : 11
                                 elide: Text.ElideMiddle
-
-                                HoverHandler {
-                                    id: subscriptionUrlHover
-                                }
-
-                                ToolTip.visible: subscriptionUrlHover.hovered
-                                    && subscriptionUrlLabel.text.length > 0
-                                ToolTip.text: subscriptionUrlLabel.text
                             }
 
                             KFlatButton {
@@ -455,7 +447,7 @@ Item {
                                     }
                                 }
 
-                                Label {
+                                ElidedLabel {
                                     Layout.fillWidth: true
                                     Layout.alignment: Qt.AlignVCenter
                                     text: String(
@@ -497,7 +489,7 @@ Item {
                                 restoreMode: Binding.RestoreNone
                             }
 
-                            Label {
+                            ElidedLabel {
                                 Layout.fillWidth: true
                                 text: String(sourceCard.sourceData.factory_id
                                              || "Animeko")
@@ -514,7 +506,7 @@ Item {
                                 elide: Text.ElideRight
                             }
 
-                            Label {
+                            ElidedLabel {
                                 Layout.fillWidth: true
                                 visible: sourceCard.descriptionText.length > 0
                                 text: sourceCard.descriptionText

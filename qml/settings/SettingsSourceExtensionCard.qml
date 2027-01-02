@@ -185,7 +185,7 @@ Rectangle {
                 spacing: 6
                 opacity: root.dimmed ? 0.62 : 1.0
 
-                Label {
+                ElidedLabel {
                     Layout.fillWidth: true
                     Layout.alignment: Qt.AlignVCenter
                     text: root.titleText
@@ -196,7 +196,7 @@ Rectangle {
                 }
             }
 
-            Label {
+            ElidedLabel {
                 Layout.fillWidth: true
                 text: root.summaryText
                 color: root.configured
@@ -207,7 +207,7 @@ Rectangle {
                 opacity: root.dimmed ? 0.62 : 1.0
             }
 
-            Label {
+            ElidedLabel {
                 Layout.fillWidth: true
                 visible: root.errorSummary.length > 0
                 text: root.errorSummary

@@ -148,7 +148,7 @@ Rectangle {
                     font.pixelSize: metaSize
                 }
 
-                Label {
+                ElidedLabel {
                     Layout.fillWidth: true
                     Layout.alignment: Qt.AlignVCenter
                     visible: text.length > 0

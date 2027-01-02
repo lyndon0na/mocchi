@@ -108,9 +108,20 @@ Rectangle {
     radius: nav.theme ? nav.theme.radiusControl : 4
     color: nav.selected
            ? nav.theme.selected
-           : (pointer.containsMouse ? nav.theme.hover : "transparent")
+           : (hover.hovered ? nav.theme.hover : "transparent")
     border.width: nav.selected ? 1 : 0
     border.color: nav.selected ? nav.theme.accent : "transparent"
+
+    HoverHandler {
+        id: hover
+        cursorShape: Qt.PointingHandCursor
+    }
+
+    MouseArea {
+        id: pointer
+        anchors.fill: parent
+        onClicked: nav.clicked()
+    }
 
     Behavior on color {
         ColorAnimation {
@@ -140,7 +151,7 @@ Rectangle {
             Layout.fillWidth: true
             spacing: 1
 
-            Label {
+            ElidedLabel {
                 Layout.fillWidth: true
                 text: nav.item && nav.item.title ? nav.item.title : "未命名番剧"
                 color: nav.theme.textPrimary
@@ -150,7 +161,7 @@ Rectangle {
                 maximumLineCount: 1
             }
 
-            Label {
+            ElidedLabel {
                 Layout.fillWidth: true
                 text: nav.item
                       ? nav.entries().length + " 集 · "
@@ -162,7 +173,7 @@ Rectangle {
                 maximumLineCount: 1
             }
 
-            Label {
+            ElidedLabel {
                 Layout.fillWidth: true
                 text: nav.statusText()
                 visible: text.length > 0
@@ -172,13 +183,5 @@ Rectangle {
                 maximumLineCount: 1
             }
         }
-    }
-
-    MouseArea {
-        id: pointer
-        anchors.fill: parent
-        hoverEnabled: true
-        cursorShape: Qt.PointingHandCursor
-        onClicked: nav.clicked()
     }
 }

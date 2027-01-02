@@ -45,7 +45,7 @@ Button {
         opacity: chip.enabled ? 1.0 : 0.55
     }
 
-    contentItem: Text {
+    contentItem: ElidedText {
         text: chip.text
         color: chip.selected
             ? (chip.theme ? chip.theme.accentText : chip.palette.highlightedText)

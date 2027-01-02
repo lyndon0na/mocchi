@@ -38,7 +38,7 @@ ColumnLayout {
             font.bold: true
         }
 
-        Label {
+        ElidedLabel {
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignVCenter
             visible: root.group && (root.group.hint || "").length > 0

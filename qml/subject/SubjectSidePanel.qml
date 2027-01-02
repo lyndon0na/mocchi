@@ -160,7 +160,7 @@ Item {
             width: parent.width
             spacing: 3
 
-            Text {
+            ElidedText {
                 width: parent.width
                 text: sidePanel.titleText
                 color: sidePanel.theme.textPrimary
@@ -172,7 +172,7 @@ Item {
                 elide: Text.ElideRight
             }
 
-            Text {
+            ElidedText {
                 width: parent.width
                 visible: text.length > 0
                 text: sidePanel.originalName
@@ -663,7 +663,7 @@ Item {
                         width: (infoGrid.width - infoGrid.columnSpacing) / 2
                         height: Math.max(infoKey.height, infoValue.height)
 
-                        Text {
+                        ElidedText {
                             id: infoKey
                             width: Math.min(52, parent.width * 0.42)
                             anchors.left: parent.left
@@ -674,7 +674,7 @@ Item {
                             elide: Text.ElideRight
                         }
 
-                        Text {
+                        ElidedText {
                             id: infoValue
                             anchors.left: infoKey.right
                             anchors.leftMargin: 5
@@ -686,13 +686,6 @@ Item {
                             font.pixelSize: 10
                             elide: Text.ElideRight
                         }
-
-                        HoverHandler {
-                            id: infoHover
-                        }
-
-                        ToolTip.visible: infoHover.hovered && infoValue.truncated
-                        ToolTip.text: modelData.value
                     }
                 }
             }

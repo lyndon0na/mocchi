@@ -1673,7 +1673,7 @@ Item {
             }
         }
 
-        Text {
+        ElidedText {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             visible: page.subject !== null
@@ -2079,7 +2079,7 @@ Item {
                                     }
                                 }
 
-                                Text {
+                                ElidedText {
                                     width: parent.width
                                     text: page.characterName(modelData)
                                     color: pageTheme.textPrimary
@@ -2089,7 +2089,7 @@ Item {
                                     elide: Text.ElideRight
                                 }
 
-                                Text {
+                                ElidedText {
                                     width: parent.width
                                     visible: text.length > 0
                                     text: page.characterCasts(modelData)

@@ -959,7 +959,7 @@ Item {
                                     }
                                 }
 
-                                Text {
+                                ElidedText {
                                     width: parent.width
                                     text: (dayHeader.modelData.today ? "今天 · " : "")
                                         + dayHeader.modelData.count + " 部"

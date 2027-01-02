@@ -643,7 +643,7 @@ Item {
                                     }
                                 }
 
-                                Text {
+                                ElidedText {
                                     width: parent.width
                                     text: mainRoot.characterName(modelData)
                                     color: mainRoot.theme.textPrimary
@@ -653,7 +653,7 @@ Item {
                                     elide: Text.ElideRight
                                 }
 
-                                Text {
+                                ElidedText {
                                     width: parent.width
                                     visible: text.length > 0
                                     text: mainRoot.characterCasts(modelData)
@@ -1007,7 +1007,7 @@ Item {
                 }
             }
 
-            Text {
+            ElidedText {
                 width: parent.width
                 text: shelfCard.item.title || shelfCard.item.name_cn
                     || shelfCard.item.name || ""
@@ -1017,7 +1017,7 @@ Item {
                 elide: Text.ElideRight
             }
 
-            Text {
+            ElidedText {
                 width: parent.width
                 text: shelfCard.metaText
                 color: shelfCard.theme.textMuted

@@ -30,7 +30,7 @@ Dialog {
     contentItem: ColumnLayout {
         spacing: dialog.theme.gapMd
 
-        Label {
+        ElidedLabel {
             Layout.fillWidth: true
             text: dialog.backend && dialog.backend.title.length > 0
                 ? dialog.backend.title
@@ -92,7 +92,7 @@ Dialog {
                     anchors.rightMargin: dialog.theme.gapMd
                     spacing: dialog.theme.gapMd
 
-                    Label {
+                    ElidedLabel {
                         Layout.preferredWidth: 96
                         text: row.modelData.episode > 0
                             ? "第 " + row.modelData.episode + " 集"
@@ -103,7 +103,7 @@ Dialog {
                         elide: Text.ElideRight
                     }
 
-                    Label {
+                    ElidedLabel {
                         Layout.fillWidth: true
                         text: row.modelData.name
                         color: dialog.theme.textSecondary

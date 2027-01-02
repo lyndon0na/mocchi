@@ -51,7 +51,7 @@ Rectangle {
                 }
             }
 
-            Label {
+            ElidedLabel {
                 Layout.fillWidth: true
                 Layout.alignment: Qt.AlignVCenter
                 text: root.title
@@ -82,7 +82,7 @@ Rectangle {
             restoreMode: Binding.RestoreNone
         }
 
-        Label {
+        ElidedLabel {
             Layout.fillWidth: true
             visible: root.meta.length > 0
             text: root.meta
@@ -96,7 +96,7 @@ Rectangle {
             visible: root.link.length > 0
             spacing: 4
 
-            Label {
+            ElidedLabel {
                 Layout.fillWidth: true
                 Layout.alignment: Qt.AlignVCenter
                 text: root.link
@@ -116,9 +116,6 @@ Rectangle {
                             Qt.openUrlExternally(root.link)
                     }
                 }
-
-                ToolTip.visible: linkMouse.containsMouse
-                ToolTip.text: root.link
             }
 
             KFlatButton {

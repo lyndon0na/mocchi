@@ -56,7 +56,7 @@ Button {
         }
     }
 
-    contentItem: Text {
+    contentItem: ElidedText {
         text: control.text
         color: control.variant === "primary"
             ? (control.theme ? control.theme.accentForeground : control.palette.highlightedText)

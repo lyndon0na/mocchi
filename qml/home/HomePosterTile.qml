@@ -182,7 +182,7 @@ Item {
         }
     }
 
-    Text {
+    ElidedText {
         id: titleLabel
         anchors.top: coverBox.bottom
         anchors.topMargin: 7
@@ -197,7 +197,7 @@ Item {
         maximumLineCount: 1
     }
 
-    Text {
+    ElidedText {
         anchors.top: titleLabel.bottom
         anchors.topMargin: 1
         width: parent.width

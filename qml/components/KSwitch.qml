@@ -14,7 +14,7 @@ Switch {
 
     implicitHeight: Math.max(30, label.implicitHeight)
 
-    contentItem: Text {
+    contentItem: ElidedText {
         id: label
 
         text: control.text

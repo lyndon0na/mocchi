@@ -22,7 +22,7 @@ T.TextField {
     hoverEnabled: true
     verticalAlignment: TextInput.AlignVCenter
 
-    Text {
+    ElidedText {
         id: placeholder
 
         x: control.leftPadding

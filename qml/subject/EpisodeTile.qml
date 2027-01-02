@@ -111,7 +111,8 @@ Rectangle {
         font.family: "monospace"
     }
 
-    Text {
+    ElidedText {
+        id: titleText
         x: 12
         y: tile.compact ? 31 : tile.imageHeight + 25
         width: tile.width - 44
@@ -180,5 +181,6 @@ Rectangle {
     }
 
     ToolTip.visible: hovered && tile.unaired
+        && !(titleText.hovered && titleText.truncated)
     ToolTip.text: "未开播"
 }

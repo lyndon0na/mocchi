@@ -14,7 +14,7 @@ T.ComboBox {
     focusPolicy: Qt.NoFocus
     hoverEnabled: true
 
-    contentItem: Text {
+    contentItem: ElidedText {
         text: control.displayText
         color: control.theme ? control.theme.textPrimary : control.palette.text
         font.pixelSize: control.font.pixelSize
@@ -93,7 +93,7 @@ T.ComboBox {
         bottomPadding: 0
         highlighted: control.highlightedIndex === option.index
 
-        contentItem: Text {
+        contentItem: ElidedText {
             text: control.textRole
                 ? (option.model[control.textRole] !== undefined
                     ? option.model[control.textRole] : "")

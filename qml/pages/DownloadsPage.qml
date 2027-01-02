@@ -151,7 +151,7 @@ Item {
                 color: theme.hairline
             }
 
-            Label {
+            ElidedLabel {
                 Layout.fillWidth: true
                 Layout.alignment: Qt.AlignVCenter
                 text: page.summaryText()
@@ -201,9 +201,20 @@ Item {
                     radius: theme.radiusControl
                     color: page.tasksSelected
                            ? theme.selected
-                           : (tasksPointer.containsMouse ? theme.hover : "transparent")
+                           : (tasksHover.hovered ? theme.hover : "transparent")
                     border.width: page.tasksSelected ? 1 : 0
                     border.color: page.tasksSelected ? theme.accent : "transparent"
+
+                    HoverHandler {
+                        id: tasksHover
+                        cursorShape: Qt.PointingHandCursor
+                    }
+
+                    MouseArea {
+                        id: tasksPointer
+                        anchors.fill: parent
+                        onClicked: page.selectedKey = "__tasks__"
+                    }
 
                     RowLayout {
                         anchors.fill: parent
@@ -230,7 +241,7 @@ Item {
                             Layout.fillWidth: true
                             spacing: 1
 
-                            Label {
+                            ElidedLabel {
                                 Layout.fillWidth: true
                                 text: "任务"
                                 color: theme.textPrimary
@@ -240,7 +251,7 @@ Item {
                                 maximumLineCount: 1
                             }
 
-                            Label {
+                            ElidedLabel {
                                 Layout.fillWidth: true
                                 text: page.taskNavMeta()
                                 color: theme.textMuted
@@ -249,14 +260,6 @@ Item {
                                 maximumLineCount: 1
                             }
                         }
-                    }
-
-                    MouseArea {
-                        id: tasksPointer
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: page.selectedKey = "__tasks__"
                     }
                 }
 

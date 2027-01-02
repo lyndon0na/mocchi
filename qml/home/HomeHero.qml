@@ -216,7 +216,7 @@ Item {
             Layout.alignment: Qt.AlignTop
             spacing: 0
 
-            Text {
+            ElidedText {
                 Layout.fillWidth: true
                 text: hero.titleText
                 color: hero.theme.textPrimary

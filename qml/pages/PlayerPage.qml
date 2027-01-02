@@ -1492,7 +1492,7 @@ Item {
                     }
                 }
 
-                Label {
+                ElidedLabel {
                     Layout.fillWidth: true
                     text: tile.title
                     color: tile.active || tile.done
@@ -1511,7 +1511,7 @@ Item {
                 }
             }
 
-            Label {
+            ElidedLabel {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 text: tile.detail
@@ -1551,6 +1551,16 @@ Item {
         property bool sectionHeader: false
         property bool nested: false
         readonly property bool hasIconSource: String(control.icon.source || "").length > 0
+        readonly property bool hasIcon: control.hasIconSource
+            || String(control.icon.name || "").length > 0
+        readonly property string displayText: control.elideText
+            ? itemMetrics.elidedText(control.text, Text.ElideRight,
+                Math.max(0, control.availableWidth
+                    - (control.hasIcon
+                        ? control.icon.width + control.spacing : 0)))
+            : control.text
+        readonly property bool textTruncated: control.elideText
+            && control.displayText !== control.text
 
         leftPadding: page.theme.gapSm + (nested ? 14 : 0)
         rightPadding: page.theme.gapSm
@@ -1563,24 +1573,27 @@ Item {
             font: control.font
         }
 
+        HoverHandler {
+            id: itemHover
+        }
+
+        ToolTip.visible: itemHover.hovered && control.textTruncated
+        ToolTip.text: control.text
+        ToolTip.delay: 500
+
         contentItem: IconLabel {
             spacing: control.spacing
             display: control.display
             icon.name: control.icon.name
             icon.source: control.icon.source
-            icon.width: control.hasIconSource || String(control.icon.name || "").length > 0
+            icon.width: control.hasIcon
                 ? (control.icon.width > 0 ? control.icon.width : 20) : 0
-            icon.height: control.hasIconSource || String(control.icon.name || "").length > 0
+            icon.height: control.hasIcon
                 ? (control.icon.height > 0 ? control.icon.height : 20) : 0
             icon.color: control.hasIconSource
                 ? "transparent"
                 : (control.enabled ? page.theme.mediaText : page.theme.mediaTextMuted)
-            text: control.elideText
-                ? itemMetrics.elidedText(control.text, Text.ElideRight,
-                    Math.max(0, control.availableWidth
-                        - ((control.icon.name || "").length > 0
-                            ? control.icon.width + control.spacing : 0)))
-                : control.text
+            text: control.displayText
             font.family: control.font.family
             font.pixelSize: control.sectionHeader
                 ? page.theme.fontCaption : control.font.pixelSize
@@ -1902,7 +1915,7 @@ Item {
                             Layout.fillWidth: true
                             spacing: 3
 
-                            Label {
+                            ElidedLabel {
                                 Layout.fillWidth: true
                                 text: page.loadingTitle
                                 color: page.theme.mediaText
@@ -1911,7 +1924,7 @@ Item {
                                 elide: Text.ElideRight
                             }
 
-                            Label {
+                            ElidedLabel {
                                 Layout.fillWidth: true
                                 text: page.loadingSubtitle
                                 visible: text.length > 0
@@ -2125,7 +2138,7 @@ Item {
                                             Layout.alignment: Qt.AlignVCenter
                                             spacing: 2
 
-                                            Label {
+                                            ElidedLabel {
                                                 Layout.fillWidth: true
                                                 text: candidateRow.label
                                                 color: candidateRow.active
@@ -2139,7 +2152,7 @@ Item {
                                                 elide: Text.ElideRight
                                             }
 
-                                            Label {
+                                            ElidedLabel {
                                                 Layout.fillWidth: true
                                                 visible: text.length > 0
                                                 text: candidateRow.title
@@ -2534,7 +2547,7 @@ Item {
                 Layout.fillWidth: true
                 spacing: 1
 
-                Label {
+                ElidedLabel {
                     width: parent.width
                     text: page.displayTitle
                     visible: text.length > 0
@@ -2544,7 +2557,7 @@ Item {
                     elide: Text.ElideRight
                 }
 
-                Label {
+                ElidedLabel {
                     width: parent.width
                     text: page.statusLine
                     visible: text.length > 0
@@ -3257,7 +3270,7 @@ Item {
                 Layout.fillWidth: true
                 spacing: 2
 
-                Label {
+                ElidedLabel {
                     Layout.fillWidth: true
                     text: page.pendingNext ? "即将播放 " + page.pendingNext.label : ""
                     color: page.theme.mediaText

@@ -51,7 +51,7 @@ Button {
         }
     }
 
-    contentItem: Text {
+    contentItem: ElidedText {
         text: tab.text
         color: tab.selected
             ? (tab.theme ? tab.theme.accentText : tab.palette.highlightedText)

@@ -833,6 +833,15 @@ Item {
 
                     HoverHandler {
                         id: optionHover
+                        cursorShape: Qt.PointingHandCursor
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: {
+                            page.sortMode = modelData.key
+                            sortPopup.close()
+                        }
                     }
 
                     RowLayout {
@@ -841,7 +850,7 @@ Item {
                         anchors.rightMargin: 10
                         spacing: 6
 
-                        Text {
+                        ElidedText {
                             Layout.fillWidth: true
                             text: modelData.label
                             color: page.sortMode === modelData.key
@@ -857,15 +866,6 @@ Item {
                             color: page.theme.accentText
                             font.pixelSize: page.theme.fontBody
                             font.bold: true
-                        }
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            page.sortMode = modelData.key
-                            sortPopup.close()
                         }
                     }
                 }

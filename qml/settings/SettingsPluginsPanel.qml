@@ -246,7 +246,7 @@ Item {
                                 }
                             }
 
-                            Label {
+                            ElidedLabel {
                                 Layout.fillWidth: true
                                 Layout.alignment: Qt.AlignVCenter
                                 text: String(subscriptionData.name || "Kazumi 订阅")
@@ -294,7 +294,7 @@ Item {
                             Layout.fillWidth: true
                             spacing: 4
 
-                            Label {
+                            ElidedLabel {
                                 Layout.fillWidth: true
                                 Layout.alignment: Qt.AlignVCenter
                                 text: subscriptionCard.urlText
@@ -303,14 +303,6 @@ Item {
                                 font.pixelSize: root.theme
                                     ? root.theme.fontCaption : 11
                                 elide: Text.ElideMiddle
-
-                                HoverHandler {
-                                    id: subscriptionUrlHover
-                                }
-
-                                ToolTip.visible: subscriptionUrlHover.hovered
-                                    && subscriptionCard.urlText.length > 0
-                                ToolTip.text: subscriptionCard.urlText
                             }
 
                             KFlatButton {
@@ -438,7 +430,7 @@ Item {
                                     }
                                 }
 
-                                Label {
+                                ElidedLabel {
                                     Layout.fillWidth: true
                                     Layout.alignment: Qt.AlignVCenter
                                     text: String(pluginCard.pluginData.name || "未命名规则")
@@ -475,7 +467,7 @@ Item {
                                 restoreMode: Binding.RestoreNone
                             }
 
-                            Label {
+                            ElidedLabel {
                                 Layout.fillWidth: true
                                 visible: metaText.length > 0
                                 text: metaText
@@ -490,7 +482,7 @@ Item {
                                 Layout.fillWidth: true
                                 spacing: 4
 
-                                Label {
+                                ElidedLabel {
                                     id: urlLabel
                                     Layout.fillWidth: true
                                     Layout.alignment: Qt.AlignVCenter
@@ -500,14 +492,6 @@ Item {
                                     font.pixelSize: root.theme
                                         ? root.theme.fontCaption : 11
                                     elide: Text.ElideMiddle
-
-                                    HoverHandler {
-                                        id: urlHover
-                                    }
-
-                                    ToolTip.visible: urlHover.hovered
-                                        && urlText.length > 0
-                                    ToolTip.text: urlText
                                 }
 
                                 KFlatButton {

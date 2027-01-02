@@ -82,7 +82,7 @@ Dialog {
                 }
             }
 
-            Label {
+            ElidedLabel {
                 Layout.fillWidth: true
                 text: "登录 Bangumi"
                 color: dialog.theme.textPrimary

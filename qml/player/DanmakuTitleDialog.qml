@@ -568,7 +568,7 @@ Dialog {
             Layout.bottomMargin: dialog.gapLg
             spacing: dialog.gapSm
 
-            Label {
+            ElidedLabel {
                 Layout.fillWidth: true
                 text: dialog.showCandidates
                     ? qsTr("共 %1 个候选，点击即可选择").arg(dialog.candidates.length)

@@ -1089,7 +1089,7 @@ Item {
                     font.pixelSize: theme.fontMeta
                 }
 
-                Label {
+                ElidedLabel {
                     Layout.alignment: Qt.AlignVCenter
                     visible: !page.searchMode && page.browseMode
                         && page.filterSummary.length > 0

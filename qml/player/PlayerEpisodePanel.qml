@@ -434,7 +434,7 @@ Rectangle {
                 Layout.fillWidth: true
                 spacing: 3
 
-                Label {
+                ElidedLabel {
                     Layout.fillWidth: true
                     text: panel.subjectTitle
                     color: panel.theme ? panel.theme.textPrimary : "transparent"
@@ -445,7 +445,7 @@ Rectangle {
                     elide: Text.ElideRight
                 }
 
-                Label {
+                ElidedLabel {
                     Layout.fillWidth: true
                     text: panel.subjectMeta
                     visible: text.length > 0
@@ -483,7 +483,7 @@ Rectangle {
                     font.bold: true
                 }
 
-                Label {
+                ElidedLabel {
                     Layout.fillWidth: true
                     text: panel.currentTitle.length > 0
                         ? panel.currentTitle : (panel.searchBusy ? "正在搜索本集资源…" : "暂无剧集标题")
@@ -494,7 +494,7 @@ Rectangle {
                     elide: Text.ElideRight
                 }
 
-                Label {
+                ElidedLabel {
                     Layout.fillWidth: true
                     text: panel.currentMeta
                     visible: text.length > 0
@@ -735,7 +735,7 @@ Rectangle {
                             }
                         }
 
-                        Label {
+                        ElidedLabel {
                             Layout.fillWidth: true
                             text: commentRow.modelData.nickname || ""
                             color: panel.theme ? panel.theme.textPrimary : "transparent"
@@ -950,7 +950,7 @@ Rectangle {
                         Layout.fillWidth: true
                         spacing: 1
 
-                        Label {
+                        ElidedLabel {
                             Layout.fillWidth: true
                             text: panel.episodeTitle(episodeRow.modelData)
                             color: panel.theme ? panel.theme.textPrimary : "transparent"
@@ -1104,7 +1104,7 @@ Rectangle {
                     onClicked: panel.sourceMode = false
                 }
 
-                Label {
+                ElidedLabel {
                     Layout.fillWidth: true
                     Layout.alignment: Qt.AlignVCenter
                     text: qsTr("选择播放线路")
@@ -1150,7 +1150,7 @@ Rectangle {
                     font.pixelSize: panel.theme ? panel.theme.fontCaption : 11
                 }
 
-                Label {
+                ElidedLabel {
                     Layout.fillWidth: true
                     Layout.alignment: Qt.AlignVCenter
                     text: panel.currentSourceText
@@ -1354,7 +1354,7 @@ Rectangle {
                                     }
                                 }
 
-                                Label {
+                                ElidedLabel {
                                     Layout.fillWidth: true
                                     Layout.alignment: Qt.AlignVCenter
                                     text: sourceRow.modelData.label || ""
@@ -1523,7 +1523,7 @@ Rectangle {
                                                     : "transparent"
                                             }
 
-                                            Label {
+                                            ElidedLabel {
                                                 Layout.fillWidth: true
                                                 Layout.alignment:
                                                     Qt.AlignVCenter
@@ -1618,7 +1618,7 @@ Rectangle {
                                     Layout.alignment: Qt.AlignVCenter
                                     spacing: 1
 
-                                    Label {
+                                    ElidedLabel {
                                         Layout.fillWidth: true
                                         text: sourceRow.modelData.label || ""
                                         color: panel.theme
@@ -1629,7 +1629,7 @@ Rectangle {
                                         elide: Text.ElideRight
                                     }
 
-                                    Label {
+                                    ElidedLabel {
                                         Layout.fillWidth: true
                                         visible: text.length > 0
                                         text: sourceRow.modelData.detail || ""
@@ -1785,7 +1785,7 @@ Rectangle {
                                     }
                                 }
 
-                                Label {
+                                ElidedLabel {
                                     Layout.fillWidth: true
                                     Layout.alignment: Qt.AlignVCenter
                                     text: sourceRow.modelData.label || ""

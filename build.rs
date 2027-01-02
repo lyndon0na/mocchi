@@ -24,6 +24,8 @@ const QML_FILES: &[&str] = &[
     "qml/components/ChipTabBar.qml",
     "qml/components/ContinueSkeleton.qml",
     "qml/components/DetailSkeleton.qml",
+    "qml/components/ElidedLabel.qml",
+    "qml/components/ElidedText.qml",
     "qml/components/ErrorBanner.qml",
     "qml/components/FilterChip.qml",
     "qml/components/FluidFlow.qml",

@@ -55,7 +55,7 @@ Rectangle {
             Layout.fillWidth: true
             spacing: 2
 
-            Label {
+            ElidedLabel {
                 Layout.fillWidth: true
                 text: row.item.title || ""
                 color: row.theme.textPrimary
@@ -63,7 +63,7 @@ Rectangle {
                 elide: Text.ElideRight
             }
 
-            Label {
+            ElidedLabel {
                 Layout.fillWidth: true
                 text: {
                     var parts = [row.item.status_line || "", row.item.footer_line || ""]

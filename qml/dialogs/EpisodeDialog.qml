@@ -105,7 +105,7 @@ Dialog {
                 Layout.fillWidth: true
                 spacing: 1
 
-                Label {
+                ElidedLabel {
                     Layout.fillWidth: true
                     text: "选择资源"
                     color: dialog.theme.textPrimary
@@ -114,7 +114,7 @@ Dialog {
                     elide: Text.ElideRight
                 }
 
-                Label {
+                ElidedLabel {
                     Layout.fillWidth: true
                     text: dialog.subtitleTitle
                     color: dialog.theme.textSecondary
@@ -173,7 +173,7 @@ Dialog {
                 radius: 14
                 color: dialog.statusPillColor
 
-                Label {
+                ElidedLabel {
                     id: statusLabel
                     anchors.left: parent.left
                     anchors.right: parent.right
@@ -193,7 +193,7 @@ Dialog {
                 }
             }
 
-            Label {
+            ElidedLabel {
                 visible: dialog.toolbarHint.length > 0
                 text: dialog.toolbarHint
                 color: dialog.theme.textMuted
@@ -340,7 +340,7 @@ Dialog {
                             }
                         }
 
-                        Label {
+                        ElidedLabel {
                             Layout.fillWidth: true
                             text: String(modelData.label || "")
                             color: dialog.theme.textSecondary
@@ -395,7 +395,7 @@ Dialog {
                                     Layout.fillWidth: true
                                     Layout.fillHeight: true
 
-                                    Label {
+                                    ElidedLabel {
                                         anchors.left: parent.left
                                         anchors.right: parent.right
                                         anchors.verticalCenter: parent.verticalCenter
@@ -480,7 +480,7 @@ Dialog {
                                 }
                             }
 
-                            Label {
+                            ElidedLabel {
                                 Layout.fillWidth: true
                                 text: releaseRow.releaseData.title || "未命名资源"
                                 color: dialog.theme.textSecondary
@@ -488,7 +488,7 @@ Dialog {
                                 elide: Text.ElideRight
                             }
 
-                            Label {
+                            ElidedLabel {
                                 Layout.fillWidth: true
                                 text: dialog.metaText(releaseRow.releaseData)
                                 color: dialog.theme.textMuted

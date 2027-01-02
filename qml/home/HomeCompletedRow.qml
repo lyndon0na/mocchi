@@ -72,7 +72,7 @@ Rectangle {
             Layout.fillWidth: true
             spacing: 3
 
-            Text {
+            ElidedText {
                 Layout.fillWidth: true
                 text: row.titleText
                 color: row.theme.textPrimary
@@ -83,7 +83,7 @@ Rectangle {
                 maximumLineCount: 1
             }
 
-            Text {
+            ElidedText {
                 Layout.fillWidth: true
                 text: row.metaText
                 color: row.theme.textMuted

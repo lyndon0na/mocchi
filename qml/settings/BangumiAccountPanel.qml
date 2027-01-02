@@ -76,7 +76,7 @@ Item {
                 Layout.fillWidth: true
                 spacing: 2
 
-                Label {
+                ElidedLabel {
                     Layout.fillWidth: true
                     text: root.loggedIn && root.accountName.length > 0
                         ? root.accountName : "Bangumi"
@@ -86,7 +86,7 @@ Item {
                     elide: Text.ElideRight
                 }
 
-                Label {
+                ElidedLabel {
                     Layout.fillWidth: true
                     visible: text.length > 0
                     text: root.accountSubtitle
@@ -123,7 +123,7 @@ Item {
             visible: root.bangumi && root.bangumi.pendingWatchCount > 0
             spacing: 10
 
-            Label {
+            ElidedLabel {
                 Layout.fillWidth: true
                 text: root.bangumi
                     ? root.bangumi.pendingWatchCount + " 条观看进度待同步"
@@ -149,7 +149,7 @@ Item {
             Layout.fillWidth: true
             spacing: 10
 
-            Label {
+            ElidedLabel {
                 Layout.fillWidth: root.loggedIn
                 visible: root.loggedIn
                 text: "收藏与观看记录同步到 Bangumi"

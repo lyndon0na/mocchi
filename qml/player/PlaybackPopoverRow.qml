@@ -26,8 +26,22 @@ Item {
         color: !row.interactive ? "transparent"
              : mouse.pressed ? (row.theme ? row.theme.mediaPressed : "transparent")
              : row.selected ? (row.theme ? row.theme.mediaSelected : "transparent")
-             : mouse.containsMouse ? (row.theme ? row.theme.mediaHover : "transparent")
+             : rowHover.hovered ? (row.theme ? row.theme.mediaHover : "transparent")
              : "transparent"
+    }
+
+    HoverHandler {
+        id: rowHover
+        enabled: row.interactive
+        cursorShape: row.interactive ? Qt.PointingHandCursor : Qt.ArrowCursor
+    }
+
+    MouseArea {
+        id: mouse
+
+        anchors.fill: parent
+        enabled: row.interactive
+        onClicked: row.clicked()
     }
 
     Rectangle {
@@ -56,7 +70,7 @@ Item {
         }
     }
 
-    Label {
+    ElidedLabel {
         id: label
 
         anchors.left: badgeBox.visible ? badgeBox.right : parent.left
@@ -97,15 +111,5 @@ Item {
         name: row.selected ? "check" : row.trailingIcon
         color: row.theme ? row.theme.mediaText : "transparent"
         opacity: row.selected ? 1 : 0.75
-    }
-
-    MouseArea {
-        id: mouse
-
-        anchors.fill: parent
-        hoverEnabled: true
-        enabled: row.interactive
-        cursorShape: row.interactive ? Qt.PointingHandCursor : Qt.ArrowCursor
-        onClicked: row.clicked()
     }
 }
